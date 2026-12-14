@@ -44,6 +44,7 @@ pub(crate) use self::session::EventRow;
 pub(crate) use self::session::ForumTopicsBar;
 pub(crate) use self::session::ForumTopicsDialog;
 pub(crate) use self::session::ForwardDialog;
+pub(crate) use self::session::InlineResultsBar;
 pub(crate) use self::session::MediaPicture;
 pub(crate) use self::session::MediaPlayerBar;
 pub(crate) use self::session::MediaViewer;

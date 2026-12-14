@@ -27,6 +27,7 @@ pub(crate) use self::content::EventRow;
 pub(crate) use self::content::ForumTopicsBar;
 pub(crate) use self::content::ForumTopicsDialog;
 pub(crate) use self::content::ForwardDialog;
+pub(crate) use self::content::InlineResultsBar;
 pub(crate) use self::content::MediaPicture;
 pub(crate) use self::content::MediaPlayerBar;
 pub(crate) use self::content::MediaViewer;
