@@ -25,6 +25,7 @@ pub(crate) use self::components::MessageEntry;
 pub(crate) use self::components::PhoneNumberInput;
 pub(crate) use self::components::Snow;
 pub(crate) use self::components::Sticker;
+pub(crate) use self::components::show_sticker_set_dialog;
 pub(crate) use self::login::Code as LoginCode;
 pub(crate) use self::login::Login;
 pub(crate) use self::login::OtherDevice as LoginOtherDevice;

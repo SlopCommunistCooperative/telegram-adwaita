@@ -10,6 +10,7 @@ mod config;
 mod expressions;
 mod file_verifier;
 mod i18n;
+mod link_handler;
 mod media_playback;
 mod model;
 mod strings;

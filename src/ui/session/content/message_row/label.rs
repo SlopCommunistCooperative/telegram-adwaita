@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use glib::clone;
 use gtk::glib;
 use gtk::pango;
 use gtk::prelude::*;
@@ -78,6 +79,22 @@ mod imp {
             }
         }
 
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            // Route every clicked link (t.me / tg:// links, @mentions, text mentions,
+            // /commands, hashtags and plain URLs) through the unified link router
+            // instead of letting GTK blindly hand it to the external browser.
+            let obj = self.obj();
+            self.label.connect_activate_link(clone!(
+                #[weak]
+                obj,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, uri| obj.handle_activate_link(uri)
+            ));
+        }
+
         fn dispose(&self) {
             self.label.unparent();
             if let Some(indicators) = self.indicators.take() {
@@ -146,6 +163,24 @@ impl MessageLabel {
         let new_size = (indicators_size.width(), indicators_size.height());
         if imp.indicators_size.replace(Some(new_size)) != Some(new_size) {
             self.update_label_attributes(new_size.0, new_size.1);
+        }
+    }
+
+    /// Handles `activate-link` of the inner label. Returns `Stop` when the link has been
+    /// routed through `link_handler::open_url`; falls back to GTK's default handling when
+    /// the label is not inside a session (so no TDLib client is available).
+    fn handle_activate_link(&self, uri: &str) -> glib::Propagation {
+        let session = self
+            .ancestor(ui::Session::static_type())
+            .and_downcast::<ui::Session>()
+            .and_then(|session| session.model());
+
+        match session {
+            Some(session) => {
+                crate::link_handler::open_url(self, &session, uri.to_owned());
+                glib::Propagation::Stop
+            }
+            None => glib::Propagation::Proceed,
         }
     }
 
