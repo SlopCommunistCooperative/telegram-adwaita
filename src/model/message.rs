@@ -74,6 +74,7 @@ mod imp {
         pub(super) can_be_pinned: Cell<bool>,
         pub(super) can_get_link: Cell<bool>,
         pub(super) forum_topic_id: Cell<Option<i32>>,
+        pub(super) media_album_id: Cell<i64>,
         #[property(get, set, construct_only)]
         pub(super) sending_state: OnceCell<Option<model::BoxedMessageSendingState>>,
         #[property(get, set, construct_only)]
@@ -161,8 +162,23 @@ impl Message {
             Some(tdlib::enums::MessageTopic::Forum(topic)) => Some(topic.forum_topic_id),
             _ => None,
         });
+        imp.media_album_id.set(td_message.media_album_id);
 
         obj
+    }
+
+    pub(crate) fn media_album_id(&self) -> i64 {
+        self.imp().media_album_id.get()
+    }
+
+    /// Returns `true` if this message is a photo or video belonging to a media album.
+    pub(crate) fn is_album_media(&self) -> bool {
+        self.media_album_id() != 0
+            && matches!(
+                self.imp().content.borrow().0,
+                tdlib::enums::MessageContent::MessagePhoto(_)
+                    | tdlib::enums::MessageContent::MessageVideo(_)
+            )
     }
 
     pub(crate) fn forum_topic_id(&self) -> Option<i32> {

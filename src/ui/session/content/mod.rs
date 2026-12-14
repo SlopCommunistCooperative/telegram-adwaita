@@ -32,6 +32,7 @@ pub(crate) use self::forward_dialog::copy_message_link;
 pub(crate) use self::forward_dialog::ForwardDialog;
 pub(crate) use self::media_viewer::MediaViewer;
 pub(crate) use self::message_row::MediaPicture;
+pub(crate) use self::message_row::MessageAlbum;
 pub(crate) use self::message_row::MessageAudio;
 pub(crate) use self::message_row::MessageBase;
 pub(crate) use self::message_row::MessageBaseExt;
@@ -68,6 +69,7 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/mod.ui")]
     pub(crate) struct Content {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) opened_chat: glib::WeakRef<model::Chat>,
         #[template_child]
         pub(super) stack: TemplateChild<gtk::Stack>,
         #[template_child]
@@ -121,9 +123,26 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            self.obj().close_opened_chat();
+        }
     }
 
-    impl WidgetImpl for Content {}
+    impl WidgetImpl for Content {
+        fn map(&self) {
+            self.parent_map();
+
+            if let Some(chat) = self.obj().chat() {
+                self.obj().ensure_chat_opened(&chat);
+            }
+        }
+
+        fn unmap(&self) {
+            self.obj().close_opened_chat();
+            self.parent_unmap();
+        }
+    }
     impl BinImpl for Content {}
 }
 
@@ -157,6 +176,9 @@ impl Content {
             return;
         }
 
+        // Always close the previously opened chat before opening the next one.
+        self.close_opened_chat();
+
         let imp = self.imp();
         if chat.is_some() {
             imp.stack.set_visible_child(&imp.chat_history.get());
@@ -166,6 +188,31 @@ impl Content {
 
         imp.chat.set(chat);
 
+        if let Some(chat) = chat {
+            if self.is_mapped() {
+                self.ensure_chat_opened(chat);
+            }
+        }
+
         self.notify("chat");
+    }
+
+    fn ensure_chat_opened(&self, chat: &model::Chat) {
+        let imp = self.imp();
+        if imp.opened_chat.upgrade().as_ref() == Some(chat) {
+            return;
+        }
+
+        self.close_opened_chat();
+        chat.open_chat();
+        imp.opened_chat.set(Some(chat));
+    }
+
+    fn close_opened_chat(&self) {
+        let imp = self.imp();
+        if let Some(opened) = imp.opened_chat.upgrade() {
+            opened.close_chat();
+        }
+        imp.opened_chat.set(None);
     }
 }

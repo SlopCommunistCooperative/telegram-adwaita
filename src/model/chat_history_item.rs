@@ -11,6 +11,7 @@ use crate::model;
 #[boxed_type(name = "ChatHistoryItemType")]
 pub(crate) enum ChatHistoryItemType {
     Message(model::Message),
+    Album(Vec<model::Message>),
     DayDivider(glib::DateTime),
 }
 
@@ -61,6 +62,11 @@ impl ChatHistoryItem {
         glib::Object::builder().property("type", type_).build()
     }
 
+    pub(crate) fn for_album(messages: Vec<model::Message>) -> Self {
+        let type_ = ChatHistoryItemType::Album(messages);
+        glib::Object::builder().property("type", type_).build()
+    }
+
     pub(crate) fn for_day_divider(day: glib::DateTime) -> Self {
         let type_ = ChatHistoryItemType::DayDivider(day);
         glib::Object::builder().property("type", type_).build()
@@ -71,22 +77,33 @@ impl ChatHistoryItem {
     }
 
     pub(crate) fn message(&self) -> Option<&model::Message> {
-        if let ChatHistoryItemType::Message(message) = self.type_() {
-            Some(message)
+        match self.type_() {
+            ChatHistoryItemType::Message(message) => Some(message),
+            ChatHistoryItemType::Album(messages) => messages.first(),
+            ChatHistoryItemType::DayDivider(_) => None,
+        }
+    }
+
+    pub(crate) fn album_messages(&self) -> Option<&[model::Message]> {
+        if let ChatHistoryItemType::Album(messages) = self.type_() {
+            Some(messages)
         } else {
             None
         }
     }
 
-    pub(crate) fn message_timestamp(&self) -> Option<glib::DateTime> {
-        if let ChatHistoryItemType::Message(message) = self.type_() {
-            Some(
-                glib::DateTime::from_unix_utc(message.date().into())
-                    .and_then(|t| t.to_local())
-                    .unwrap(),
-            )
-        } else {
-            None
+    pub(crate) fn contains_message_id(&self, message_id: i64) -> bool {
+        match self.type_() {
+            ChatHistoryItemType::Message(message) => message.id() == message_id,
+            ChatHistoryItemType::Album(messages) => messages.iter().any(|m| m.id() == message_id),
+            ChatHistoryItemType::DayDivider(_) => false,
         }
+    }
+
+    pub(crate) fn message_timestamp(&self) -> Option<glib::DateTime> {
+        let message = self.message()?;
+        glib::DateTime::from_unix_utc(message.date().into())
+            .and_then(|t| t.to_local())
+            .ok()
     }
 }
