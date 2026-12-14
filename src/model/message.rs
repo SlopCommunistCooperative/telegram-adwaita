@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 use gettextrs::gettext;
+use glib::subclass::Signal;
 use glib::Properties;
 use gtk::glib;
 use gtk::prelude::*;
@@ -75,6 +77,10 @@ mod imp {
         pub(super) can_get_link: Cell<bool>,
         pub(super) forum_topic_id: Cell<Option<i32>>,
         pub(super) media_album_id: Cell<i64>,
+        /// Inline / reply keyboard attached to the message (updated on `Update::MessageEdited`)
+        pub(super) reply_markup: RefCell<Option<tdlib::enums::ReplyMarkup>>,
+        /// The bot through which the message was sent (`0` if none)
+        pub(super) via_bot_user_id: Cell<i64>,
         #[property(get, set, construct_only)]
         pub(super) sending_state: OnceCell<Option<model::BoxedMessageSendingState>>,
         #[property(get, set, construct_only)]
@@ -102,6 +108,11 @@ mod imp {
     }
 
     impl ObjectImpl for Message {
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| vec![Signal::builder("reply-markup-changed").build()])
+        }
+
         fn properties() -> &'static [glib::ParamSpec] {
             Self::derived_properties()
         }
@@ -163,8 +174,49 @@ impl Message {
             _ => None,
         });
         imp.media_album_id.set(td_message.media_album_id);
+        imp.reply_markup.replace(td_message.reply_markup);
+        imp.via_bot_user_id.set(td_message.via_bot_user_id);
 
         obj
+    }
+
+    /// The reply markup (inline keyboard, reply keyboard, ...) attached to this message.
+    pub(crate) fn reply_markup(&self) -> Option<tdlib::enums::ReplyMarkup> {
+        self.imp().reply_markup.borrow().clone()
+    }
+
+    /// Returns `true` if the message carries an inline keyboard.
+    pub(crate) fn has_inline_keyboard(&self) -> bool {
+        matches!(
+            &*self.imp().reply_markup.borrow(),
+            Some(tdlib::enums::ReplyMarkup::InlineKeyboard(_))
+        )
+    }
+
+    /// The id of the bot that sent this message on behalf of a user (`0` if none).
+    pub(crate) fn via_bot_user_id(&self) -> i64 {
+        self.imp().via_bot_user_id.get()
+    }
+
+    fn set_reply_markup(&self, reply_markup: Option<tdlib::enums::ReplyMarkup>) {
+        let imp = self.imp();
+        if *imp.reply_markup.borrow() == reply_markup {
+            return;
+        }
+        imp.reply_markup.replace(reply_markup);
+        self.emit_by_name::<()>("reply-markup-changed", &[]);
+    }
+
+    /// Emitted whenever the reply markup of the message changes.
+    pub(crate) fn connect_reply_markup_changed<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("reply-markup-changed", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+            None
+        })
     }
 
     pub(crate) fn media_album_id(&self) -> i64 {
@@ -364,7 +416,10 @@ impl Message {
                 let new_content = model::BoxedMessageContent(data.new_content);
                 self.set_content(new_content);
             }
-            MessageEdited(data) => self.set_is_edited(data.edit_date > 0),
+            MessageEdited(data) => {
+                self.set_is_edited(data.edit_date > 0);
+                self.set_reply_markup(data.reply_markup);
+            }
             MessageInteractionInfo(data) => self.interaction_info().update(data.interaction_info),
             _ => {}
         }

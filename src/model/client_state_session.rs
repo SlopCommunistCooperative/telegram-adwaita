@@ -176,6 +176,11 @@ impl ClientStateSession {
         }
     }
 
+    /// Returns the `model::User` of the specified id, if present.
+    pub(crate) fn try_user(&self, user_id: UserId) -> Option<model::User> {
+        self.imp().users.borrow().get(&user_id).cloned()
+    }
+
     /// Returns the `model::User` of the specified id. Panics if the user is not present.
     ///
     /// Note that TDLib guarantees that types are always returned before their ids,
@@ -473,6 +478,7 @@ impl ClientStateSession {
             ChatPosition(ref data) => {
                 self.handle_chat_position_update(&self.chat(data.chat_id), &data.position)
             }
+            ChatReplyMarkup(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatReadInbox(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatReadOutbox(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatDraftMessage(ref data) => {

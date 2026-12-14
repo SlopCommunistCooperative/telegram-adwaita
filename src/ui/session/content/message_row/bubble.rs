@@ -14,6 +14,8 @@ use crate::model;
 use crate::ui;
 use crate::utils;
 
+use super::inline_keyboard;
+
 const MAX_WIDTH: i32 = 400;
 const SENDER_COLOR_CLASSES: &[&str] = &[
     "sender-text-red",
@@ -37,6 +39,10 @@ mod imp {
         pub(super) current_message: glib::WeakRef<model::Message>,
         pub(super) reactions_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) reactions_bar: RefCell<Option<ui::MessageReactionsBar>>,
+        /// Lazily created container for the message's inline keyboard
+        pub(super) keyboard: RefCell<Option<gtk::Box>>,
+        pub(super) keyboard_message: glib::WeakRef<model::Message>,
+        pub(super) keyboard_handler: RefCell<Option<glib::SignalHandlerId>>,
         #[template_child]
         pub(super) box_: TemplateChild<gtk::Box>,
         #[template_child]
@@ -106,6 +112,11 @@ mod imp {
             }
             if let Some(bar) = self.reactions_bar.take() {
                 bar.set_message(None);
+            }
+            if let (Some(msg), Some(hid)) =
+                (self.keyboard_message.upgrade(), self.keyboard_handler.take())
+            {
+                msg.disconnect(hid);
             }
             utils::unparent_children(&*self.obj());
         }
@@ -270,6 +281,70 @@ impl MessageBubble {
             ));
             imp.reactions_handler.replace(Some(hid));
         }
+
+        self.update_inline_keyboard(Some(message));
+    }
+
+    /// Binds (or, with `None`, unbinds) the inline keyboard to `message`, making sure
+    /// no signal handler is leaked across ListView recycling.
+    fn update_inline_keyboard(&self, message: Option<&model::Message>) {
+        let imp = self.imp();
+
+        if let (Some(old), Some(hid)) = (imp.keyboard_message.upgrade(), imp.keyboard_handler.take())
+        {
+            old.disconnect(hid);
+        }
+        imp.keyboard_message.set(message);
+
+        let Some(message) = message else {
+            self.refresh_inline_keyboard(None);
+            return;
+        };
+
+        self.refresh_inline_keyboard(Some(message));
+
+        let hid = message.connect_reply_markup_changed(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |message| obj.refresh_inline_keyboard(Some(message))
+        ));
+        imp.keyboard_handler.replace(Some(hid));
+    }
+
+    fn refresh_inline_keyboard(&self, message: Option<&model::Message>) {
+        let imp = self.imp();
+
+        match message.filter(|m| m.has_inline_keyboard()) {
+            Some(message) => {
+                let container = {
+                    let mut cached = imp.keyboard.borrow_mut();
+                    cached
+                        .get_or_insert_with(|| {
+                            let container = gtk::Box::builder()
+                                .orientation(gtk::Orientation::Vertical)
+                                .spacing(4)
+                                .margin_top(4)
+                                .margin_bottom(4)
+                                .margin_start(4)
+                                .margin_end(4)
+                                .build();
+                            imp.box_.append(&container);
+                            container
+                        })
+                        .clone()
+                };
+                inline_keyboard::populate(&container, message);
+                container.set_visible(true);
+                self.add_css_class("with-keyboard");
+            }
+            None => {
+                if let Some(container) = imp.keyboard.borrow().as_ref() {
+                    inline_keyboard::clear(container);
+                    container.set_visible(false);
+                }
+                self.remove_css_class("with-keyboard");
+            }
+        }
     }
 
     fn ensure_reactions_bar(&self) -> ui::MessageReactionsBar {
@@ -280,6 +355,10 @@ impl MessageBubble {
         } else {
             let bar = ui::MessageReactionsBar::new();
             imp.box_.append(&bar);
+            // Keep the inline keyboard below the reactions
+            if let Some(keyboard) = imp.keyboard.borrow().as_ref() {
+                imp.box_.reorder_child_after(keyboard, Some(&bar));
+            }
             *cached = Some(bar.clone());
             bar
         }
@@ -331,6 +410,7 @@ impl MessageBubble {
             old_msg.interaction_info().disconnect(hid);
         }
         imp.current_message.set(None);
+        self.update_inline_keyboard(None);
 
         let bar = imp.reactions_bar.borrow().clone();
         if let Some(bar) = bar {

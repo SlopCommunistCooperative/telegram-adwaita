@@ -1,8 +1,11 @@
 mod background;
+pub(crate) mod bot_commands;
+pub(crate) mod bot_hooks;
 mod chat_action_bar;
 mod chat_history;
 mod chat_history_row;
 mod chat_info_window;
+pub(crate) mod choose_chats_dialog;
 mod event_row;
 pub(crate) mod forum_topics;
 pub(crate) mod forward_dialog;
@@ -10,6 +13,7 @@ pub(crate) mod media_player_bar;
 pub(crate) mod media_viewer;
 pub(crate) mod message_row;
 pub(crate) mod pinned_bar;
+pub(crate) mod reply_keyboard;
 pub(crate) mod search_bar;
 mod send_media_window;
 
@@ -25,6 +29,7 @@ pub(crate) use self::chat_action_bar::ChatActionBar;
 pub(crate) use self::chat_history::ChatHistory;
 pub(crate) use self::chat_history_row::ChatHistoryRow;
 pub(crate) use self::chat_info_window::ChatInfoWindow;
+pub(crate) use self::choose_chats_dialog::ChooseChatsDialog;
 pub(crate) use self::event_row::EventRow;
 pub(crate) use self::forum_topics::message_topic_from_id;
 pub(crate) use self::forum_topics::ForumTopicsBar;

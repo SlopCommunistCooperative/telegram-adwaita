@@ -90,6 +90,22 @@ impl User {
         self.session().unwrap()
     }
 
+    /// Returns `true` if this user is a bot.
+    pub(crate) fn is_bot(&self) -> bool {
+        matches!(self.imp().user_type.borrow().0, tdlib::enums::UserType::Bot(_))
+    }
+
+    /// The placeholder to show in the message entry while typing an inline query
+    /// to this bot, if the bot supports inline mode and defines one.
+    pub(crate) fn bot_inline_placeholder(&self) -> Option<String> {
+        match &self.imp().user_type.borrow().0 {
+            tdlib::enums::UserType::Bot(bot) if bot.is_inline => {
+                Some(bot.inline_query_placeholder.clone()).filter(|p| !p.is_empty())
+            }
+            _ => None,
+        }
+    }
+
     fn set_type(&self, user_type: model::BoxedUserType) {
         if self.user_type() == user_type {
             return;
