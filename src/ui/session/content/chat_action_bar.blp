@@ -80,7 +80,69 @@ template $PaplChatActionBar  {
             action-name: "chat-action-bar.send-message";
             icon-name: "go-up-symbolic";
           }
+
+          Button record_voice_button {
+            styles ["circular", "suggested-action"]
+
+            valign: end;
+            visible: false;
+            action-name: "chat-action-bar.start-voice-recording";
+            icon-name: "audio-input-microphone-symbolic";
+            tooltip-text: _("Record Voice Message");
+          }
         };
+    }
+    StackPage {
+      name: "recording";
+      child: Box {
+        styles ["toolbar"]
+
+        Button cancel_recording_button {
+          styles ["circular", "destructive-action"]
+
+          valign: center;
+          action-name: "chat-action-bar.cancel-voice-recording";
+          icon-name: "user-trash-symbolic";
+          tooltip-text: _("Cancel Recording");
+        }
+
+        Box {
+          spacing: 8;
+          hexpand: true;
+          halign: center;
+          valign: center;
+
+          DrawingArea recording_dot {
+            width-request: 12;
+            height-request: 12;
+            valign: center;
+          }
+
+          Label recording_timer_label {
+            styles ["heading", "numeric"]
+
+            label: "0:00";
+            valign: center;
+          }
+
+          Label {
+            styles ["caption", "dim-label"]
+
+            label: _("Recording voice message…");
+            valign: center;
+            ellipsize: end;
+          }
+        }
+
+        Button send_recording_button {
+          styles ["circular", "suggested-action"]
+
+          valign: center;
+          action-name: "chat-action-bar.send-voice-recording";
+          icon-name: "go-up-symbolic";
+          tooltip-text: _("Send Voice Message");
+        }
+      };
     }
     StackPage {
       name: "restricted";

@@ -11,7 +11,12 @@ use gtk::glib;
 use gtk::graphene;
 use gtk::gsk;
 
+use crate::media_playback;
+use crate::media_playback::MediaKind;
+use crate::media_playback::MediaPlaybackService;
+use crate::media_playback::MediaTrack;
 use crate::model;
+use crate::strings;
 use crate::texture_cache;
 use crate::ui;
 use crate::ui::MessageBaseExt;
@@ -82,6 +87,7 @@ mod imp {
         pub(super) is_downloading: Cell<bool>,
         pub(super) is_muted: Cell<bool>,
         pub(super) duration_secs: Cell<i64>,
+        pub(super) active_ids: Cell<Option<(i64, i64)>>,
         pub(super) local_path: RefCell<Option<String>>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
 
@@ -136,10 +142,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some(media) = self.media_file.take() {
-                media.pause();
-                media.clear();
-            }
+            self.obj().clear_media();
             if let (Some(message), Some(handler_id)) =
                 (self.message.upgrade(), self.handler_id.take())
             {
@@ -201,6 +204,11 @@ impl ui::MessageBaseExt for MessageVideoNote {
 
 impl MessageVideoNote {
     pub(crate) fn pause_media(&self) {
+        self.clear_media();
+        self.update_controls_state();
+    }
+
+    fn pause_media_from_service(&self) {
         let media = self.imp().media_file.borrow().clone();
         if let Some(media) = media {
             media.pause();
@@ -209,10 +217,45 @@ impl MessageVideoNote {
     }
 
     fn clear_media(&self) {
-        if let Some(media) = self.imp().media_file.take() {
+        let imp = self.imp();
+        if let Some((chat_id, message_id)) = imp.active_ids.take() {
+            MediaPlaybackService::global().notify_external_stopped(chat_id, message_id);
+        }
+        if let Some(media) = imp.media_file.take() {
             media.pause();
             media.clear();
         }
+    }
+
+    fn register_with_service(&self, path: &str) {
+        let imp = self.imp();
+        let Some(message) = imp.message.upgrade() else {
+            return;
+        };
+        let chat_id = message.chat_().id();
+        let message_id = message.id();
+        imp.active_ids.set(Some((chat_id, message_id)));
+
+        let track = MediaTrack {
+            kind: MediaKind::VideoNote,
+            chat_id,
+            message_id,
+            title: strings::message_sender(&message.sender(), true),
+            subtitle: gettext("Video Message"),
+            local_path: path.to_string(),
+            duration_secs: imp.duration_secs.get(),
+        };
+
+        MediaPlaybackService::global().register_external_playback(
+            track,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    obj.pause_media_from_service();
+                }
+            ),
+        );
     }
 
     fn build_ui(&self) {
@@ -339,7 +382,9 @@ impl MessageVideoNote {
             None
         };
 
-        if file_id != 0 && imp.displayed_file_id.get() == file_id && imp.media_file.borrow().is_some()
+        if file_id != 0
+            && imp.displayed_file_id.get() == file_id
+            && imp.media_file.borrow().is_some()
         {
             self.update_controls_state();
             return;
@@ -473,7 +518,15 @@ impl MessageVideoNote {
         if let Some(media) = media {
             if media.is_playing() {
                 media.pause();
+                if let Some((chat_id, message_id)) = imp.active_ids.get() {
+                    MediaPlaybackService::global().notify_external_paused(chat_id, message_id);
+                }
             } else {
+                let path = imp.local_path.borrow().clone().unwrap_or_default();
+                self.register_with_service(&path);
+                if media.is_ended() {
+                    media.seek(0);
+                }
                 media.play();
             }
             self.update_controls_state();
@@ -533,6 +586,8 @@ impl MessageVideoNote {
 
     fn load_and_play(&self, path: &str) {
         let imp = self.imp();
+        self.register_with_service(path);
+
         let media = gtk::MediaFile::for_filename(path);
         media.set_loop(false);
         media.set_muted(imp.is_muted.get());
@@ -561,7 +616,11 @@ impl MessageVideoNote {
             self,
             move |media| {
                 if media.is_ended() {
-                    let dur = obj.imp().duration_secs.get();
+                    let imp = obj.imp();
+                    if let Some((chat_id, message_id)) = imp.active_ids.take() {
+                        MediaPlaybackService::global().notify_external_stopped(chat_id, message_id);
+                    }
+                    let dur = imp.duration_secs.get();
                     obj.update_duration_label(dur);
                     obj.update_controls_state();
                 }
@@ -614,11 +673,8 @@ impl MessageVideoNote {
     }
 
     fn update_duration_label(&self, seconds: i64) {
-        let seconds = seconds.max(0);
-        let mins = seconds / 60;
-        let secs = seconds % 60;
         if let Some(label) = self.imp().duration_label.borrow().as_ref() {
-            label.set_label(&format!("{mins}:{secs:02}"));
+            label.set_label(&media_playback::format_mm_ss(seconds));
         }
     }
 }

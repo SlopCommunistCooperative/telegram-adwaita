@@ -45,6 +45,7 @@ pub(crate) use self::session::ForumTopicsBar;
 pub(crate) use self::session::ForumTopicsDialog;
 pub(crate) use self::session::ForwardDialog;
 pub(crate) use self::session::MediaPicture;
+pub(crate) use self::session::MediaPlayerBar;
 pub(crate) use self::session::MediaViewer;
 pub(crate) use self::session::MessageAlbum;
 pub(crate) use self::session::MessageAudio;
@@ -132,6 +133,7 @@ pub(crate) fn init() {
     MapMarker::static_type();
     MapWindow::static_type();
     MediaPicture::static_type();
+    MediaPlayerBar::static_type();
     MediaViewer::static_type();
     MessageAlbum::static_type();
     MessageAudio::static_type();

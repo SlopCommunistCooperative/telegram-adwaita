@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use anyhow::anyhow;
 use gettextrs::gettext;
@@ -14,11 +15,14 @@ use gtk::CompositeTemplate;
 
 use crate::expressions;
 use crate::i18n::gettext_f;
+use crate::media_playback;
+use crate::media_playback::MediaPlaybackService;
 use crate::model;
 use crate::strings;
 use crate::types::MessageId;
 use crate::ui;
 use crate::utils;
+use crate::voice_recorder::VoiceRecorder;
 
 const PHOTO_MIME_TYPES: &[&str] = &["image/png", "image/jpeg"];
 
@@ -54,6 +58,12 @@ mod imp {
         pub(super) basic_group_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) supergroup_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
+        pub(super) voice_recorder: RefCell<Option<VoiceRecorder>>,
+        pub(super) recording_timer_source: RefCell<Option<glib::SourceId>>,
+        pub(super) recording_pulse_phase: Cell<f64>,
+        pub(super) recording_level: Cell<f64>,
+        pub(super) recording_busy: Cell<bool>,
+        pub(super) recording_ticks: Cell<u32>,
         #[template_child]
         pub(super) top_bar_revealer: TemplateChild<gtk::Revealer>,
         #[template_child]
@@ -66,6 +76,16 @@ mod imp {
         pub(super) message_entry: TemplateChild<ui::MessageEntry>,
         #[template_child]
         pub(super) send_message_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) record_voice_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) cancel_recording_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) send_recording_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) recording_dot: TemplateChild<gtk::DrawingArea>,
+        #[template_child]
+        pub(super) recording_timer_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) select_file_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -141,6 +161,27 @@ mod imp {
                 },
             );
             klass.install_action_async(
+                "chat-action-bar.start-voice-recording",
+                None,
+                |widget, _, _| async move {
+                    widget.start_voice_recording().await;
+                },
+            );
+            klass.install_action(
+                "chat-action-bar.cancel-voice-recording",
+                None,
+                move |widget, _, _| {
+                    widget.cancel_voice_recording();
+                },
+            );
+            klass.install_action_async(
+                "chat-action-bar.send-voice-recording",
+                None,
+                |widget, _, _| async move {
+                    widget.send_voice_recording().await;
+                },
+            );
+            klass.install_action_async(
                 "chat-action-bar.unblock-chat",
                 None,
                 |widget, _, _| async move {
@@ -212,6 +253,7 @@ mod imp {
                         .map(|f| f.0.text.contains(|c: char| !c.is_whitespace()))
                         .unwrap_or_default();
                     obj.action_set_enabled("chat-action-bar.send-message", should_enable);
+                    obj.update_send_or_record_buttons();
 
                     // Send typing action
                     utils::spawn(clone!(#[weak] obj, async move {
@@ -219,6 +261,24 @@ mod imp {
                     }));
                 }),
             );
+
+            self.recording_dot.set_draw_func(clone!(
+                #[weak]
+                obj,
+                move |_, cr, width, height| {
+                    let phase = obj.imp().recording_pulse_phase.get();
+                    let level = obj.imp().recording_level.get().clamp(0.0, 1.0);
+                    let pulse = 0.5 + 0.5 * phase.sin();
+                    let cx = width as f64 * 0.5;
+                    let cy = height as f64 * 0.5;
+                    let max_r = (width.min(height) as f64 * 0.5).max(1.0);
+                    let r = (max_r * (0.62 + 0.25 * pulse + 0.13 * level)).min(max_r);
+                    let alpha = 0.55 + 0.45 * pulse;
+                    cr.set_source_rgba(0.88, 0.11, 0.14, alpha);
+                    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+                    let _ = cr.fill();
+                }
+            ));
 
             self.message_entry
                 .connect_paste_clipboard(clone!(#[weak] obj, move |_| {
@@ -240,9 +300,14 @@ mod imp {
                 }));
 
             obj.create_signal_groups();
+            obj.update_send_or_record_buttons();
         }
 
         fn dispose(&self) {
+            self.obj().stop_recording_timer();
+            if let Some(recorder) = self.voice_recorder.take() {
+                recorder.cancel();
+            }
             self.top_bar_revealer.unparent();
             self.action_bar_stack.unparent();
             if let Some(emoji_chooser) = self.emoji_chooser.take() {
@@ -284,6 +349,12 @@ impl ChatActionBar {
         );
         chat_signal_group.connect_notify_local(
             Some("block-list"),
+            clone!(#[weak(rename_to = obj)] self, move |_, _| {
+                obj.update_stack_page();
+            }),
+        );
+        chat_signal_group.connect_notify_local(
+            Some("permissions"),
             clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 obj.update_stack_page();
             }),
@@ -420,6 +491,219 @@ impl ChatActionBar {
                 imp.send_message_button.set_icon_name("go-up-symbolic");
             }
         }
+        self.update_send_or_record_buttons();
+    }
+
+    fn update_send_or_record_buttons(&self) {
+        let imp = self.imp();
+        let has_text = imp
+            .message_entry
+            .formatted_text()
+            .map(|f| f.0.text.contains(|c: char| !c.is_whitespace()))
+            .unwrap_or_default();
+        let is_editing = matches!(imp.state.get(), ChatActionBarState::Editing(_));
+        let can_voice = self
+            .chat()
+            .map(|c| can_send_voice_notes(&c))
+            .unwrap_or(false);
+
+        let show_mic = !has_text && !is_editing && can_voice;
+        imp.record_voice_button.set_visible(show_mic);
+        imp.send_message_button.set_visible(!show_mic);
+    }
+
+    fn stop_recording_timer(&self) {
+        if let Some(source_id) = self.imp().recording_timer_source.take() {
+            source_id.remove();
+        }
+    }
+
+    async fn start_voice_recording(&self) {
+        let imp = self.imp();
+        if imp.recording_busy.get() || imp.voice_recorder.borrow().is_some() {
+            return;
+        }
+
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        if !can_send_voice_notes(&chat) {
+            return;
+        }
+
+        let target_chat_id = chat.id();
+        imp.recording_busy.set(true);
+        imp.record_voice_button.set_sensitive(false);
+
+        // Pause any playing audio/voice/video note before opening the microphone.
+        MediaPlaybackService::global().pause();
+
+        let started = gio::spawn_blocking(VoiceRecorder::start).await;
+        imp.recording_busy.set(false);
+        imp.record_voice_button.set_sensitive(true);
+
+        // If chat changed while starting the recorder, discard cleanly.
+        if self.chat().map(|c| c.id()) != Some(target_chat_id) {
+            if let Ok(Ok(recorder)) = started {
+                recorder.cancel();
+            }
+            return;
+        }
+
+        match started {
+            Ok(Ok(recorder)) => {
+                imp.voice_recorder.replace(Some(recorder));
+                imp.recording_pulse_phase.set(0.0);
+                imp.recording_level.set(0.0);
+                imp.recording_ticks.set(0);
+                imp.recording_timer_label.set_label("0:00");
+                imp.cancel_recording_button.set_sensitive(true);
+                imp.send_recording_button.set_sensitive(true);
+                imp.action_bar_stack.set_visible_child_name("recording");
+
+                self.send_recording_chat_action(tdlib::enums::ChatAction::RecordingVoiceNote);
+
+                let source_id = glib::timeout_add_local(
+                    Duration::from_millis(120),
+                    clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        #[upgrade_or]
+                        glib::ControlFlow::Break,
+                        move || {
+                            let imp = obj.imp();
+                            let Some((elapsed, level)) = imp
+                                .voice_recorder
+                                .borrow()
+                                .as_ref()
+                                .map(|r| (r.elapsed_secs(), r.latest_level()))
+                            else {
+                                return glib::ControlFlow::Break;
+                            };
+
+                            imp.recording_timer_label
+                                .set_label(&media_playback::format_mm_ss(elapsed as i64));
+                            imp.recording_pulse_phase
+                                .set(imp.recording_pulse_phase.get() + 0.45);
+                            imp.recording_level.set(level);
+                            imp.recording_dot.queue_draw();
+
+                            let ticks = imp.recording_ticks.get().wrapping_add(1);
+                            imp.recording_ticks.set(ticks);
+                            // Refresh TDLib "recording voice note" indicator every ~4 seconds.
+                            if ticks % 34 == 0 {
+                                obj.send_recording_chat_action(
+                                    tdlib::enums::ChatAction::RecordingVoiceNote,
+                                );
+                            }
+
+                            glib::ControlFlow::Continue
+                        }
+                    ),
+                );
+                imp.recording_timer_source.replace(Some(source_id));
+            }
+            Ok(Err(e)) => {
+                log::warn!("Failed to start voice recording: {e}");
+                utils::show_toast(self, gettext("Could not start microphone recording"));
+            }
+            Err(e) => {
+                log::warn!("Voice recorder task failed: {e:?}");
+                utils::show_toast(self, gettext("Could not start microphone recording"));
+            }
+        }
+    }
+
+    fn cancel_voice_recording(&self) {
+        let imp = self.imp();
+        self.stop_recording_timer();
+        let had_recorder = imp.voice_recorder.take().map(|r| r.cancel()).is_some();
+        imp.recording_busy.set(false);
+        if had_recorder {
+            self.send_recording_chat_action(tdlib::enums::ChatAction::Cancel);
+        }
+        self.update_stack_page();
+    }
+
+    async fn send_voice_recording(&self) {
+        let imp = self.imp();
+        if imp.recording_busy.get() {
+            return;
+        }
+        let Some(recorder) = imp.voice_recorder.take() else {
+            self.update_stack_page();
+            return;
+        };
+
+        self.stop_recording_timer();
+        imp.recording_busy.set(true);
+        imp.cancel_recording_button.set_sensitive(false);
+        imp.send_recording_button.set_sensitive(false);
+
+        let result = gio::spawn_blocking(move || recorder.stop()).await;
+
+        imp.recording_busy.set(false);
+        imp.cancel_recording_button.set_sensitive(true);
+        imp.send_recording_button.set_sensitive(true);
+
+        match result {
+            Ok(Ok(recorded)) => {
+                if let Some(chat) = self.chat() {
+                    let client_id = chat.session_().client_().id();
+                    let chat_id = chat.id();
+                    let topic_id = imp.topic_id.borrow().clone();
+                    let reply_to = self.current_reply_to();
+
+                    let content = tdlib::enums::InputMessageContent::InputMessageVoiceNote(
+                        tdlib::types::InputMessageVoiceNote {
+                            voice_note: tdlib::enums::InputFile::Local(
+                                tdlib::types::InputFileLocal {
+                                    path: recorded.path.to_string_lossy().into_owned(),
+                                },
+                            ),
+                            duration: recorded.duration_secs,
+                            waveform: recorded.waveform_base64,
+                            caption: None,
+                            self_destruct_type: None,
+                        },
+                    );
+
+                    if let Err(e) = tdlib::functions::send_message(
+                        chat_id, topic_id, reply_to, None, content, client_id,
+                    )
+                    .await
+                    {
+                        log::warn!("Error sending voice note: {e:?}");
+                        utils::show_toast(self, gettext("Failed to send voice message"));
+                    } else if matches!(imp.state.get(), ChatActionBarState::Replying(_)) {
+                        self.set_state(ChatActionBarState::Composing);
+                    }
+                }
+            }
+            Ok(Err(e)) => {
+                log::warn!("Voice recording failed to finalize: {e}");
+                utils::show_toast(self, gettext("Recording was too short or empty"));
+            }
+            Err(e) => {
+                log::warn!("Voice recording stop task failed: {e:?}");
+                utils::show_toast(self, gettext("Failed to finalize voice recording"));
+            }
+        }
+
+        self.update_stack_page();
+    }
+
+    fn send_recording_chat_action(&self, action: tdlib::enums::ChatAction) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let chat_id = chat.id();
+        let topic_id = self.imp().topic_id.borrow().clone();
+        let client_id = chat.session_().client_().id();
+        utils::spawn(async move {
+            let _ = tdlib::functions::send_chat_action(chat_id, topic_id, Some(action), client_id)
+                .await;
+        });
     }
 
     fn load_message_to_edit(&self, id: MessageId) {
@@ -987,6 +1271,7 @@ impl ChatActionBar {
         }
 
         if let Some(old_chat) = old_chat {
+            self.cancel_voice_recording();
             self.spawn_save_draft_for_chat(&old_chat, self.imp().state.get());
         }
 
@@ -1038,6 +1323,13 @@ impl ChatActionBar {
     fn update_stack_page(&self) {
         if let Some(chat) = self.chat() {
             let imp = self.imp();
+
+            if (imp.voice_recorder.borrow().is_some() || imp.recording_busy.get())
+                && can_send_voice_notes(&chat)
+            {
+                imp.action_bar_stack.set_visible_child_name("recording");
+                return;
+            }
 
             match chat.chat_type() {
                 model::ChatType::Private(user) => {
@@ -1107,6 +1399,7 @@ impl ChatActionBar {
                     }
                 },
             }
+            self.update_send_or_record_buttons();
         }
     }
 
@@ -1163,6 +1456,40 @@ fn can_send_messages(chat: &model::Chat) -> bool {
             Restricted(restricted) => {
                 chat.permissions().0.can_send_basic_messages
                     && restricted.permissions.can_send_basic_messages
+            }
+            Left | Banned(_) => false,
+        },
+    }
+}
+
+fn can_send_voice_notes(chat: &model::Chat) -> bool {
+    use tdlib::enums::ChatMemberStatus::*;
+
+    match chat.chat_type() {
+        model::ChatType::Private(user) => {
+            !chat.is_blocked() && !matches!(user.user_type().0, tdlib::enums::UserType::Deleted)
+        }
+        model::ChatType::Secret(secret) => {
+            !chat.is_blocked() && !matches!(secret.state(), model::SecretChatState::Closed)
+        }
+        model::ChatType::Supergroup(data) if data.is_channel() => {
+            matches!(data.status().0, Creator(_) | Administrator(_))
+        }
+        model::ChatType::Supergroup(data) => match data.status().0 {
+            Creator(_) | Administrator(_) => true,
+            Member(_) => chat.permissions().0.can_send_voice_notes,
+            Restricted(restricted) => {
+                chat.permissions().0.can_send_voice_notes
+                    && restricted.permissions.can_send_voice_notes
+            }
+            Left | Banned(_) => false,
+        },
+        model::ChatType::BasicGroup(data) => match data.status().0 {
+            Creator(_) | Administrator(_) => true,
+            Member(_) => chat.permissions().0.can_send_voice_notes,
+            Restricted(restricted) => {
+                chat.permissions().0.can_send_voice_notes
+                    && restricted.permissions.can_send_voice_notes
             }
             Left | Banned(_) => false,
         },

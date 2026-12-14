@@ -10,12 +10,14 @@ mod config;
 mod expressions;
 mod file_verifier;
 mod i18n;
+mod media_playback;
 mod model;
 mod strings;
 mod texture_cache;
 mod tgs_renderer;
 mod types;
 mod utils;
+mod voice_recorder;
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
