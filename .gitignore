@@ -12,3 +12,4 @@ src/config.rs
 .vscode/
 
 /subprojects/blueprint-compiler
+/subprojects/.wraplock

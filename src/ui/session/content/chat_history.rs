@@ -30,6 +30,7 @@ mod imp {
         pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
         pub(super) is_auto_scrolling: Cell<bool>,
         pub(super) is_loading_messages: Cell<bool>,
+        pub(super) last_upper: Cell<f64>,
         pub(super) sticky: Cell<bool>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
@@ -136,7 +137,7 @@ mod imp {
             obj.setup_expressions();
 
             let adj = self.list_view.vadjustment().unwrap();
-            adj.connect_value_changed(clone!(@weak obj => move |adj| {
+            adj.connect_value_changed(clone!(#[weak] obj, move |adj| {
                 obj.view_messages();
 
                 let imp = obj.imp();
@@ -145,37 +146,45 @@ mod imp {
                     return;
                 }
 
+                let at_bottom = adj.value() + adj.page_size() >= adj.upper() - 1.0;
+
                 if imp.is_auto_scrolling.get() {
-                    if adj.value() + adj.page_size() >= adj.upper() {
+                    if at_bottom {
                         imp.is_auto_scrolling.set(false);
                         obj.set_sticky(true);
                     }
                 } else {
-                    obj.set_sticky(adj.value() + adj.page_size() >= adj.upper());
+                    obj.set_sticky(at_bottom);
 
                     if adj.value() >= adj.page_size() * 2.0 && adj.upper() > adj.page_size() * 2.0 {
                         return;
                     }
 
-                    if let Some(model) = imp.model.borrow().as_ref() {
+                    if let Some(model) = imp.model.borrow().as_ref().cloned() {
                         imp.is_loading_messages.set(true);
 
-                        utils::spawn(clone!(@weak obj, @weak model => async move {
-                            obj.imp().is_loading_messages.set(false);
-
+                        utils::spawn(clone!(#[weak] obj, #[weak] model, async move {
                             if let Err(model::ChatHistoryError::Tdlib(e)) =
-                                model.load_older_messages(2).await
+                                model.load_older_messages(20).await
                             {
                                 log::warn!("Couldn't load more chat messages: {:?}", e);
                             }
+                            obj.imp().is_loading_messages.set(false);
                         }));
                     }
                 }
             }));
 
-            adj.connect_upper_notify(clone!(@weak obj => move |_| {
-                if obj.sticky() || obj.imp().is_auto_scrolling.get() {
-                    obj.scroll_down();
+            adj.connect_upper_notify(clone!(#[weak] obj, move |adj| {
+                let imp = obj.imp();
+                let new_upper = adj.upper();
+                let old_upper = imp.last_upper.replace(new_upper);
+
+                if obj.sticky() || imp.is_auto_scrolling.get() {
+                    let target = (new_upper - adj.page_size()).max(0.0);
+                    adj.set_value(target);
+                } else if old_upper > 0.0 && new_upper > old_upper && imp.is_loading_messages.get() {
+                    adj.set_value(adj.value() + (new_upper - old_upper));
                 }
             }));
         }
@@ -210,7 +219,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ChatHistory(ObjectSubclass<imp::ChatHistory>)
-        @extends gtk::Widget, adw::Bin;
+        @extends gtk::Widget, adw::Bin,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Default for ChatHistory {
@@ -272,7 +282,7 @@ impl ChatHistory {
     }
 
     fn request_sponsored_message(&self, chat: &model::Chat, list: &gio::ListStore) {
-        utils::spawn(clone!(@weak chat, @weak list => async move {
+        utils::spawn(clone!(#[weak] chat, #[weak] list, async move {
             match model::SponsoredMessage::request(&chat).await {
                 Ok(sponsored_message) => {
                     if let Some(sponsored_message) = sponsored_message {
@@ -375,7 +385,10 @@ impl ChatHistory {
                 model.clone().upcast()
             };
 
-            utils::spawn(clone!(@weak self as obj, @weak model => async move {
+            imp.last_upper.set(0.0);
+            self.set_sticky(true);
+
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] model, async move {
                 let imp = obj.imp();
 
                 imp.is_loading_messages.set(true);
@@ -383,13 +396,16 @@ impl ChatHistory {
                 let scrollbar = imp.scrolled_window.vscrollbar();
                 scrollbar.set_visible(false);
 
-                let adj = imp.list_view.vadjustment().unwrap();
-                adj.set_value(0.0);
-
-                while adj.value() == 0.0 {
-                    match model.load_older_messages(2).await {
-                        Ok(can_load_more) => if !can_load_more {
-                            break;
+                for _ in 0..3 {
+                    match model.load_older_messages(20).await {
+                        Ok(can_load_more) => {
+                            if !can_load_more {
+                                break;
+                            }
+                            let adj = imp.list_view.vadjustment().unwrap();
+                            if adj.upper() > adj.page_size() * 1.5 && model.n_items() >= 20 {
+                                break;
+                            }
                         }
                         Err(e) => {
                             log::warn!("Couldn't load initial history messages: {}", e);
@@ -402,18 +418,26 @@ impl ChatHistory {
 
                 imp.is_loading_messages.set(false);
                 obj.set_sticky(true);
+                obj.scroll_down();
+
+                glib::idle_add_local_once(clone!(#[weak] obj, move || {
+                    if obj.sticky() {
+                        obj.scroll_down();
+                    }
+                }));
 
                 obj.view_messages();
             }));
 
-            let handler = chat.connect_new_message(clone!(@weak self as obj => move |_, msg| {
+            let handler = chat.connect_new_message(clone!(#[weak(rename_to = obj)] self, move |_, msg| {
                 if msg.is_outgoing() {
                     obj.imp().background.animate();
                 }
             }));
             imp.chat_handler.replace(Some(handler));
 
-            let selection = gtk::NoSelection::new(Some(list_view_model));
+            let reversed_model = reversed_list_model::ReversedListModel::new(&list_view_model);
+            let selection = gtk::NoSelection::new(Some(reversed_model));
             imp.list_view.set_model(Some(&selection));
 
             imp.model.replace(Some(model));
@@ -443,8 +467,22 @@ impl ChatHistory {
 
         imp.is_auto_scrolling.set(true);
 
-        imp.scrolled_window
-            .emit_by_name::<bool>("scroll-child", &[&gtk::ScrollType::End, &false]);
+        if let Some(model) = imp.list_view.model() {
+            let n = model.n_items();
+            if n > 0 {
+                imp.list_view
+                    .scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
+            }
+        }
+
+        if let Some(adj) = imp.list_view.vadjustment() {
+            let target = (adj.upper() - adj.page_size()).max(0.0);
+            adj.set_value(target);
+            if adj.value() + adj.page_size() >= adj.upper() - 1.0 {
+                imp.is_auto_scrolling.set(false);
+                self.set_sticky(true);
+            }
+        }
     }
 
     pub(crate) fn view_messages(&self) {
@@ -453,16 +491,26 @@ impl ChatHistory {
         if imp.viewed_message_ids_changed.get() {
             imp.viewed_message_ids_changed.set(false);
 
-            let chat = self.chat().unwrap();
+            let Some(chat) = self.chat() else {
+                return;
+            };
             let chat_id = chat.id();
             let client_id = chat.session_().client_().id();
             let viewed_message_ids =
                 Vec::from_iter(imp.viewed_message_ids.borrow().iter().copied());
 
             utils::spawn(async move {
-                tdlib::functions::view_messages(chat_id, viewed_message_ids, None, true, client_id)
-                    .await
-                    .unwrap();
+                if let Err(e) = tdlib::functions::view_messages(
+                    chat_id,
+                    viewed_message_ids,
+                    None,
+                    true,
+                    client_id,
+                )
+                .await
+                {
+                    log::warn!("Failed to mark messages as viewed: {e:?}");
+                }
             });
         }
     }
@@ -473,12 +521,99 @@ where
     F: Fn(i64, i32) -> Fut + 'static,
     Fut: Future<Output = Result<(), tdlib::types::Error>>,
 {
-    utils::spawn(clone!(@weak chat => async move  {
-        op(
-            chat.id(),
-            chat.session_().client_().id(),
-        )
-        .await
-        .unwrap();
+    utils::spawn(clone!(#[weak] chat, async move {
+        if let Err(e) = op(chat.id(), chat.session_().client_().id()).await {
+            log::warn!("Failed to perform chat action: {e:?}");
+        }
     }));
+}
+
+mod reversed_list_model {
+    use std::cell::RefCell;
+
+    use gio::subclass::prelude::*;
+    use glib::clone;
+    use gtk::gio;
+    use gtk::glib;
+    use gtk::prelude::*;
+
+    mod imp {
+        use super::*;
+
+        #[derive(Debug, Default)]
+        pub(crate) struct ReversedListModel {
+            pub(super) model: RefCell<Option<gio::ListModel>>,
+            pub(super) signal_id: RefCell<Option<glib::SignalHandlerId>>,
+        }
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for ReversedListModel {
+            const NAME: &'static str = "PaplReversedListModel";
+            type Type = super::ReversedListModel;
+            type Interfaces = (gio::ListModel,);
+        }
+
+        impl ObjectImpl for ReversedListModel {
+            fn dispose(&self) {
+                if let (Some(model), Some(handler_id)) = (
+                    self.model.borrow_mut().take(),
+                    self.signal_id.borrow_mut().take(),
+                ) {
+                    model.disconnect(handler_id);
+                }
+            }
+        }
+
+        impl ListModelImpl for ReversedListModel {
+            fn item_type(&self) -> glib::Type {
+                self.model
+                    .borrow()
+                    .as_ref()
+                    .map(|m| m.item_type())
+                    .unwrap_or_else(glib::Object::static_type)
+            }
+
+            fn n_items(&self) -> u32 {
+                self.model.borrow().as_ref().map_or(0, |m| m.n_items())
+            }
+
+            fn item(&self, position: u32) -> Option<glib::Object> {
+                let model = self.model.borrow();
+                let model = model.as_ref()?;
+                let n = model.n_items();
+                if position >= n {
+                    return None;
+                }
+                model.item(n - 1 - position)
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub(crate) struct ReversedListModel(ObjectSubclass<imp::ReversedListModel>)
+            @implements gio::ListModel;
+    }
+
+    impl ReversedListModel {
+        pub(crate) fn new(model: &impl IsA<gio::ListModel>) -> Self {
+            let obj: Self = glib::Object::new();
+            let model: gio::ListModel = model.clone().upcast();
+
+            let handler_id = model.connect_items_changed(clone!(
+                #[weak]
+                obj,
+                move |inner, position, removed, added| {
+                    let new_len = inner.n_items();
+                    let rev_pos = new_len.saturating_sub(position + added);
+                    obj.items_changed(rev_pos, removed, added);
+                }
+            ));
+
+            let imp = obj.imp();
+            imp.model.replace(Some(model));
+            imp.signal_id.replace(Some(handler_id));
+
+            obj
+        }
+    }
 }

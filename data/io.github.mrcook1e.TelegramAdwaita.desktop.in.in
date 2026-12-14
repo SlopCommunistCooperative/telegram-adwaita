@@ -1,8 +1,8 @@
 [Desktop Entry]
-Name=Paper Plane
+Name=Telegram Adwaita
 Comment=Chat over Telegram on a modern and elegant client
 Type=Application
-Exec=paper-plane
+Exec=telegram-adwaita
 Terminal=false
 Categories=GNOME;GTK;Chat;Network;InstantMessaging;
 Keywords=Gnome;GTK;telegram;tg;chat;im;messaging;messenger;

@@ -34,8 +34,6 @@ else
   message('Building in debug mode')
 endif
 
-cargo_env = [ 'CARGO_HOME=' + meson.project_build_root() / 'cargo-home' ]
-
 custom_target(
   'cargo-build',
   build_by_default: true,
@@ -44,20 +42,20 @@ custom_target(
   console: true,
   install: true,
   install_dir: bindir,
-  depends: resources,
+  depends: [resources, ui_resources],
   command: [
-    'env',
-    cargo_env,
     cargo, 'build',
     cargo_options,
     '&&',
     'cp', 'src' / rust_target / meson.project_name(), '@OUTPUT@',
+    '&&',
+    'sh', '-c',
+    'cp -fP src/@0@/build/tdlib-rs-*/out/tdlib/lib/libtdjson.so* src/'.format(rust_target),
   ]
 )
 
 cargo = find_program('cargo', required: true)
 cargo_target_dir = meson.project_build_root() / 'target'
-cargo_home = meson.project_build_root() / 'cargo-home'
 manifest_path = meson.project_source_root() / 'Cargo.toml'
 test (
   'clippy',
@@ -69,10 +67,6 @@ test (
     '--',
     '-D',
     'warnings',
-  ],
-  env: [
-    'CARGO_HOME=@0@'.format(cargo_home),
-    'PATH=/app/bin:/usr/bin:/usr/lib/sdk/llvm16/bin:/usr/lib/sdk/rust-stable/bin',
   ],
   timeout: 300, # Give cargo more time
 )

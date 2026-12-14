@@ -251,7 +251,7 @@ impl ChatFolderList {
                 .for_each(|(position, info)| {
                     let chat_list = self.internal_get_or_create(info.id, position as u32);
 
-                    chat_list.set_title(info.title.as_str());
+                    chat_list.set_title(info.name.text.text.as_str());
                     chat_list.set_icon(info.icon.name.as_str());
                 });
 

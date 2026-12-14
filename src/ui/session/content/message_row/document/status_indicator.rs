@@ -22,7 +22,7 @@ mod imp {
         #[template_child]
         pub(super) status_image: TemplateChild<gtk::Image>,
         #[template_child]
-        pub(super) loading_indicator: TemplateChild<ori::LoadingIndicator>,
+        pub(super) loading_indicator: TemplateChild<adw::Spinner>,
     }
 
     #[glib::object_subclass]
@@ -100,23 +100,23 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct StatusIndicator(ObjectSubclass<imp::StatusIndicator>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl StatusIndicator {
     pub(crate) fn set_status(&self, status: FileStatus) {
-        let (loading_is_visible, progress, icon_name) = match status {
-            FileStatus::Downloading(progress) | FileStatus::Uploading(progress) => {
-                (true, progress, "media-playback-stop-symbolic")
+        let (loading_is_visible, icon_name) = match status {
+            FileStatus::Downloading(_) | FileStatus::Uploading(_) => {
+                (true, "media-playback-stop-symbolic")
             }
-            FileStatus::CanBeDownloaded => (false, 0.0, "document-save-symbolic"),
-            FileStatus::Downloaded => (false, 0.0, "folder-documents-symbolic"),
+            FileStatus::CanBeDownloaded => (false, "document-save-symbolic"),
+            FileStatus::Downloaded => (false, "folder-documents-symbolic"),
         };
 
         let imp = self.imp();
 
         imp.loading_indicator.set_visible(loading_is_visible);
-        imp.loading_indicator.set_progress(progress);
         imp.status_image.set_icon_name(Some(icon_name));
     }
 }

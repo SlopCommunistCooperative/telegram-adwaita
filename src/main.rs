@@ -15,7 +15,8 @@ mod types;
 mod utils;
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::OnceLock;
 
@@ -32,15 +33,17 @@ pub(crate) static APPLICATION_OPTS: OnceLock<ApplicationOptions> = OnceLock::new
 pub(crate) static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn main() -> glib::ExitCode {
+    ensure_uninstalled_gsettings_schema_dir();
+
     let app = setup_cli(Application::default());
 
     // Command line handling
     app.connect_handle_local_options(|_, dict| {
         if dict.contains("version") {
             // Print version ...
-            println!("paper-plane {}", config::VERSION);
+            println!("telegram-adwaita {}", config::VERSION);
             // ... and exit application.
-            1
+            ControlFlow::Break(glib::ExitCode::SUCCESS)
         } else {
             adw::init().expect("Failed to init GTK/libadwaita");
             ui::init();
@@ -52,16 +55,28 @@ fn main() -> glib::ExitCode {
             gettextrs::textdomain(config::GETTEXT_PACKAGE)
                 .expect("Unable to switch to the text domain");
 
-            glib::set_application_name("Paper Plane");
+            glib::set_application_name("Telegram Adwaita");
 
-            gio::resources_register(
-                &gio::Resource::load(config::RESOURCES_FILE)
-                    .expect("Could not load gresource file"),
-            );
-            gio::resources_register(
-                &gio::Resource::load(config::UI_RESOURCES_FILE)
-                    .expect("Could not load UI gresource file"),
-            );
+            gio::resources_register(&load_resource(
+                config::RESOURCES_FILE,
+                &[
+                    "../data/resources/resources.gresource",
+                    "resources.gresource",
+                    "../../_build/data/resources/resources.gresource",
+                ],
+                "resources.gresource",
+                "Could not load gresource file",
+            ));
+            gio::resources_register(&load_resource(
+                config::UI_RESOURCES_FILE,
+                &[
+                    "ui/ui-resources.gresource",
+                    "ui-resources.gresource",
+                    "../../_build/src/ui/ui-resources.gresource",
+                ],
+                "ui-resources.gresource",
+                "Could not load UI gresource file",
+            ));
 
             let log_level = match dict.lookup::<String>("log-level").unwrap() {
                 Some(level) => log::Level::from_str(&level).expect("Error on parsing log-level"),
@@ -86,22 +101,47 @@ fn main() -> glib::ExitCode {
                     application_opts.client_id = client_id;
                     application_opts.client_secret = Cow::Owned(client_secret);
                 }
-                (None, None) => (),
+                (None, None) => {
+                    match (
+                        std::env::var("TELEGRAM_API_ID"),
+                        std::env::var("TELEGRAM_API_HASH"),
+                    ) {
+                        (Ok(env_id), Ok(env_hash)) if !env_id.is_empty() && !env_hash.is_empty() => {
+                            match env_id.parse::<i32>() {
+                                Ok(id) => {
+                                    application_opts.client_id = id;
+                                    application_opts.client_secret = Cow::Owned(env_hash);
+                                }
+                                Err(e) => {
+                                    log::error!("Invalid TELEGRAM_API_ID: {e}");
+                                    return ControlFlow::Break(glib::ExitCode::FAILURE);
+                                }
+                            }
+                        }
+                        (Ok(_), Err(_)) | (Err(_), Ok(_)) => {
+                            log::error!(
+                                "Both TELEGRAM_API_ID and TELEGRAM_API_HASH must be set together"
+                            );
+                            return ControlFlow::Break(glib::ExitCode::FAILURE);
+                        }
+                        _ => (),
+                    }
+                }
                 _ => {
                     log::error!("Both client-id and client-secret must be set together");
-                    return 1;
+                    return ControlFlow::Break(glib::ExitCode::FAILURE);
                 }
             };
 
             APPLICATION_OPTS.set(application_opts).unwrap();
 
-            -1
+            ControlFlow::Continue(())
         }
     });
 
     // Create temp directory.
     // This value must live during the entire execution of the app.
-    let temp_dir = TempDir::with_prefix("paper-plane");
+    let temp_dir = TempDir::with_prefix("telegram-adwaita");
     match &temp_dir {
         Ok(temp_dir) => {
             TEMP_DIR.set(temp_dir.path().to_path_buf()).unwrap();
@@ -125,10 +165,63 @@ pub(crate) struct ApplicationOptions {
 impl Default for ApplicationOptions {
     fn default() -> Self {
         Self {
-            data_dir: PathBuf::from(glib::user_data_dir().to_str().unwrap()).join("paper-plane"),
+            data_dir: glib::user_data_dir().join("telegram-adwaita"),
             test_dc: Default::default(),
             client_id: config::TG_API_ID,
             client_secret: Cow::Borrowed(config::TG_API_HASH),
+        }
+    }
+}
+
+fn load_resource(
+    installed_path: &str,
+    exe_relative_paths: &[&str],
+    filename: &str,
+    err_msg: &str,
+) -> gio::Resource {
+    if Path::new(installed_path).exists() {
+        return gio::Resource::load(installed_path).expect(err_msg);
+    }
+
+    if let Some(data_dir) = std::env::var_os("TELEGRAM_ADWAITA_DATA_DIR") {
+        let candidate = PathBuf::from(data_dir).join(filename);
+        if candidate.exists() {
+            return gio::Resource::load(&candidate).expect(err_msg);
+        }
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            for rel in exe_relative_paths {
+                let candidate = exe_dir.join(rel);
+                if candidate.exists() {
+                    return gio::Resource::load(&candidate).expect(err_msg);
+                }
+            }
+        }
+    }
+
+    gio::Resource::load(installed_path).expect(err_msg)
+}
+
+fn ensure_uninstalled_gsettings_schema_dir() {
+    if std::env::var_os("GSETTINGS_SCHEMA_DIR").is_some() {
+        return;
+    }
+
+    if Path::new(config::PKGDATADIR).exists() {
+        return;
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            for rel in ["../data", "../../_build/data"] {
+                let candidate = exe_dir.join(rel);
+                if candidate.join("gschemas.compiled").exists() {
+                    std::env::set_var("GSETTINGS_SCHEMA_DIR", candidate);
+                    return;
+                }
+            }
         }
     }
 }

@@ -57,7 +57,7 @@ endif
 gschema_conf = configuration_data()
 gschema_conf.set('app-id', application_id)
 gschema_conf.set('gettext-package', gettext_package)
-configure_file(
+gschema_file = configure_file(
   input: '@0@.gschema.xml.in'.format(base_id),
   output: '@0@.gschema.xml'.format(application_id),
   configuration: gschema_conf,
@@ -65,8 +65,15 @@ configure_file(
   install_dir: datadir / 'glib-2.0' / 'schemas'
 )
 
-# Validate GSchema
+# Compile & Validate GSchema
 if glib_compile_schemas.found()
+  custom_target(
+    'compile-gschemas',
+    input: gschema_file,
+    output: 'gschemas.compiled',
+    build_by_default: true,
+    command: [glib_compile_schemas, meson.current_build_dir()],
+  )
   test(
     'validate-gschema', glib_compile_schemas,
     args: [

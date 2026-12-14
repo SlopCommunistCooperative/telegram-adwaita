@@ -4,15 +4,15 @@
   <id>@app-id@</id>
   <metadata_license>CC0</metadata_license>
   <project_license>GPL-3.0+</project_license>
-  <name>Paper Plane</name>
+  <name>Telegram Adwaita</name>
   <summary>Chat over Telegram on a modern and elegant client</summary>
   <description>
     <p>
-      Paper Plane is an alternative Telegram client.
+      Telegram Adwaita is an alternative Telegram client.
       It uses libadwaita for its user interface and strives to meet the design principles of the GNOME desktop.
     </p>
     <p>
-      Paper Plane is still under development and not yet feature-complete.
+      Telegram Adwaita is still under development and not yet feature-complete.
       However, the following things are already working:
     </p>
     <ul>
@@ -37,10 +37,9 @@
   <requires>
     <display_length compare="ge">360</display_length>
   </requires>
-  <url type="homepage">https://github.com/paper-plane-developers/paper-plane</url>
-  <url type="bugtracker">https://github.com/paper-plane-developers/paper-plane/issues</url>
-  <url type="vcs-browser">https://github.com/paper-plane-developers/paper-plane</url>
-  <url type="translate">https://hosted.weblate.org/engage/paper-plane</url>
+  <url type="homepage">https://github.com/mrcook1e-ai/telegram-adwaita</url>
+  <url type="bugtracker">https://github.com/mrcook1e-ai/telegram-adwaita/issues</url>
+  <url type="vcs-browser">https://github.com/mrcook1e-ai/telegram-adwaita</url>
   <content_rating type="oars-1.1" />
   <releases>
     <release version="0.1.0~beta.5" date="2023-11-03">

@@ -91,7 +91,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct Sticker(ObjectSubclass<imp::Sticker>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Sticker {
@@ -116,24 +117,24 @@ impl Sticker {
 
         let format = sticker.format;
 
-        utils::spawn(clone!(@weak self as obj, @weak session => async move {
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
                 if sticker.sticker.local.is_downloading_completed {
-                    obj.load_sticker(sticker.sticker.local.path, file_id, looped, format).await;
+                    obj.load_sticker(sticker.sticker.local.path, file_id, looped, format)
+                        .await;
                 } else {
-                obj.download_sticker(file_id, &session, looped, format).await
-            }
-        }));
-    }
-
-    pub(crate) fn play_animation(&self) {
-        if let Some(animation) = &*self.imp().child.borrow() {
-            if let Some(animation) = animation.downcast_ref::<rlt::Animation>() {
-                if !animation.is_playing() {
-                    animation.play();
+                    obj.download_sticker(file_id, &session, looped, format)
+                        .await
                 }
             }
-        }
+        ));
     }
+
+    pub(crate) fn play_animation(&self) {}
 
     async fn download_sticker(
         &self,
@@ -157,17 +158,10 @@ impl Sticker {
         &self,
         path: String,
         file_id: i32,
-        looped: bool,
+        _looped: bool,
         format: tdlib::enums::StickerFormat,
     ) {
         let widget: gtk::Widget = match format {
-            tdlib::enums::StickerFormat::Tgs => {
-                let animation = rlt::Animation::from_filename(&path);
-                animation.set_loop(looped);
-                animation.use_cache(looped);
-                animation.play();
-                animation.upcast()
-            }
             tdlib::enums::StickerFormat::Webp => {
                 let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
                     .await
@@ -185,7 +179,11 @@ impl Sticker {
                     }
                 }
             }
-            _ => unimplemented!(),
+            _ => {
+                let image = gtk::Image::from_icon_name("face-smile-symbolic");
+                image.add_css_class("dim-label");
+                image.upcast()
+            }
         };
 
         // Skip if widget was recycled by ListView

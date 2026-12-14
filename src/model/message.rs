@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
+use glib::clone;
 use glib::Properties;
 use gtk::glib;
 use gtk::prelude::*;
@@ -10,6 +11,7 @@ use gtk::subclass::prelude::*;
 use crate::expressions;
 use crate::model;
 use crate::types::MessageSenderId;
+use crate::utils;
 
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "MessageSender")]
@@ -58,14 +60,15 @@ mod imp {
         pub(super) id: OnceCell<i64>,
         #[property(get, set, construct_only)]
         pub(super) sender: OnceCell<MessageSender>,
+        pub(super) properties_fetched: Cell<bool>,
         #[property(get, set, construct_only)]
         pub(super) is_outgoing: OnceCell<bool>,
-        #[property(get, set, construct_only)]
-        pub(super) can_be_edited: OnceCell<bool>,
-        #[property(get, set, construct_only)]
-        pub(super) can_be_deleted_only_for_self: OnceCell<bool>,
-        #[property(get, set, construct_only)]
-        pub(super) can_be_deleted_for_all_users: OnceCell<bool>,
+        #[property(get = Self::can_be_edited)]
+        pub(super) can_be_edited: Cell<bool>,
+        #[property(get = Self::can_be_deleted_only_for_self)]
+        pub(super) can_be_deleted_only_for_self: Cell<bool>,
+        #[property(get = Self::can_be_deleted_for_all_users)]
+        pub(super) can_be_deleted_for_all_users: Cell<bool>,
         #[property(get, set, construct_only)]
         pub(super) sending_state: OnceCell<Option<model::BoxedMessageSendingState>>,
         #[property(get, set, construct_only)]
@@ -101,6 +104,50 @@ mod imp {
             self.derived_property(id, pspec)
         }
     }
+
+    impl Message {
+        fn ensure_properties_fetched(&self) {
+            if self.properties_fetched.replace(true) {
+                return;
+            }
+            let obj = self.obj();
+            let Some(chat) = obj.chat() else {
+                return;
+            };
+            let Some(&message_id) = self.id.get() else {
+                return;
+            };
+            if message_id == 0 {
+                return;
+            }
+            let chat_id = chat.id();
+            let client_id = chat.session_().client_().id();
+            utils::spawn(clone!(#[weak] obj, async move {
+                if let Ok(tdlib::enums::MessageProperties::MessageProperties(props)) =
+                    tdlib::functions::get_message_properties(chat_id, message_id, client_id).await
+                {
+                    obj.set_can_be_edited(props.can_be_edited);
+                    obj.set_can_be_deleted_only_for_self(props.can_be_deleted_only_for_self);
+                    obj.set_can_be_deleted_for_all_users(props.can_be_deleted_for_all_users);
+                }
+            }));
+        }
+
+        pub(crate) fn can_be_edited(&self) -> bool {
+            self.ensure_properties_fetched();
+            self.can_be_edited.get()
+        }
+
+        pub(crate) fn can_be_deleted_only_for_self(&self) -> bool {
+            self.ensure_properties_fetched();
+            self.can_be_deleted_only_for_self.get()
+        }
+
+        pub(crate) fn can_be_deleted_for_all_users(&self) -> bool {
+            self.ensure_properties_fetched();
+            self.can_be_deleted_for_all_users.get()
+        }
+    }
 }
 
 glib::wrapper! {
@@ -117,15 +164,6 @@ impl Message {
                 model::MessageSender::new(&chat.session_(), &td_message.sender_id),
             )
             .property("is-outgoing", td_message.is_outgoing)
-            .property("can-be-edited", td_message.can_be_edited)
-            .property(
-                "can-be-deleted-only-for-self",
-                td_message.can_be_deleted_only_for_self,
-            )
-            .property(
-                "can-be-deleted-for-all-users",
-                td_message.can_be_deleted_for_all_users,
-            )
             .property(
                 "sending-state",
                 td_message
@@ -201,6 +239,34 @@ impl Message {
         }
         self.imp().is_edited.set(is_edited);
         self.notify_is_edited();
+    }
+
+    fn set_can_be_edited(&self, can_be_edited: bool) {
+        if self.imp().can_be_edited.get() == can_be_edited {
+            return;
+        }
+        self.imp().can_be_edited.set(can_be_edited);
+        self.notify_can_be_edited();
+    }
+
+    fn set_can_be_deleted_only_for_self(&self, can_be_deleted_only_for_self: bool) {
+        if self.imp().can_be_deleted_only_for_self.get() == can_be_deleted_only_for_self {
+            return;
+        }
+        self.imp()
+            .can_be_deleted_only_for_self
+            .set(can_be_deleted_only_for_self);
+        self.notify_can_be_deleted_only_for_self();
+    }
+
+    fn set_can_be_deleted_for_all_users(&self, can_be_deleted_for_all_users: bool) {
+        if self.imp().can_be_deleted_for_all_users.get() == can_be_deleted_for_all_users {
+            return;
+        }
+        self.imp()
+            .can_be_deleted_for_all_users
+            .set(can_be_deleted_for_all_users);
+        self.notify_can_be_deleted_for_all_users();
     }
 
     pub(crate) fn sender_name_expression(&self) -> gtk::Expression {

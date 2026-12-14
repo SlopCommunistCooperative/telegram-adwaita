@@ -103,13 +103,18 @@ mod imp {
             }
 
             if let Some(session) = session {
-                session.archive_chat_list().connect_items_changed(
-                    clone!(@weak obj, @weak session => move |chat_list, _, _, _| {
+                session.archive_chat_list().connect_items_changed(clone!(
+                    #[weak]
+                    obj,
+                    #[weak]
+                    session,
+                    move |chat_list, _, _, _| {
+                        let _ = &session;
                         if chat_list.n_items() == 0 {
                             obj.imp().navigation_view.pop_to_tag("chats");
                         }
-                    }),
-                );
+                    }
+                ));
             }
 
             self.session.set(session);
@@ -202,7 +207,8 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct Sidebar(ObjectSubclass<imp::Sidebar>)
-        @extends gtk::Widget;
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Sidebar {
