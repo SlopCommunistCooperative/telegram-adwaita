@@ -238,8 +238,6 @@ impl Chat {
                 self.set_unread_mention_count(update.unread_mention_count)
             }
             DeleteMessages(data) => {
-                // FIXME: This should be removed after we notify opened and closed chats to TDLib
-                // See discussion here: https://t.me/tdlibchat/65304
                 if !data.from_cache {
                     let mut messages = imp.messages.borrow_mut();
                     let deleted_messages: Vec<model::Message> = data
@@ -299,6 +297,18 @@ impl Chat {
 
     pub(crate) fn session_(&self) -> model::ClientStateSession {
         self.session().unwrap()
+    }
+
+    pub(crate) fn open_chat(&self) {
+        if let Some(session) = self.session() {
+            session.open_chat(self.id());
+        }
+    }
+
+    pub(crate) fn close_chat(&self) {
+        if let Some(session) = self.session() {
+            session.close_chat(self.id());
+        }
     }
 
     pub(crate) fn is_blocked(&self) -> bool {
@@ -476,7 +486,10 @@ impl Chat {
             .messages
             .into_iter()
             .flatten()
-            .map(|m| model::Message::new(self, m))
+            .map(|m| {
+                crate::file_verifier::verify_message_content(client_id, &m.content);
+                model::Message::new(self, m)
+            })
             .collect();
 
         for message in &loaded_messages {
@@ -510,7 +523,10 @@ impl Chat {
             .messages
             .into_iter()
             .flatten()
-            .map(|m| model::Message::new(self, m))
+            .map(|m| {
+                crate::file_verifier::verify_message_content(client_id, &m.content);
+                model::Message::new(self, m)
+            })
             .collect();
 
         for message in &loaded_messages {

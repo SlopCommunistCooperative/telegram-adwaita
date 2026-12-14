@@ -1,3 +1,4 @@
+pub(crate) mod album;
 pub(crate) mod audio;
 mod base;
 mod bubble;
@@ -31,6 +32,7 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+pub(crate) use self::album::MessageAlbum;
 pub(crate) use self::audio::MessageAudio;
 pub(crate) use self::base::MessageBase;
 pub(crate) use self::base::MessageBaseExt;
@@ -186,19 +188,26 @@ impl Row {
         }
     }
 
+    /// Called when the enclosing `ChatHistoryRow` is unbound from a `GtkListItem`.
+    pub(crate) fn unbind(&self) {
+        self.pause_media();
+        if let Some(album) = self
+            .imp()
+            .content_pool
+            .borrow()
+            .get(&TypeId::of::<ui::MessageAlbum>())
+            .and_then(|w| w.downcast_ref::<ui::MessageAlbum>())
+        {
+            album.unbind();
+        }
+    }
+
     /// Lazily fetches TDLib message properties only when the user actually opens
     /// the context menu, instead of spamming RPCs during ListView scrolling.
     pub(crate) fn prepare_context_menu(&self) {
         self.update_actions_from_cached();
 
-        let Some(message) = self
-            .imp()
-            .message
-            .borrow()
-            .as_ref()
-            .and_then(|o| o.downcast_ref::<model::Message>())
-            .cloned()
-        else {
+        let Some(message) = self.primary_message() else {
             return;
         };
 
@@ -214,15 +223,7 @@ impl Row {
             message,
             async move {
                 message.fetch_properties().await;
-                if obj
-                    .imp()
-                    .message
-                    .borrow()
-                    .as_ref()
-                    .and_then(|o| o.downcast_ref::<model::Message>())
-                    .map(|m| m.id())
-                    == Some(target_id)
-                {
+                if obj.primary_message().map(|m| m.id()) == Some(target_id) {
                     obj.update_actions_from_cached();
                 }
             }
@@ -237,13 +238,13 @@ impl Row {
     }
 
     fn reply(&self) {
-        if let Ok(message) = self.message().downcast::<model::Message>() {
+        if let Some(message) = self.primary_message() {
             let _ = self.activate_action("chat-history.reply", Some(&message.id().to_variant()));
         }
     }
 
     fn edit(&self) {
-        if let Ok(message) = self.message().downcast::<model::Message>() {
+        if let Some(message) = self.primary_message() {
             let _ = self.activate_action("chat-history.edit", Some(&message.id().to_variant()));
         }
     }
@@ -258,7 +259,7 @@ impl Row {
     }
 
     fn forward(&self) {
-        if let Ok(message) = self.message().downcast::<model::Message>() {
+        if let Some(message) = self.primary_message() {
             let chat = message.chat_();
             let dialog = ui::ForwardDialog::new(&chat, message.id());
             dialog.present(Some(self));
@@ -266,16 +267,14 @@ impl Row {
     }
 
     fn copy_text(&self) {
-        if let Ok(message) = self.message().downcast::<model::Message>() {
-            if let Some(text) = message.plain_text() {
-                self.clipboard().set_text(&text);
-                utils::show_toast(self, gettext("Message copied to clipboard"));
-            }
+        if let Some(text) = self.copyable_plain_text() {
+            self.clipboard().set_text(&text);
+            utils::show_toast(self, gettext("Message copied to clipboard"));
         }
     }
 
     fn copy_link(&self) {
-        if let Ok(message) = self.message().downcast::<model::Message>() {
+        if let Some(message) = self.primary_message() {
             let chat = message.chat_();
             let message_id = message.id();
             utils::spawn(clone!(
@@ -289,7 +288,7 @@ impl Row {
     }
 
     fn pin_message(&self) {
-        if let Ok(message) = self.message().downcast::<model::Message>() {
+        if let Some(message) = self.primary_message() {
             let chat = message.chat_();
             let chat_id = chat.id();
             let message_id = message.id();
@@ -350,7 +349,30 @@ impl Row {
                 self,
                 move |response| {
                     if response == "yes" {
-                        if let Ok(message) = obj.message().downcast::<model::Message>() {
+                        let current = obj.message();
+                        if let Some(item) = current.downcast_ref::<model::ChatHistoryItem>() {
+                            if let Some(messages) = item.album_messages() {
+                                if let Some(first) = messages.first() {
+                                    let chat = first.chat_();
+                                    let chat_id = chat.id();
+                                    let client_id = chat.session_().client_().id();
+                                    let ids: Vec<i64> = messages.iter().map(|m| m.id()).collect();
+                                    utils::spawn(async move {
+                                        if let Err(e) = tdlib::functions::delete_messages(
+                                            chat_id, ids, revoke, client_id,
+                                        )
+                                        .await
+                                        {
+                                            log::warn!(
+                                                "Error deleting album messages (revoke = {}): {:?}",
+                                                revoke,
+                                                e
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        } else if let Ok(message) = current.downcast::<model::Message>() {
                             utils::spawn(async move {
                                 if let Err(e) = message.delete(revoke).await {
                                     log::warn!(
@@ -367,6 +389,29 @@ impl Row {
         );
     }
 
+    fn primary_message(&self) -> Option<model::Message> {
+        let current = self.imp().message.borrow();
+        let obj = current.as_ref()?;
+        primary_message_from_object(obj)
+    }
+
+    fn copyable_plain_text(&self) -> Option<String> {
+        let current = self.imp().message.borrow();
+        let obj = current.as_ref()?;
+        if let Some(message) = obj.downcast_ref::<model::Message>() {
+            return message.plain_text();
+        }
+        if let Some(item) = obj.downcast_ref::<model::ChatHistoryItem>() {
+            if let Some(messages) = item.album_messages() {
+                let parts: Vec<String> = messages.iter().filter_map(|m| m.plain_text()).collect();
+                if !parts.is_empty() {
+                    return Some(parts.join("\n"));
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn message(&self) -> glib::Object {
         self.imp().message.borrow().clone().unwrap()
     }
@@ -378,13 +423,13 @@ impl Row {
             return;
         }
 
-        if let Some(message) = message.downcast_ref::<model::Message>() {
-            let show_avatar = if message.is_outgoing() {
+        if let Some(primary) = primary_message_from_object(&message) {
+            let show_avatar = if primary.is_outgoing() {
                 false
-            } else if message.chat_().is_own_chat() {
-                message.forward_info().is_some()
+            } else if primary.chat_().is_own_chat() {
+                primary.forward_info().is_some()
             } else {
-                match message.chat_().chat_type() {
+                match primary.chat_().chat_type() {
                     model::ChatType::BasicGroup(_) => true,
                     model::ChatType::Supergroup(supergroup) => !supergroup.is_channel(),
                     _ => false,
@@ -411,8 +456,8 @@ impl Row {
 
                 avatar.set_visible(true);
 
-                if message.chat_().is_own_chat() {
-                    if let Some(forward_info) = message.forward_info() {
+                if primary.chat_().is_own_chat() {
+                    if let Some(forward_info) = primary.forward_info() {
                         match forward_info.origin() {
                             model::MessageForwardOrigin::User(user) => {
                                 avatar.set_custom_text(None);
@@ -431,7 +476,7 @@ impl Row {
                         }
                     }
                 } else {
-                    let avatar_item = match message.sender() {
+                    let avatar_item = match primary.sender() {
                         model::MessageSender::User(user) => user.upcast(),
                         model::MessageSender::Chat(chat) => chat.upcast(),
                     };
@@ -456,13 +501,7 @@ impl Row {
     }
 
     fn can_reply_to_message(&self) -> bool {
-        if let Some(message) = self
-            .imp()
-            .message
-            .borrow()
-            .as_ref()
-            .and_then(|m| m.downcast_ref::<model::Message>())
-        {
+        if let Some(message) = self.primary_message() {
             can_send_messages_in_chat(&message.chat_())
         } else {
             false
@@ -494,14 +533,7 @@ impl Row {
         self.action_set_enabled("message-row.reply", self.can_reply_to_message());
         self.action_set_enabled("message-row.edit", self.can_edit_message_cached());
 
-        if let Some(message) = self
-            .imp()
-            .message
-            .borrow()
-            .as_ref()
-            .and_then(|m| m.downcast_ref::<model::Message>())
-            .cloned()
-        {
+        if let Some(message) = self.primary_message() {
             let has_bubble = self
                 .imp()
                 .content
@@ -511,7 +543,7 @@ impl Row {
                 .is_some();
             self.action_set_enabled("message-row.react", has_bubble);
             self.action_set_enabled("message-row.forward", message.can_be_forwarded_cached());
-            self.action_set_enabled("message-row.copy-text", message.plain_text().is_some());
+            self.action_set_enabled("message-row.copy-text", self.copyable_plain_text().is_some());
             self.action_set_enabled("message-row.copy-link", message.can_get_link_cached());
             self.action_set_enabled("message-row.pin", message.can_be_pinned_cached());
             self.action_set_enabled(
@@ -613,6 +645,16 @@ impl Row {
             }
 
             is_outgoing
+        } else if let Some(item) = message.downcast_ref::<model::ChatHistoryItem>() {
+            let is_outgoing = item
+                .message()
+                .map(|m| match m.chat_().chat_type() {
+                    model::ChatType::Supergroup(data) if data.is_channel() => false,
+                    _ => m.is_outgoing(),
+                })
+                .unwrap_or(false);
+            self.update_specific_content::<_, ui::MessageAlbum>(item);
+            is_outgoing
         } else {
             self.update_specific_content::<_, ui::MessageText>(&message);
             false
@@ -669,6 +711,16 @@ impl Row {
     }
 }
 
+fn primary_message_from_object(obj: &glib::Object) -> Option<model::Message> {
+    if let Some(message) = obj.downcast_ref::<model::Message>() {
+        Some(message.clone())
+    } else if let Some(item) = obj.downcast_ref::<model::ChatHistoryItem>() {
+        item.message().cloned()
+    } else {
+        None
+    }
+}
+
 fn pause_content_widget(widget: &gtk::Widget) {
     if let Some(video) = widget.downcast_ref::<ui::MessageVideo>() {
         video.pause_media();
@@ -680,6 +732,8 @@ fn pause_content_widget(widget: &gtk::Widget) {
         audio.pause_media();
     } else if let Some(sticker) = widget.downcast_ref::<ui::MessageSticker>() {
         sticker.pause_media();
+    } else if let Some(album) = widget.downcast_ref::<ui::MessageAlbum>() {
+        album.unbind();
     }
 }
 

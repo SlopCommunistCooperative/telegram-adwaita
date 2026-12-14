@@ -89,8 +89,16 @@ mod imp {
 
             if let Some(item) = &*self.item.borrow() {
                 if let Some(item) = item.downcast_ref::<model::ChatHistoryItem>() {
-                    if let model::ChatHistoryItemType::Message(message) = item.type_() {
-                        op(&chat_history, message.id());
+                    match item.type_() {
+                        model::ChatHistoryItemType::Message(message) => {
+                            op(&chat_history, message.id());
+                        }
+                        model::ChatHistoryItemType::Album(messages) => {
+                            for message in messages {
+                                op(&chat_history, message.id());
+                            }
+                        }
+                        model::ChatHistoryItemType::DayDivider(_) => {}
                     }
                 } else if let Some(message) = item.downcast_ref::<model::SponsoredMessage>() {
                     op(&chat_history, message.message_id());
@@ -124,7 +132,7 @@ impl ChatHistoryRow {
     /// Called by `SignalListItemFactory::unbind` when a row leaves the viewport/pool.
     pub(crate) fn unbind(&self) {
         if let Some(row) = self.imp().message_row.borrow().as_ref() {
-            row.pause_media();
+            row.unbind();
         }
         if self.imp().item.borrow().is_some() {
             self.imp().item.replace(None);
@@ -164,6 +172,13 @@ impl ChatHistoryRow {
                                     .set_label(&strings::message_content(message));
                             }
                             _ => self.update_or_create_message_row(message.to_owned().upcast()),
+                        }
+                    }
+                    model::ChatHistoryItemType::Album(messages) => {
+                        if messages.len() == 1 {
+                            self.update_or_create_message_row(messages[0].to_owned().upcast());
+                        } else if !messages.is_empty() {
+                            self.update_or_create_message_row(item.to_owned().upcast());
                         }
                     }
                     model::ChatHistoryItemType::DayDivider(date) => {

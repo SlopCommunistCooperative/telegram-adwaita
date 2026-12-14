@@ -1,6 +1,5 @@
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 
@@ -94,27 +93,30 @@ impl ChatHistoryModel {
         obj.imp().chat.set(Some(chat));
         obj.imp().topic_id.set(topic_id);
 
-        chat.connect_new_message(clone!(#[weak] obj, move |_, message| {
-            let active_topic = obj.imp().topic_id.get();
-            if active_topic.is_some() && message.forum_topic_id() != active_topic {
-                return;
+        chat.connect_new_message(clone!(
+            #[weak]
+            obj,
+            move |_, message| {
+                let active_topic = obj.imp().topic_id.get();
+                if active_topic.is_some() && message.forum_topic_id() != active_topic {
+                    return;
+                }
+                obj.push_front(message);
             }
-            obj.push_front(message);
-        }));
-        chat.connect_deleted_message(clone!(#[weak] obj, move |_, message| {
-            obj.remove(message);
-        }));
+        ));
+        chat.connect_deleted_message(clone!(
+            #[weak]
+            obj,
+            move |_, message| {
+                obj.remove(message);
+            }
+        ));
 
         obj
     }
 
     pub(crate) fn find_position_by_message_id(&self, message_id: i64) -> Option<u32> {
-        self.imp()
-            .list
-            .borrow()
-            .iter()
-            .position(|item| item.message().map(|m| m.id()) == Some(message_id))
-            .map(|idx| idx as u32)
+        find_position_by_id(&self.imp().list.borrow(), message_id)
     }
 
     /// Loads older messages from this chat history.
@@ -127,14 +129,7 @@ impl ChatHistoryModel {
             return Err(ChatHistoryError::AlreadyLoading);
         }
 
-        let oldest_message_id = imp
-            .list
-            .borrow()
-            .iter()
-            .rev()
-            .find_map(|item| item.message())
-            .map(|m| m.id())
-            .unwrap_or_default();
+        let oldest_message_id = oldest_message_id_in(&imp.list.borrow()).unwrap_or_default();
 
         imp.is_loading.set(true);
 
@@ -159,170 +154,709 @@ impl ChatHistoryModel {
         Ok(true)
     }
 
-    fn items_changed(&self, position: u32, removed: u32, added: u32) {
-        let imp = self.imp();
+    fn emit_changes(&self, changes: Vec<(u32, u32, u32)>) {
+        let list_model = self.upcast_ref::<gio::ListModel>();
+        for (position, removed, added) in changes {
+            list_model.items_changed(position, removed, added);
+        }
+    }
 
-        // Insert day dividers where needed
-        let added = {
-            let position = position as usize;
-            let added = added as usize;
+    fn push_front(&self, message: model::Message) {
+        let changes = {
+            let mut list = self.imp().list.borrow_mut();
+            push_front_item(&mut list, message)
+        };
+        self.emit_changes(changes);
+    }
 
-            let mut list = imp.list.borrow_mut();
-            let mut previous_timestamp = if position + 1 < list.len() {
-                list.get(position + 1)
-                    .and_then(|item| item.message_timestamp())
+    fn append(&self, messages: Vec<model::Message>) {
+        let changes = {
+            let mut list = self.imp().list.borrow_mut();
+            append_items(&mut list, messages)
+        };
+        self.emit_changes(changes);
+    }
+
+    fn remove(&self, message: model::Message) {
+        let changes = {
+            let mut list = self.imp().list.borrow_mut();
+            remove_message_by_id(&mut list, message.id())
+        };
+        self.emit_changes(changes);
+    }
+
+    pub(crate) fn chat(&self) -> model::Chat {
+        self.imp().chat.upgrade().unwrap()
+    }
+}
+
+/// Trait abstracting message metadata needed for album grouping and day dividers,
+/// allowing both `model::Message` and lightweight test fixtures to share the exact
+/// same history grouping logic.
+trait HistoryMessage: Clone {
+    fn id(&self) -> i64;
+    fn date(&self) -> i32;
+    fn media_album_id(&self) -> i64;
+    fn is_album_media(&self) -> bool;
+}
+
+impl HistoryMessage for model::Message {
+    fn id(&self) -> i64 {
+        self.id()
+    }
+
+    fn date(&self) -> i32 {
+        self.date()
+    }
+
+    fn media_album_id(&self) -> i64 {
+        self.media_album_id()
+    }
+
+    fn is_album_media(&self) -> bool {
+        self.is_album_media()
+    }
+}
+
+/// Trait abstracting a `ChatHistoryItem` entry in the newest-first history list.
+trait HistoryEntry: Clone {
+    type Msg: HistoryMessage;
+
+    fn from_message(msg: Self::Msg) -> Self;
+    fn from_album(msgs: Vec<Self::Msg>) -> Self;
+    fn from_day_divider(day: glib::DateTime) -> Self;
+
+    fn as_message(&self) -> Option<&Self::Msg>;
+    fn as_album(&self) -> Option<&[Self::Msg]>;
+    fn as_day_divider(&self) -> Option<&glib::DateTime>;
+
+    fn message_timestamp(&self) -> Option<glib::DateTime> {
+        let date = if let Some(msg) = self.as_message() {
+            msg.date()
+        } else if let Some(msgs) = self.as_album() {
+            msgs.first()?.date()
+        } else {
+            return None;
+        };
+        glib::DateTime::from_unix_utc(date.into())
+            .and_then(|t| t.to_local())
+            .ok()
+    }
+
+    fn contains_message_id(&self, message_id: i64) -> bool {
+        if let Some(msg) = self.as_message() {
+            msg.id() == message_id
+        } else if let Some(msgs) = self.as_album() {
+            msgs.iter().any(|m| m.id() == message_id)
+        } else {
+            false
+        }
+    }
+
+    fn oldest_message_id(&self) -> Option<i64> {
+        if let Some(msg) = self.as_message() {
+            Some(msg.id())
+        } else if let Some(msgs) = self.as_album() {
+            msgs.iter().map(|m| m.id()).min()
+        } else {
+            None
+        }
+    }
+
+    fn album_group_id(&self) -> Option<i64> {
+        if let Some(msg) = self.as_message() {
+            msg.is_album_media().then(|| msg.media_album_id())
+        } else if let Some(msgs) = self.as_album() {
+            msgs.first()
+                .filter(|m| m.is_album_media())
+                .map(|m| m.media_album_id())
+        } else {
+            None
+        }
+    }
+
+    fn cloned_messages(&self) -> Vec<Self::Msg> {
+        if let Some(msg) = self.as_message() {
+            vec![msg.clone()]
+        } else if let Some(msgs) = self.as_album() {
+            msgs.to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+impl HistoryEntry for model::ChatHistoryItem {
+    type Msg = model::Message;
+
+    fn from_message(msg: Self::Msg) -> Self {
+        model::ChatHistoryItem::for_message(msg)
+    }
+
+    fn from_album(msgs: Vec<Self::Msg>) -> Self {
+        model::ChatHistoryItem::for_album(msgs)
+    }
+
+    fn from_day_divider(day: glib::DateTime) -> Self {
+        model::ChatHistoryItem::for_day_divider(day)
+    }
+
+    fn as_message(&self) -> Option<&Self::Msg> {
+        if let model::ChatHistoryItemType::Message(msg) = self.type_() {
+            Some(msg)
+        } else {
+            None
+        }
+    }
+
+    fn as_album(&self) -> Option<&[Self::Msg]> {
+        self.album_messages()
+    }
+
+    fn as_day_divider(&self) -> Option<&glib::DateTime> {
+        if let model::ChatHistoryItemType::DayDivider(dt) = self.type_() {
+            Some(dt)
+        } else {
+            None
+        }
+    }
+}
+
+fn find_position_by_id<E: HistoryEntry>(list: &VecDeque<E>, message_id: i64) -> Option<u32> {
+    list.iter()
+        .position(|item| item.contains_message_id(message_id))
+        .map(|idx| idx as u32)
+}
+
+fn oldest_message_id_in<E: HistoryEntry>(list: &VecDeque<E>) -> Option<i64> {
+    list.iter().rev().find_map(|item| item.oldest_message_id())
+}
+
+/// Merges `incoming` messages into `existing` messages of the same album, deduplicating
+/// by message ID (keeping the newer entry on collision) and sorting ascending by ID
+/// (chronological / top-left to bottom-right visual collage order).
+fn merge_album_messages<M: HistoryMessage>(mut existing: Vec<M>, incoming: Vec<M>) -> Vec<M> {
+    for msg in incoming {
+        if let Some(slot) = existing.iter_mut().find(|m| m.id() == msg.id()) {
+            *slot = msg;
+        } else {
+            existing.push(msg);
+        }
+    }
+    existing.sort_by_key(|m| m.id());
+    existing
+}
+
+fn entry_from_album_vec<E: HistoryEntry>(mut msgs: Vec<E::Msg>) -> Option<E> {
+    msgs.sort_by_key(|m| m.id());
+    match msgs.len() {
+        0 => None,
+        1 => Some(E::from_message(msgs.into_iter().next().unwrap())),
+        _ => Some(E::from_album(msgs)),
+    }
+}
+
+/// Groups contiguous photo/video messages sharing the same non-zero `media_album_id`
+/// inside a newest-first batch into single `Album` entries (with messages sorted ascending by ID).
+fn group_contiguous_albums<E: HistoryEntry>(messages: Vec<E::Msg>) -> Vec<E> {
+    let mut grouped: Vec<E> = Vec::with_capacity(messages.len());
+    let mut run_album_id: Option<i64> = None;
+    let mut run_messages: Vec<E::Msg> = Vec::new();
+
+    let flush_run = |run_messages: &mut Vec<E::Msg>, out: &mut Vec<E>| {
+        if !run_messages.is_empty() {
+            let taken = std::mem::take(run_messages);
+            if let Some(entry) = entry_from_album_vec::<E>(taken) {
+                out.push(entry);
+            }
+        }
+    };
+
+    for msg in messages {
+        if msg.is_album_media() {
+            let album_id = msg.media_album_id();
+            if run_album_id == Some(album_id) {
+                run_messages.push(msg);
             } else {
-                None
-            };
-            let mut dividers: Vec<(usize, model::ChatHistoryItem)> = vec![];
+                flush_run(&mut run_messages, &mut grouped);
+                run_album_id = Some(album_id);
+                run_messages.push(msg);
+            }
+        } else {
+            flush_run(&mut run_messages, &mut grouped);
+            run_album_id = None;
+            grouped.push(E::from_message(msg));
+        }
+    }
+    flush_run(&mut run_messages, &mut grouped);
 
-            for (index, current) in list.range(position..position + added).enumerate().rev() {
-                if let Some(current_timestamp) = current.message_timestamp() {
-                    if Some(current_timestamp.ymd()) != previous_timestamp.as_ref().map(|t| t.ymd())
-                    {
-                        let divider_pos = position + index + 1;
-                        dividers.push((
-                            divider_pos,
-                            model::ChatHistoryItem::for_day_divider(current_timestamp.clone()),
-                        ));
-                        previous_timestamp = Some(current_timestamp);
-                    }
+    grouped
+}
+
+/// Inserts/removes `DayDivider` items around a structural change at `(position, removed, added)`
+/// and returns the adjusted `(position, removed, added)` notification for `gio::ListModel`.
+fn reconcile_day_dividers<E: HistoryEntry>(
+    list: &mut VecDeque<E>,
+    position: u32,
+    removed: u32,
+    added: u32,
+) -> (u32, u32, u32) {
+    // 1. Insert day dividers where needed among newly added items.
+    let added = {
+        let position = position as usize;
+        let added = added as usize;
+
+        let mut previous_timestamp = if position + added < list.len() {
+            list.get(position + added)
+                .and_then(|item| item.message_timestamp())
+        } else {
+            None
+        };
+        let mut dividers: Vec<(usize, E)> = vec![];
+
+        for (index, current) in list.range(position..position + added).enumerate().rev() {
+            if let Some(current_timestamp) = current.message_timestamp() {
+                if Some(current_timestamp.ymd()) != previous_timestamp.as_ref().map(|t| t.ymd()) {
+                    let divider_pos = position + index + 1;
+                    dividers.push((divider_pos, E::from_day_divider(current_timestamp.clone())));
+                    previous_timestamp = Some(current_timestamp);
                 }
             }
+        }
 
-            let dividers_len = dividers.len();
-            for (position, item) in dividers {
-                list.insert(position, item);
-            }
+        let dividers_len = dividers.len();
+        for (div_pos, item) in dividers {
+            list.insert(div_pos, item);
+        }
 
-            (added + dividers_len) as u32
-        };
+        (added + dividers_len) as u32
+    };
 
-        // Check and remove no more needed day divider after removing messages
-        let removed = {
-            let mut removed = removed as usize;
+    // 2. Remove any day divider left orphaned after removing messages.
+    let removed = {
+        let mut removed = removed as usize;
 
-            if removed > 0 {
-                let mut list = imp.list.borrow_mut();
-                let position = position as usize;
-                let item_before_removed = list.get(position);
+        if removed > 0 {
+            let position = position as usize;
+            let item_at_pos = list.get(position);
 
-                if let Some(model::ChatHistoryItemType::DayDivider(_)) =
-                    item_before_removed.map(|i| i.type_())
-                {
-                    let item_after_removed = if position > 0 {
-                        list.get(position - 1)
-                    } else {
-                        None
-                    };
+            if item_at_pos.and_then(|i| i.as_day_divider()).is_some() {
+                let item_before = if position > 0 {
+                    list.get(position - 1)
+                } else {
+                    None
+                };
 
-                    match item_after_removed.map(|item| item.type_()) {
-                        None | Some(model::ChatHistoryItemType::DayDivider(_)) => {
-                            list.remove(position + removed);
+                let before_is_divider_or_none =
+                    item_before.is_none() || item_before.and_then(|i| i.as_day_divider()).is_some();
 
-                            removed += 1;
-                        }
-                        _ => {}
-                    }
+                if before_is_divider_or_none {
+                    list.remove(position);
+                    removed += 1;
                 }
             }
+        }
 
-            removed as u32
-        };
+        removed as u32
+    };
 
-        // Check and remove no more needed day divider after adding messages
-        let (position, removed) = {
-            let mut removed = removed;
-            let mut position = position as usize;
+    // 3. Remove any now-duplicate day divider immediately preceding newly appended messages.
+    let (position, removed) = {
+        let mut removed = removed;
+        let mut position = position as usize;
 
-            if added > 0 && position > 0 {
-                let mut list = imp.list.borrow_mut();
-                let last_added_timestamp = list.get(position).unwrap().message_timestamp().unwrap();
-                let next_item = list.get(position - 1);
-
-                if let Some(model::ChatHistoryItemType::DayDivider(date)) =
-                    next_item.map(|item| item.type_())
-                {
+        if added > 0 && position > 0 {
+            if let Some(last_added_timestamp) =
+                list.get(position).and_then(|item| item.message_timestamp())
+            {
+                if let Some(date) = list.get(position - 1).and_then(|item| item.as_day_divider()) {
                     if date.ymd() == last_added_timestamp.ymd() {
                         list.remove(position - 1);
-
                         removed += 1;
                         position -= 1;
                     }
                 }
             }
-
-            (position as u32, removed)
-        };
-
-        self.upcast_ref::<gio::ListModel>()
-            .items_changed(position, removed, added);
-    }
-
-    fn push_front(&self, message: model::Message) {
-        self.imp()
-            .list
-            .borrow_mut()
-            .push_front(model::ChatHistoryItem::for_message(message));
-
-        self.items_changed(0, 0, 1);
-    }
-
-    fn append(&self, messages: Vec<model::Message>) {
-        let imp = self.imp();
-        let added = messages.len();
-
-        imp.list.borrow_mut().reserve(added);
-
-        for message in messages {
-            imp.list
-                .borrow_mut()
-                .push_back(model::ChatHistoryItem::for_message(message));
         }
 
-        let index = imp.list.borrow().len() - added;
-        self.items_changed(index as u32, 0, added as u32);
+        (position as u32, removed)
+    };
+
+    (position, removed, added)
+}
+
+fn push_front_item<E: HistoryEntry>(list: &mut VecDeque<E>, message: E::Msg) -> Vec<(u32, u32, u32)> {
+    if message.is_album_media() {
+        let target_album_id = message.media_album_id();
+        if let Some(front) = list.front() {
+            if front.album_group_id() == Some(target_album_id) {
+                let merged = merge_album_messages(front.cloned_messages(), vec![message]);
+                if let Some(updated) = entry_from_album_vec(merged) {
+                    list[0] = updated;
+                    return vec![(0, 1, 1)];
+                }
+                return Vec::new();
+            }
+        }
     }
 
-    fn remove(&self, message: model::Message) {
-        let imp = self.imp();
+    list.push_front(E::from_message(message));
+    vec![reconcile_day_dividers(list, 0, 0, 1)]
+}
 
-        // Put this in a block, so that we only need to borrow the list once and the runtime
-        // borrow checker does not panic in Self::items_changed when it borrows the list again.
-        let index = {
-            let mut list = imp.list.borrow_mut();
-
-            // The elements in this list are ordered. While the day dividers are ordered
-            // only by their date time, the messages are additionally sorted by their id. We
-            // can exploit this by applying a binary search.
-            let Ok(index) = list.binary_search_by(|m| match m.type_() {
-                model::ChatHistoryItemType::Message(other_message) => {
-                    message.id().cmp(&other_message.id())
-                }
-                model::ChatHistoryItemType::DayDivider(date_time) => {
-                    let ordering = glib::DateTime::from_unix_utc(message.date() as i64)
-                        .unwrap()
-                        .cmp(date_time);
-                    if let Ordering::Equal = ordering {
-                        // We found the day divider of the message. Therefore, the message
-                        // must be among the following elements.
-                        Ordering::Greater
-                    } else {
-                        ordering
-                    }
-                }
-            }) else {
-                return;
-            };
-
-            list.remove(index);
-            index as u32
-        };
-
-        self.items_changed(index, 1, 0);
+fn append_items<E: HistoryEntry>(
+    list: &mut VecDeque<E>,
+    messages: Vec<E::Msg>,
+) -> Vec<(u32, u32, u32)> {
+    if messages.is_empty() {
+        return Vec::new();
     }
 
-    pub(crate) fn chat(&self) -> model::Chat {
-        self.imp().chat.upgrade().unwrap()
+    let mut grouped = group_contiguous_albums::<E>(messages);
+    let mut changes = Vec::new();
+
+    // If the newest newly-appended item shares a non-zero `media_album_id` with the oldest
+    // non-divider item currently in `list`, stitch the pagination-split album together.
+    if let Some(first_album_id) = grouped.first().and_then(|item| item.album_group_id()) {
+        if let Some(tail_idx) = list
+            .iter()
+            .rposition(|item| item.as_day_divider().is_none())
+        {
+            if list[tail_idx].album_group_id() == Some(first_album_id) {
+                let incoming_entry = grouped.remove(0);
+                let merged = merge_album_messages(
+                    list[tail_idx].cloned_messages(),
+                    incoming_entry.cloned_messages(),
+                );
+                if let Some(updated) = entry_from_album_vec(merged) {
+                    list[tail_idx] = updated;
+                    changes.push((tail_idx as u32, 1, 1));
+                }
+            }
+        }
+    }
+
+    if !grouped.is_empty() {
+        let start_index = list.len() as u32;
+        let added = grouped.len() as u32;
+        list.reserve(grouped.len());
+        for entry in grouped {
+            list.push_back(entry);
+        }
+        changes.push(reconcile_day_dividers(list, start_index, 0, added));
+    }
+
+    changes
+}
+
+fn remove_message_by_id<E: HistoryEntry>(
+    list: &mut VecDeque<E>,
+    message_id: i64,
+) -> Vec<(u32, u32, u32)> {
+    let Some(index) = find_position_by_id(list, message_id).map(|i| i as usize) else {
+        return Vec::new();
+    };
+
+    if let Some(album_msgs) = list[index].as_album() {
+        let remaining: Vec<E::Msg> = album_msgs
+            .iter()
+            .filter(|m| m.id() != message_id)
+            .cloned()
+            .collect();
+
+        if let Some(replacement) = entry_from_album_vec(remaining) {
+            list[index] = replacement;
+            return vec![(index as u32, 1, 1)];
+        }
+    }
+
+    list.remove(index);
+    vec![reconcile_day_dividers(list, index as u32, 1, 0)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct TestMsg {
+        id: i64,
+        date: i32,
+        media_album_id: i64,
+        is_media: bool,
+    }
+
+    impl TestMsg {
+        fn text(id: i64, date: i32) -> Self {
+            Self {
+                id,
+                date,
+                media_album_id: 0,
+                is_media: false,
+            }
+        }
+
+        fn album_photo(id: i64, date: i32, album_id: i64) -> Self {
+            Self {
+                id,
+                date,
+                media_album_id: album_id,
+                is_media: true,
+            }
+        }
+
+        fn album_doc(id: i64, date: i32, album_id: i64) -> Self {
+            Self {
+                id,
+                date,
+                media_album_id: album_id,
+                is_media: false,
+            }
+        }
+    }
+
+    impl HistoryMessage for TestMsg {
+        fn id(&self) -> i64 {
+            self.id
+        }
+
+        fn date(&self) -> i32 {
+            self.date
+        }
+
+        fn media_album_id(&self) -> i64 {
+            self.media_album_id
+        }
+
+        fn is_album_media(&self) -> bool {
+            self.is_media && self.media_album_id != 0
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum TestEntry {
+        Message(TestMsg),
+        Album(Vec<TestMsg>),
+        DayDivider(glib::DateTime),
+    }
+
+    impl HistoryEntry for TestEntry {
+        type Msg = TestMsg;
+
+        fn from_message(msg: Self::Msg) -> Self {
+            Self::Message(msg)
+        }
+
+        fn from_album(msgs: Vec<Self::Msg>) -> Self {
+            Self::Album(msgs)
+        }
+
+        fn from_day_divider(day: glib::DateTime) -> Self {
+            Self::DayDivider(day)
+        }
+
+        fn as_message(&self) -> Option<&Self::Msg> {
+            match self {
+                Self::Message(m) => Some(m),
+                _ => None,
+            }
+        }
+
+        fn as_album(&self) -> Option<&[Self::Msg]> {
+            match self {
+                Self::Album(msgs) => Some(msgs),
+                _ => None,
+            }
+        }
+
+        fn as_day_divider(&self) -> Option<&glib::DateTime> {
+            match self {
+                Self::DayDivider(dt) => Some(dt),
+                _ => None,
+            }
+        }
+    }
+
+    /// Verifies that applying `changes` deltas reconciles `old_len` to `new_len`.
+    fn assert_deltas(old_len: usize, new_len: usize, changes: &[(u32, u32, u32)]) {
+        let mut simulated = old_len as i64;
+        for &(_, removed, added) in changes {
+            simulated = simulated - removed as i64 + added as i64;
+        }
+        assert_eq!(
+            simulated as usize, new_len,
+            "items_changed deltas {changes:?} did not match len {old_len} -> {new_len}"
+        );
+    }
+
+    const DAY1: i32 = 1_700_000_000; // 2023-11-14
+    const DAY2: i32 = DAY1 + 86_400; // 2023-11-15
+
+    #[test]
+    fn append_groups_contiguous_album_photos_and_keeps_non_media_separate() {
+        let mut list: VecDeque<TestEntry> = VecDeque::new();
+
+        // TDLib returns history newest-first
+        let batch = vec![
+            TestMsg::text(106, DAY1 + 60),
+            TestMsg::album_photo(105, DAY1 + 50, 9001),
+            TestMsg::album_photo(104, DAY1 + 49, 9001),
+            TestMsg::album_photo(103, DAY1 + 48, 9001),
+            // Audio/document messages with a media_album_id are NOT grouped into visual photo/video collages
+            TestMsg::album_doc(102, DAY1 + 30, 9002),
+            TestMsg::album_doc(101, DAY1 + 29, 9002),
+        ];
+
+        let old_len = list.len();
+        let changes = append_items(&mut list, batch);
+        assert_deltas(old_len, list.len(), &changes);
+
+        // Expected: [Message(106), Album([103, 104, 105]), Message(102), Message(101), DayDivider(DAY1)]
+        assert_eq!(list.len(), 5);
+        assert_eq!(list[0].as_message().unwrap().id, 106);
+        let album_ids: Vec<i64> = list[1].as_album().unwrap().iter().map(|m| m.id).collect();
+        assert_eq!(album_ids, vec![103, 104, 105]);
+        assert_eq!(list[2].as_message().unwrap().id, 102);
+        assert_eq!(list[3].as_message().unwrap().id, 101);
+        assert!(list[4].as_day_divider().is_some());
+
+        // find_position_by_message_id matches every message ID inside the album
+        assert_eq!(find_position_by_id(&list, 106), Some(0));
+        assert_eq!(find_position_by_id(&list, 103), Some(1));
+        assert_eq!(find_position_by_id(&list, 104), Some(1));
+        assert_eq!(find_position_by_id(&list, 105), Some(1));
+        assert_eq!(find_position_by_id(&list, 102), Some(2));
+        assert_eq!(find_position_by_id(&list, 999), None);
+    }
+
+    #[test]
+    fn push_front_merges_incoming_album_messages_in_place() {
+        let mut list: VecDeque<TestEntry> = VecDeque::new();
+
+        // First photo of album arrives live -> regular Message + DayDivider
+        let old = list.len();
+        let c1 = push_front_item(&mut list, TestMsg::album_photo(201, DAY2, 555));
+        assert_deltas(old, list.len(), &c1);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].as_message().unwrap().id, 201);
+
+        // Second photo of same album arrives -> promotes Message(201) to Album([201, 202]) in-place
+        let old = list.len();
+        let c2 = push_front_item(&mut list, TestMsg::album_photo(202, DAY2 + 1, 555));
+        assert_deltas(old, list.len(), &c2);
+        assert_eq!(c2, vec![(0, 1, 1)]);
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            list[0].as_album().unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![201, 202]
+        );
+
+        // Third photo of same album arrives -> expands Album([201, 202, 203])
+        let old = list.len();
+        let c3 = push_front_item(&mut list, TestMsg::album_photo(203, DAY2 + 2, 555));
+        assert_deltas(old, list.len(), &c3);
+        assert_eq!(c3, vec![(0, 1, 1)]);
+        assert_eq!(
+            list[0].as_album().unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![201, 202, 203]
+        );
+
+        // A text message breaks the album run
+        let old = list.len();
+        let c4 = push_front_item(&mut list, TestMsg::text(204, DAY2 + 5));
+        assert_deltas(old, list.len(), &c4);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].as_message().unwrap().id, 204);
+        assert!(list[1].as_album().is_some());
+    }
+
+    #[test]
+    fn append_stitches_album_split_across_pagination_boundary() {
+        let mut list: VecDeque<TestEntry> = VecDeque::new();
+
+        // Page 1 ends mid-album (only newest 2 photos of a 4-photo album)
+        let c1 = append_items(
+            &mut list,
+            vec![
+                TestMsg::text(310, DAY1 + 100),
+                TestMsg::album_photo(304, DAY1 + 50, 777),
+                TestMsg::album_photo(303, DAY1 + 49, 777),
+            ],
+        );
+        assert_deltas(0, list.len(), &c1);
+        assert_eq!(oldest_message_id_in(&list), Some(303));
+
+        // Page 2 starts with the remaining 2 older photos of album 777 plus an older text message
+        let old = list.len();
+        let c2 = append_items(
+            &mut list,
+            vec![
+                TestMsg::album_photo(302, DAY1 + 48, 777),
+                TestMsg::album_photo(301, DAY1 + 47, 777),
+                TestMsg::text(300, DAY1 + 10),
+            ],
+        );
+        assert_deltas(old, list.len(), &c2);
+
+        // Expected: [Message(310), Album([301, 302, 303, 304]), Message(300), DayDivider(DAY1)]
+        assert_eq!(list.len(), 4);
+        assert_eq!(
+            list[1].as_album().unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![301, 302, 303, 304]
+        );
+        assert_eq!(list[2].as_message().unwrap().id, 300);
+        assert!(list[3].as_day_divider().is_some());
+        assert_eq!(oldest_message_id_in(&list), Some(300));
+    }
+
+    #[test]
+    fn remove_shrinks_album_unwraps_single_item_and_removes_last_item_with_divider() {
+        let mut list: VecDeque<TestEntry> = VecDeque::new();
+
+        let _ = append_items(
+            &mut list,
+            vec![
+                TestMsg::album_photo(403, DAY1 + 3, 888),
+                TestMsg::album_photo(402, DAY1 + 2, 888),
+                TestMsg::album_photo(401, DAY1 + 1, 888),
+            ],
+        );
+        assert_eq!(list.len(), 2); // [Album([401, 402, 403]), DayDivider(DAY1)]
+
+        // Delete middle photo (402) -> shrinks album to [401, 403]
+        let old = list.len();
+        let c1 = remove_message_by_id(&mut list, 402);
+        assert_deltas(old, list.len(), &c1);
+        assert_eq!(c1, vec![(0, 1, 1)]);
+        assert_eq!(
+            list[0].as_album().unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![401, 403]
+        );
+        assert_eq!(find_position_by_id(&list, 402), None);
+        assert_eq!(find_position_by_id(&list, 401), Some(0));
+        assert_eq!(find_position_by_id(&list, 403), Some(0));
+
+        // Delete 403 -> unwraps 1-item album back to a regular Message(401)
+        let old = list.len();
+        let c2 = remove_message_by_id(&mut list, 403);
+        assert_deltas(old, list.len(), &c2);
+        assert_eq!(c2, vec![(0, 1, 1)]);
+        assert_eq!(list[0].as_message().unwrap().id, 401);
+        assert!(list[0].as_album().is_none());
+
+        // Delete 401 -> removes Message(401) AND orphaned DayDivider(DAY1)
+        let old = list.len();
+        let c3 = remove_message_by_id(&mut list, 401);
+        assert_deltas(old, list.len(), &c3);
+        assert_eq!(c3, vec![(0, 2, 0)]);
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn remove_unknown_id_is_noop() {
+        let mut list: VecDeque<TestEntry> = VecDeque::new();
+        let _ = push_front_item(&mut list, TestMsg::text(1, DAY1));
+        assert!(remove_message_by_id(&mut list, 999).is_empty());
+        assert_eq!(list.len(), 2);
     }
 }

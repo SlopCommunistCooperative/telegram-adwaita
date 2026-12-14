@@ -8,6 +8,7 @@ mod ui;
 #[allow(clippy::all)]
 mod config;
 mod expressions;
+mod file_verifier;
 mod i18n;
 mod model;
 mod strings;

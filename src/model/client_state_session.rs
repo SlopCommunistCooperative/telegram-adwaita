@@ -2,6 +2,7 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use glib::clone;
 use glib::prelude::*;
@@ -9,6 +10,7 @@ use glib::subclass::prelude::*;
 use glib::Properties;
 use gtk::glib;
 
+use crate::file_verifier;
 use crate::model;
 use crate::types::ChatId;
 use crate::types::SecretChatId;
@@ -26,6 +28,7 @@ mod imp {
         pub(super) basic_groups: RefCell<HashMap<i64, model::BasicGroup>>,
         pub(super) supergroups: RefCell<HashMap<i64, model::Supergroup>>,
         pub(super) secret_chats: RefCell<HashMap<i32, model::SecretChat>>,
+        pub(super) opened_chat_ids: RefCell<HashSet<ChatId>>,
         pub(super) downloading_files:
             RefCell<HashMap<i32, Vec<async_channel::Sender<tdlib::types::File>>>>,
 
@@ -153,6 +156,10 @@ impl ClientStateSession {
     }
 
     pub(crate) fn upsert_user(&self, td_user: tdlib::types::User) -> model::User {
+        if let (Some(client), Some(photo)) = (self.client(), td_user.profile_photo.as_ref()) {
+            file_verifier::verify_profile_photo(client.id(), photo);
+        }
+
         let mut users = self.imp().users.borrow_mut();
 
         match users.entry(td_user.id) {
@@ -225,6 +232,52 @@ impl ClientStateSession {
         self.main_chat_list().fetch();
     }
 
+    /// Notifies TDLib that the chat has been opened by the user.
+    ///
+    /// Tracks currently opened chat IDs so duplicate `openChat` calls are suppressed.
+    pub(crate) fn open_chat(&self, chat_id: ChatId) {
+        if !self.imp().opened_chat_ids.borrow_mut().insert(chat_id) {
+            return;
+        }
+
+        let Some(client) = self.client() else {
+            self.imp().opened_chat_ids.borrow_mut().remove(&chat_id);
+            return;
+        };
+
+        let client_id = client.id();
+        utils::spawn(async move {
+            if let Err(e) = tdlib::functions::open_chat(chat_id, client_id).await {
+                log::warn!("Failed to open chat {chat_id}: {e:?}");
+            }
+        });
+    }
+
+    /// Notifies TDLib that the chat has been closed by the user.
+    ///
+    /// Only sends `closeChat` if `chat_id` was previously marked open, preventing double-closes.
+    pub(crate) fn close_chat(&self, chat_id: ChatId) {
+        if !self.imp().opened_chat_ids.borrow_mut().remove(&chat_id) {
+            return;
+        }
+
+        let Some(client) = self.client() else {
+            return;
+        };
+
+        let client_id = client.id();
+        utils::spawn(async move {
+            if let Err(e) = tdlib::functions::close_chat(chat_id, client_id).await {
+                log::warn!("Failed to close chat {chat_id}: {e:?}");
+            }
+        });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_chat_opened(&self, chat_id: ChatId) -> bool {
+        self.imp().opened_chat_ids.borrow().contains(&chat_id)
+    }
+
     /// Fetches the contacts of the user.
     pub(crate) async fn fetch_contacts(&self) -> Result<Vec<model::User>, tdlib::types::Error> {
         let result = tdlib::functions::get_contacts(self.client_().id()).await;
@@ -289,6 +342,7 @@ impl ClientStateSession {
 
         result.map(|data| {
             let tdlib::enums::File::File(file) = data;
+            file_verifier::verify_td_file(client_id, &file);
             file
         })
     }
@@ -369,6 +423,10 @@ impl ClientStateSession {
     }
 
     fn handle_file_update(&self, file: tdlib::types::File) {
+        if let Some(client) = self.client() {
+            file_verifier::verify_td_file(client.id(), &file);
+        }
+
         let mut downloading_files = self.imp().downloading_files.borrow_mut();
         if let Entry::Occupied(mut entry) = downloading_files.entry(file.id) {
             // Keep only the senders with which it was possible to send successfully.
@@ -396,6 +454,9 @@ impl ClientStateSession {
             NewChat(data) => {
                 // No need to update the chat positions here, tdlib sends
                 // the correct chat positions in other updates later
+                if let (Some(client), Some(photo)) = (self.client(), data.chat.photo.as_ref()) {
+                    file_verifier::verify_chat_photo(client.id(), photo);
+                }
                 let chat = model::Chat::new(self, data.chat);
                 self.imp().chats.borrow_mut().insert(chat.id(), chat);
             }
@@ -432,7 +493,12 @@ impl ClientStateSession {
             MessageEdited(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageMentionRead(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageSendSucceeded(ref data) => self.chat(data.message.chat_id).handle_update(update),
-            NewMessage(ref data) => self.chat(data.message.chat_id).handle_update(update),
+            NewMessage(ref data) => {
+                if let Some(client) = self.client() {
+                    file_verifier::verify_message_content(client.id(), &data.message.content);
+                }
+                self.chat(data.message.chat_id).handle_update(update);
+            }
             BasicGroup(data) => {
                 let mut basic_groups = self.imp().basic_groups.borrow_mut();
                 match basic_groups.entry(data.basic_group.id) {
