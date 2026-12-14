@@ -2,7 +2,7 @@
 
 Цель — превратить форк **Paper Plane** в быстрый, полноценный и нативный Telegram-клиент для Linux на **Rust + GTK 4 (`0.11`) / Libadwaita (`0.9`) + TDLib (`1.8.61+`, Layer 222)** с функциональным паритетом с **Telegram Desktop** (настройки, стикеры/эмодзи, боты/Mini Apps, истории, подарки, звёзды/Premium, звонки) и стабильной прокруткой **90–120 FPS**.
 
-> **Текущий приоритет:** визуальный редизайн (macOS / floating chrome) **отложен на этап M7**. Этапы **M0–M3** реализованы; сейчас идёт **M3.5** (стабилизация и закрытие базового долга с опорой на референс **Unigram `v13.4.1`** в `../_tg-refs/Unigram`), далее — скорректированный порядок **M4 → M5 → M6**.
+> **Текущий приоритет:** визуальный редизайн (macOS / floating chrome) **отложен на этап M7**. Этапы **M0–M3.5 завершены** (с опорой на референс **Unigram `v13.4.1`** в `../_tg-refs/Unigram`), далее — скорректированный порядок **M4 → M5 → M6**.
 
 Референсная кодовая база:
 - `../_tg-refs/Unigram` (`v13.4.1`, прямой TDLib-клиент Layer 222+) — эталон TDLib-интеграции, сервисов (`ClientService.*`, `StoryService`, `TranslateService`, `Services/Calls/*`), `DialogViewModel.*`, `WebAppWindow` (~40 событий JS Bridge), `GiftHelper` и `Telegram.Rust` (`tlottie`, `libprisma`).
@@ -25,7 +25,7 @@
 | **M1** | ✅ Готово | Стабильность и оптимизация каркаса | Фикс крашей (`selection.rs`, `tdlib-rs` `missing field background`), `TextureCache` + асинхронные аватары/фото, удаление `GLShader`, `SignalListItemFactory` + пулинг виджетов, debounce `view_messages`, ленивый `get_message_properties`; плавные **90–120 FPS** |
 | **M2** | ✅ Готово | Привычные настройки Telegram Desktop | Многостраничный `Adw.PreferencesDialog` (`Ctrl+,`, поиск): Профиль, Уведомления, Приватность/2FA/Сессии, Данные/Хранилище/Автозагрузка/Прокси, Папки чатов, Внешний вид/Масштаб/24ч/Анимации/Enter-Ctrl+Enter/Язык |
 | **M3** | ✅ Готово | Полноценный контент, медиа, стикеры и emoji | Видео, голосовые + видеокружки, аудиокарточки, полноэкранный просмотрщик медиа, реакции + пикер, пины, поиск (`Ctrl+F`), пересылка/ссылки, форумы/топики, опросы/чек-листы/контакты/кости, спойлеры/цитаты/код, WebP/WebM стикеры, кэш Custom Emoji, единый Emoji/Sticker/GIF пикер, отправка любых файлов |
-| **M3.5** | 🔄 В работе | Доводка M3 и ядро TDLib (по Unigram) | `openChat`/`closeChat` + фоновая батч-верификация файлов, медиа-альбомы (`media_album_id`), анимированные TGS-стикеры, глобальный `MediaPlaybackService` + запись голосовых (PipeWire/GStreamer) + верхний мини-плеер, мультивыбор сообщений, полноценный профиль чата/пользователя с вкладками |
+| **M3.5** | ✅ Готово | Доводка M3 и ядро TDLib (по Unigram) | `openChat`/`closeChat` + фоновая батч-верификация файлов (`file_verifier`), медиа-альбомы (`media_album_id` + `MessageAlbum`), анимированные TGS-стикеры и Custom Emoji (`tlottie` + `flate2`), глобальный `MediaPlaybackService` + `MediaPlayerBar` + запись голосовых (`gst-launch-1.0`/PipeWire), мультивыбор сообщений + массовая пересылка/удаление, полный `ChatInfoWindow` с ленивыми вкладками (59/59 unit-тестов) |
 | **M4** | 🔜 Далее | Боты, Deep Links, клавиатуры и Mini Apps | **M4.1** Единый `LinkHandler` (`getInternalLinkType`) → **M4.2** Команды `/start`, Inline- и Reply-клавиатуры + `ChooseChatsDialog` → **M4.3** `@bot` inline-запросы → **M4.4** Telegram Mini Apps на **WebKitGTK 6.0 (`webkit6`)** с JS Bridge по `WebAppWindow.xaml.cs` |
 | **M5** | 📋 План | Stars, Premium, Подарки и Истории | **M5.1** Общий `PaymentFormDialog`, Stars, `MessagePaidMedia`, платные реакции/ЛС, розыгрыши → **M5.2** Premium (перевод, `recognizeSpeech`, `EmojiStatus`, бусты, суммаризация) → **M5.3** Gifts & Collectibles → **M5.4** Stories (лента, `StoryViewer` + `StoryArea`, публикация/альбомы/Live) |
 | **M6** | 📋 План | Звонки и видеочаты (VoIP / WebRTC) | Чёткое разделение как в Unigram (`Services/Calls/*`): Rust TDLib-сигналинг (`Call` / `GroupCall`) + медиа-движок `ntgcalls`/`tgcalls` (Cargo feature `calls`) + PipeWire + `xdg-desktop-portal` (`ashpd`) |
@@ -116,7 +116,7 @@
 
 ---
 
-## M3.5 — Стабилизация M2/M3 и закрытие базового долга (🔄 В работе)
+## M3.5 — Стабилизация M2/M3 и закрытие базового долга (✅ Завершено)
 
 Аудит после M3 и сверка с **Unigram (`v13.4.1`)** выявили 6 ключевых пробелов, которые нужно закрыть до старта ботов и Stories:
 

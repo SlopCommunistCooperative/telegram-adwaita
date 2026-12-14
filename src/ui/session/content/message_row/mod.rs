@@ -99,6 +99,9 @@ mod imp {
             klass.install_action("message-row.forward", None, move |widget, _, _| {
                 widget.forward()
             });
+            klass.install_action("message-row.select", None, move |widget, _, _| {
+                widget.select_message()
+            });
             klass.install_action("message-row.copy-text", None, move |widget, _, _| {
                 widget.copy_text()
             });
@@ -259,10 +262,32 @@ impl Row {
     }
 
     fn forward(&self) {
+        let Some(message) = self.primary_message() else {
+            return;
+        };
+        let chat = message.chat_();
+        let ids: Vec<i64> = {
+            let current = self.imp().message.borrow();
+            if let Some(album) = current
+                .as_ref()
+                .and_then(|o| o.downcast_ref::<model::ChatHistoryItem>())
+                .and_then(|item| item.album_messages())
+            {
+                album.iter().map(|m| m.id()).collect()
+            } else {
+                vec![message.id()]
+            }
+        };
+        let dialog = ui::ForwardDialog::new_multiple(&chat, ids);
+        dialog.present(Some(self));
+    }
+
+    fn select_message(&self) {
         if let Some(message) = self.primary_message() {
-            let chat = message.chat_();
-            let dialog = ui::ForwardDialog::new(&chat, message.id());
-            dialog.present(Some(self));
+            let _ = self.activate_action(
+                "chat-history.select-message",
+                Some(&message.id().to_variant()),
+            );
         }
     }
 
@@ -543,6 +568,7 @@ impl Row {
                 .is_some();
             self.action_set_enabled("message-row.react", has_bubble);
             self.action_set_enabled("message-row.forward", message.can_be_forwarded_cached());
+            self.action_set_enabled("message-row.select", true);
             self.action_set_enabled("message-row.copy-text", self.copyable_plain_text().is_some());
             self.action_set_enabled("message-row.copy-link", message.can_get_link_cached());
             self.action_set_enabled("message-row.pin", message.can_be_pinned_cached());
@@ -557,6 +583,7 @@ impl Row {
         } else {
             self.action_set_enabled("message-row.react", false);
             self.action_set_enabled("message-row.forward", false);
+            self.action_set_enabled("message-row.select", false);
             self.action_set_enabled("message-row.copy-text", false);
             self.action_set_enabled("message-row.copy-link", false);
             self.action_set_enabled("message-row.pin", false);

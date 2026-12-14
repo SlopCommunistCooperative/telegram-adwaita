@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use futures::Future;
 use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
@@ -391,7 +390,7 @@ mod imp {
         fn dispose(&self) {
             self.obj().flush_view_messages();
             if let Some(chat) = self.obj().chat() {
-                perform_chat_action(&chat, tdlib::functions::close_chat);
+                chat.close_chat();
             }
         }
     }
@@ -724,10 +723,18 @@ impl ChatHistory {
         let n_items = model.n_items();
         for pos in 0..n_items {
             if let Some(item) = model.item(pos).and_downcast::<model::ChatHistoryItem>() {
-                if let Some(msg) = item.message() {
-                    if selected_ids.contains(&msg.id()) {
-                        messages.push(msg.clone());
+                match item.type_() {
+                    model::ChatHistoryItemType::Message(msg) => {
+                        if selected_ids.contains(&msg.id()) {
+                            messages.push(msg.clone());
+                        }
                     }
+                    model::ChatHistoryItemType::Album(album_msgs) => {
+                        if album_msgs.iter().any(|m| selected_ids.contains(&m.id())) {
+                            messages.extend(album_msgs.iter().cloned());
+                        }
+                    }
+                    model::ChatHistoryItemType::DayDivider(_) => {}
                 }
             }
         }
@@ -958,6 +965,18 @@ impl ChatHistory {
 
     fn setup_top_bars(&self) {
         let imp = self.imp();
+
+        let player_bar = ui::MediaPlayerBar::new();
+        player_bar.connect_jump_to_message(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, chat_id, message_id| {
+                if obj.chat().map(|c| c.id()) == Some(chat_id) {
+                    obj.jump_to_message(message_id);
+                }
+            }
+        ));
+        imp.top_bars_box.prepend(&player_bar);
 
         let search_bar = ui::ChatSearchBar::new();
         search_bar.connect_jump_to_message(clone!(
@@ -1272,7 +1291,7 @@ impl ChatHistory {
             if let Some(handler) = imp.chat_handler.replace(None) {
                 chat.disconnect(handler);
             }
-            perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
+            chat.close_chat();
         }
 
         if let Some(source_id) = imp.view_messages_timer.take() {
@@ -1311,7 +1330,7 @@ impl ChatHistory {
 
             self.load_history_for_chat(chat, None);
 
-            perform_chat_action(chat, tdlib::functions::open_chat);
+            chat.open_chat();
         }
 
         imp.chat.set(chat);
@@ -1414,6 +1433,7 @@ fn extract_selectable_message_id(item: Option<&glib::Object>) -> Option<i64> {
     let item = item?.downcast_ref::<model::ChatHistoryItem>()?;
     match item.type_() {
         model::ChatHistoryItemType::Message(message) => Some(message.id()),
+        model::ChatHistoryItemType::Album(messages) => messages.first().map(|m| m.id()),
         model::ChatHistoryItemType::DayDivider(_) => None,
     }
 }
@@ -1421,18 +1441,6 @@ fn extract_selectable_message_id(item: Option<&glib::Object>) -> Option<i64> {
 fn list_item_history_row(list_item: &gtk::ListItem) -> Option<ui::ChatHistoryRow> {
     let container = list_item.child()?.downcast::<gtk::Box>().ok()?;
     container.last_child()?.downcast::<ui::ChatHistoryRow>().ok()
-}
-
-fn perform_chat_action<F, Fut>(chat: &model::Chat, op: F)
-where
-    F: Fn(i64, i32) -> Fut + 'static,
-    Fut: Future<Output = Result<(), tdlib::types::Error>>,
-{
-    utils::spawn(clone!(#[weak] chat, async move {
-        if let Err(e) = op(chat.id(), chat.session_().client_().id()).await {
-            log::warn!("Failed to perform chat action: {e:?}");
-        }
-    }));
 }
 
 mod reversed_list_model {
