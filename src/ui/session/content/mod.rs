@@ -12,6 +12,8 @@ pub(crate) mod message_row;
 pub(crate) mod pinned_bar;
 pub(crate) mod search_bar;
 mod send_media_window;
+pub(crate) mod web_app_bridge;
+pub(crate) mod web_app_window;
 
 use std::sync::OnceLock;
 
