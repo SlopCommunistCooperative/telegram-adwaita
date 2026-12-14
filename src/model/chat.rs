@@ -110,6 +110,9 @@ mod imp {
         pub(super) actions: OnceCell<model::ChatActionList>,
         #[property(get)]
         pub(super) permissions: RefCell<model::BoxedChatPermissions>,
+        /// Id of the message that carries the active reply keyboard (`0` if none)
+        #[property(get)]
+        pub(super) reply_markup_message_id: Cell<i64>,
     }
 
     #[glib::object_subclass]
@@ -194,6 +197,8 @@ impl Chat {
             ));
         imp.permissions
             .replace(model::BoxedChatPermissions(td_chat.permissions));
+        imp.reply_markup_message_id
+            .set(td_chat.reply_markup_message_id);
 
         obj
     }
@@ -229,6 +234,9 @@ impl Chat {
                 self.set_permissions(model::BoxedChatPermissions(update.permissions))
             }
             ChatPhoto(update) => self.set_avatar(update.photo.map(Into::into)),
+            ChatReplyMarkup(update) => {
+                self.set_reply_markup_message_id(update.reply_markup_message_id)
+            }
             ChatReadInbox(update) => self.set_unread_count(update.unread_count),
             ChatReadOutbox(update) => {
                 self.set_last_read_outbox_message_id(update.last_read_outbox_message_id);
@@ -372,6 +380,16 @@ impl Chat {
         }
         self.imp().unread_mention_count.set(unread_mention_count);
         self.notify_unread_mention_count();
+    }
+
+    fn set_reply_markup_message_id(&self, reply_markup_message_id: i64) {
+        if self.reply_markup_message_id() == reply_markup_message_id {
+            return;
+        }
+        self.imp()
+            .reply_markup_message_id
+            .set(reply_markup_message_id);
+        self.notify_reply_markup_message_id();
     }
 
     fn set_unread_count(&self, unread_count: i32) {

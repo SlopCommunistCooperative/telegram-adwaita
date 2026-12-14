@@ -4,6 +4,7 @@ mod base;
 mod bubble;
 mod document;
 mod indicators;
+pub(crate) mod inline_keyboard;
 pub(crate) mod interactive;
 mod label;
 mod location;

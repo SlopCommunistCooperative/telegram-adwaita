@@ -67,10 +67,36 @@ template $PaplChatActionBar  {
             icon-name: "mail-attachment-symbolic";
           }
 
+          MenuButton bot_commands_button {
+            styles ["circular"]
+
+            valign: end;
+            visible: false;
+            label: "/";
+            tooltip-text: _("Bot Commands");
+            direction: up;
+          }
+
+          Button bot_web_app_button {
+            styles ["pill"]
+
+            valign: end;
+            visible: false;
+          }
+
           $PaplMessageEntry message_entry {
             placeholder-text: _("Message");
             hexpand: true;
             chat: bind template.chat;
+          }
+
+          ToggleButton keyboard_toggle_button {
+            styles ["circular", "flat"]
+
+            valign: end;
+            visible: false;
+            icon-name: "input-keyboard-symbolic";
+            tooltip-text: _("Show or Hide Bot Keyboard");
           }
 
           Button send_message_button {
@@ -142,6 +168,22 @@ template $PaplChatActionBar  {
           icon-name: "go-up-symbolic";
           tooltip-text: _("Send Voice Message");
         }
+      };
+    }
+    StackPage {
+      name: "start";
+      child: Adw.Clamp {
+        maximum-size: 360;
+        tightening-threshold: 360;
+
+        styles ["toolbar"]
+
+        child: Button start_bot_button {
+          action-name: "chat-action-bar.start-bot";
+          label: _("Start");
+
+          styles ["suggested-action", "small-pill"]
+        };
       };
     }
     StackPage {
