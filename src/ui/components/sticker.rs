@@ -13,9 +13,13 @@ use gtk::pango;
 
 use crate::model;
 use crate::texture_cache;
+use crate::tgs_renderer::{self, TgsPlayer, TgsSlotKind};
 use crate::utils;
 
 type OpenSetCallback = Rc<dyn Fn(i64)>;
+
+/// Cap TGS sticker playback frame rate to 60 FPS (native Telegram Lottie ceiling).
+const STICKER_TGS_MAX_FPS: f32 = 60.0;
 
 /// Hard cap on simultaneously open GStreamer `MediaFile` pipelines for stickers
 /// to prevent Linux file-descriptor exhaustion (`EMFILE`).
@@ -66,6 +70,7 @@ mod imp {
         pub(super) media_path: RefCell<Option<String>>,
         pub(super) fallback_texture: RefCell<Option<gdk::Texture>>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
+        pub(super) tgs_player: RefCell<Option<TgsPlayer>>,
         pub(super) map_timer: RefCell<Option<glib::SourceId>>,
         pub(super) open_set_callback: RefCell<Option<OpenSetCallback>>,
         pub(super) child: RefCell<Option<gtk::Widget>>,
@@ -131,6 +136,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().clear_tgs();
             self.obj().clear_media();
             if let Some(child) = self.child.replace(None) {
                 child.unparent();
@@ -145,13 +151,24 @@ mod imp {
                 && self.should_autoplay.get()
                 && crate::application::autoplay_animations()
             {
-                self.obj().schedule_media_load();
+                if self.tgs_player.borrow().is_some() {
+                    self.obj().start_tgs_playback(false);
+                } else {
+                    self.obj().schedule_media_load();
+                }
             }
         }
 
         fn unmap(&self) {
             self.parent_unmap();
+            self.obj().pause_tgs();
             self.obj().teardown_media_and_restore_fallback();
+        }
+
+        fn unrealize(&self) {
+            self.obj().pause_tgs();
+            self.obj().teardown_media_and_restore_fallback();
+            self.parent_unrealize();
         }
 
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
@@ -225,13 +242,6 @@ fn is_raster_thumbnail(format: &tdlib::enums::ThumbnailFormat) -> bool {
     )
 }
 
-fn is_video_thumbnail(format: &tdlib::enums::ThumbnailFormat) -> bool {
-    matches!(
-        format,
-        tdlib::enums::ThumbnailFormat::Mpeg4 | tdlib::enums::ThumbnailFormat::Webm
-    )
-}
-
 impl Sticker {
     pub(crate) fn new() -> Self {
         glib::Object::new()
@@ -302,6 +312,28 @@ impl Sticker {
         imp.emoji.replace(sticker.emoji.clone());
 
         if file_id != 0 && imp.file_id.get() == file_id && imp.child.borrow().is_some() {
+            imp.media_looped.set(looped);
+            let has_tgs = {
+                let borrow = imp.tgs_player.borrow();
+                if let Some(ref player) = *borrow {
+                    player.set_looped(looped);
+                    true
+                } else {
+                    false
+                }
+            };
+            if has_tgs {
+                imp.should_autoplay.set(!imp.static_only.get());
+                if !imp.static_only.get()
+                    && self.is_mapped()
+                    && crate::application::autoplay_animations()
+                {
+                    self.start_tgs_playback(false);
+                } else {
+                    self.pause_tgs();
+                }
+                return;
+            }
             if let Some(media) = imp.media_file.borrow().clone() {
                 media.set_loop(looped);
                 imp.should_autoplay.set(true);
@@ -320,6 +352,7 @@ impl Sticker {
         let gen = imp.load_generation.get().wrapping_add(1);
         imp.load_generation.set(gen);
 
+        self.clear_tgs();
         self.clear_media();
         imp.should_autoplay.set(false);
         imp.media_looped.set(looped);
@@ -484,110 +517,194 @@ impl Sticker {
                 ));
             }
             tdlib::enums::StickerFormat::Tgs => {
-                // rlottie/thorvg are not installed; use TDLib sticker thumbnail if available,
-                // otherwise render the sticker's emoji cleanly as a large glyph.
-                if let Some(thumb) = thumbnail {
-                    if is_raster_thumbnail(&thumb.format) {
-                        let thumb_id = thumb.file.id;
-                        if let Some(texture) = texture_cache::get_cached_file(thumb_id, max_size) {
-                            imp.fallback_texture.replace(Some(texture.clone()));
-                            self.set_picture_paintable(Some(&texture));
-                            return;
-                        }
+                // Fast synchronous path: display cached vector frame 0 immediately if available.
+                let mut showed_frame0 = false;
+                if let Some(frame0) = tgs_renderer::get_cached_frame(file_id, max_size, 0) {
+                    imp.fallback_texture.replace(Some(frame0.clone()));
+                    self.set_picture_paintable(Some(&frame0));
+                    showed_frame0 = true;
 
-                        self.show_emoji_fallback();
-                        utils::spawn(clone!(
-                            #[weak(rename_to = obj)]
-                            self,
-                            #[weak]
-                            session,
-                            async move {
-                                let path = if thumb.file.local.is_downloading_completed
-                                    && !thumb.file.local.path.is_empty()
-                                {
-                                    Some(thumb.file.local.path)
-                                } else {
-                                    match session.download_file(thumb_id).await {
-                                        Ok(file) if !file.local.path.is_empty() => {
-                                            Some(file.local.path)
-                                        }
-                                        Ok(_) => None,
-                                        Err(e) => {
-                                            log::debug!(
-                                                "Failed to download TGS sticker thumbnail: {e:?}"
-                                            );
-                                            None
-                                        }
-                                    }
-                                };
-
-                                if let Some(path) = path {
-                                    if obj.imp().load_generation.get() == gen {
-                                        obj.load_webp_file(path, thumb_id, max_size, gen).await;
-                                    }
-                                }
-                            }
-                        ));
-                        return;
-                    } else if is_video_thumbnail(&thumb.format) && !imp.static_only.get() {
-                        imp.should_autoplay.set(true);
-                        self.show_emoji_fallback();
-                        if thumb.file.local.is_downloading_completed
-                            && !thumb.file.local.path.is_empty()
-                        {
-                            imp.media_path
-                                .replace(Some(thumb.file.local.path.clone()));
+                    if let Some(anim) = tgs_renderer::get_cached_animation(file_id) {
+                        if !imp.static_only.get() {
+                            imp.should_autoplay.set(true);
+                            imp.tgs_player.replace(Some(TgsPlayer::new(
+                                anim,
+                                file_id,
+                                max_size,
+                                looped,
+                                STICKER_TGS_MAX_FPS,
+                                TgsSlotKind::Sticker,
+                            )));
                             if self.is_mapped() && crate::application::autoplay_animations() {
-                                self.load_media_file(&thumb.file.local.path, gen, looped, true);
+                                self.start_tgs_playback(false);
                             }
-                            return;
                         }
-
-                        let thumb_id = thumb.file.id;
-                        utils::spawn(clone!(
-                            #[weak(rename_to = obj)]
-                            self,
-                            #[weak]
-                            session,
-                            async move {
-                                match session.download_file(thumb_id).await {
-                                    Ok(file) => {
-                                        if obj.imp().load_generation.get() == gen
-                                            && !file.local.path.is_empty()
-                                        {
-                                            obj.imp()
-                                                .media_path
-                                                .replace(Some(file.local.path.clone()));
-                                            if obj.is_mapped()
-                                                && crate::application::autoplay_animations()
-                                            {
-                                                obj.load_media_file(
-                                                    &file.local.path,
-                                                    gen,
-                                                    looped,
-                                                    true,
-                                                );
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        log::debug!(
-                                            "Failed to download TGS MPEG4/WebM thumbnail: {e:?}"
-                                        );
-                                    }
-                                }
-                            }
-                        ));
                         return;
                     }
                 }
 
-                self.show_emoji_fallback();
+                // While the `.tgs` file downloads/decodes off the main thread, show a cached
+                // raster thumbnail if available, otherwise the sticker emoji glyph.
+                let mut showed_thumb = showed_frame0;
+                if !showed_thumb {
+                    if let Some(ref thumb) = thumbnail {
+                        if is_raster_thumbnail(&thumb.format) {
+                            if let Some(thumb_tex) =
+                                texture_cache::get_cached_file(thumb.file.id, max_size)
+                            {
+                                imp.fallback_texture.replace(Some(thumb_tex.clone()));
+                                self.set_picture_paintable(Some(&thumb_tex));
+                                showed_thumb = true;
+                            }
+                        }
+                    }
+                }
+                if !showed_thumb {
+                    self.show_emoji_fallback();
+                }
+
+                // In static-only picker grids with a raster thumbnail, prefer the lightweight
+                // raster thumbnail if the `.tgs` isn't already downloaded locally.
+                if imp.static_only.get() {
+                    if let Some(ref thumb) = thumbnail {
+                        if is_raster_thumbnail(&thumb.format)
+                            && !(sticker.sticker.local.is_downloading_completed
+                                && !sticker.sticker.local.path.is_empty())
+                        {
+                            if !showed_thumb {
+                                self.spawn_tgs_thumbnail_fallback(
+                                    thumb.clone(),
+                                    max_size,
+                                    gen,
+                                    &session,
+                                );
+                            }
+                            return;
+                        }
+                    }
+                }
+
+                let tgs_local_path = if sticker.sticker.local.is_downloading_completed
+                    && !sticker.sticker.local.path.is_empty()
+                {
+                    Some(sticker.sticker.local.path.clone())
+                } else {
+                    None
+                };
+
+                // If the `.tgs` still needs to download, opportunistically display a raster
+                // thumbnail in the meantime so the bubble never feels blank.
+                if tgs_local_path.is_none() && !showed_thumb {
+                    if let Some(ref thumb) = thumbnail {
+                        if is_raster_thumbnail(&thumb.format) {
+                            self.spawn_tgs_thumbnail_fallback(
+                                thumb.clone(),
+                                max_size,
+                                gen,
+                                &session,
+                            );
+                        }
+                    }
+                }
+
+                let static_only = imp.static_only.get();
+                let fallback_thumb = thumbnail;
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    #[weak]
+                    session,
+                    async move {
+                        let path = if let Some(path) = tgs_local_path {
+                            Some(path)
+                        } else {
+                            match session.download_file(file_id).await {
+                                Ok(file) if !file.local.path.is_empty() => Some(file.local.path),
+                                Ok(_) => None,
+                                Err(e) => {
+                                    log::debug!("Failed to download TGS sticker {file_id}: {e:?}");
+                                    None
+                                }
+                            }
+                        };
+
+                        if obj.imp().load_generation.get() != gen {
+                            return;
+                        }
+
+                        if let Some(path) = path {
+                            match tgs_renderer::load_first_frame(file_id, path, max_size).await {
+                                Ok((anim, frame0)) => {
+                                    if obj.imp().load_generation.get() != gen {
+                                        return;
+                                    }
+                                    obj.imp().fallback_texture.replace(Some(frame0.clone()));
+                                    obj.set_picture_paintable(Some(&frame0));
+
+                                    if !static_only {
+                                        obj.imp().should_autoplay.set(true);
+                                        obj.imp().tgs_player.replace(Some(TgsPlayer::new(
+                                            anim,
+                                            file_id,
+                                            max_size,
+                                            looped,
+                                            STICKER_TGS_MAX_FPS,
+                                            TgsSlotKind::Sticker,
+                                        )));
+                                        if obj.is_mapped()
+                                            && crate::application::autoplay_animations()
+                                        {
+                                            obj.start_tgs_playback(false);
+                                        }
+                                    }
+                                    return;
+                                }
+                                Err(e) => {
+                                    log::debug!(
+                                        "Pure-Rust TGS render failed for file_id={file_id}, falling back to static thumbnail: {e}"
+                                    );
+                                }
+                            }
+                        }
+
+                        // Graceful fallback if TGS download/parse/render failed.
+                        if obj.imp().load_generation.get() == gen
+                            && obj.imp().fallback_texture.borrow().is_none()
+                        {
+                            if let Some(thumb) = fallback_thumb {
+                                if is_raster_thumbnail(&thumb.format) {
+                                    obj.spawn_tgs_thumbnail_fallback(
+                                        thumb,
+                                        max_size,
+                                        gen,
+                                        &session,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                ));
             }
         }
     }
 
     pub(crate) fn play_animation(&self) {
+        let has_tgs = self.imp().tgs_player.borrow().is_some();
+        if has_tgs {
+            let is_playing = self
+                .imp()
+                .tgs_player
+                .borrow()
+                .as_ref()
+                .is_some_and(TgsPlayer::is_playing);
+            if is_playing {
+                self.pause_tgs();
+            } else if !self.imp().static_only.get() {
+                self.start_tgs_playback(true);
+            }
+            return;
+        }
+
         let media = self.imp().media_file.borrow().clone();
         if let Some(media) = media {
             if media.is_playing() {
@@ -614,7 +731,80 @@ impl Sticker {
     }
 
     pub(crate) fn pause_animation(&self) {
+        self.pause_tgs();
         self.teardown_media_and_restore_fallback();
+    }
+
+    fn start_tgs_playback(&self, manual: bool) {
+        if self.imp().static_only.get() || !self.is_mapped() {
+            return;
+        }
+        let gen = self.imp().load_generation.get();
+        let weak = self.downgrade();
+        if let Some(ref player) = *self.imp().tgs_player.borrow() {
+            player.start(self, manual, move |tex| {
+                if let Some(obj) = weak.upgrade() {
+                    if obj.imp().load_generation.get() == gen {
+                        obj.set_picture_paintable(Some(tex));
+                    }
+                }
+            });
+        }
+    }
+
+    fn pause_tgs(&self) {
+        if let Some(ref player) = *self.imp().tgs_player.borrow() {
+            player.pause();
+        }
+    }
+
+    fn clear_tgs(&self) {
+        if let Some(player) = self.imp().tgs_player.take() {
+            player.pause();
+        }
+    }
+
+    fn spawn_tgs_thumbnail_fallback(
+        &self,
+        thumb: tdlib::types::Thumbnail,
+        max_size: u32,
+        gen: u64,
+        session: &model::ClientStateSession,
+    ) {
+        let thumb_id = thumb.file.id;
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let path = if thumb.file.local.is_downloading_completed
+                    && !thumb.file.local.path.is_empty()
+                {
+                    Some(thumb.file.local.path)
+                } else {
+                    session
+                        .download_file(thumb_id)
+                        .await
+                        .ok()
+                        .map(|f| f.local.path)
+                        .filter(|p| !p.is_empty())
+                };
+
+                if let Some(path) = path {
+                    if let Some(tex) =
+                        texture_cache::load_file_texture(thumb_id, path, max_size).await
+                    {
+                        if obj.imp().load_generation.get() == gen
+                            && obj.imp().tgs_player.borrow().is_none()
+                        {
+                            obj.imp().fallback_texture.replace(Some(tex.clone()));
+                            obj.set_picture_paintable(Some(&tex));
+                        }
+                    }
+                }
+            }
+        ));
     }
 
     fn ensure_media_loaded(&self, play: bool) {

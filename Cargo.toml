@@ -9,6 +9,7 @@ adw = { version = "0.9", package = "libadwaita", features = ["v1_8"] }
 anyhow = "1"
 async-channel = "2"
 ellipse = "0.2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures = { version = "0.3", default-features = false }
 gettext-rs = { version = "0.7", features = ["gettext-system"] }
 gtk = { version = "0.11", package = "gtk4", features = ["gnome_47", "blueprint"] }
@@ -22,6 +23,7 @@ regex = "1"
 tdlib = { package = "tdlib-rs", version = "1.4", features = ["download-tdlib"] }
 temp-dir = "0.1"
 thiserror = "1"
+tlottie = { git = "https://github.com/dkaraush/tlottie.git", rev = "b6488610e87b568b58786af51c06d6c81acc57e1" }
 
 [dev-dependencies]
 serde_json = "1"

@@ -12,9 +12,11 @@ use gtk::pango;
 
 use crate::model;
 use crate::texture_cache;
+use crate::tgs_renderer::{self, TgsPlayer, TgsSlotKind};
 use crate::utils;
 
 const DEFAULT_ICON_SIZE: i32 = 20;
+const EMOJI_TGS_MAX_FPS: f32 = 30.0;
 const MAX_CACHED_STICKERS: usize = 4096;
 const MAX_MISSING_IDS: usize = 1024;
 const BATCH_CHUNK_SIZE: usize = 100;
@@ -133,6 +135,11 @@ impl CustomEmojiCache {
         max_size: u32,
     ) -> Option<(tdlib::types::Sticker, gdk::Texture)> {
         let sticker = Self::get_cached(custom_emoji_id)?;
+        if matches!(sticker.format, tdlib::enums::StickerFormat::Tgs) {
+            if let Some(frame0) = tgs_renderer::get_cached_frame(sticker.sticker.id, max_size, 0) {
+                return Some((sticker, frame0));
+            }
+        }
         let file = custom_emoji_texture_file(&sticker)?;
         let texture = texture_cache::get_cached_file(file.id, max_size)?;
         Some((sticker, texture))
@@ -242,12 +249,49 @@ impl CustomEmojiCache {
         Some((sticker, texture))
     }
 
-    /// Asynchronously downloads and decodes the thumbnail texture for an already-known sticker.
+    /// Asynchronously downloads and decodes the thumbnail or vector TGS frame-0 texture
+    /// for an already-known sticker.
     pub(crate) async fn load_texture_for_sticker(
         session: &model::ClientStateSession,
         sticker: &tdlib::types::Sticker,
         max_size: u32,
     ) -> Option<gdk::Texture> {
+        if matches!(sticker.format, tdlib::enums::StickerFormat::Tgs) {
+            let tgs_file = &sticker.sticker;
+            if let Some(cached) = tgs_renderer::get_cached_frame(tgs_file.id, max_size, 0) {
+                return Some(cached);
+            }
+            let tgs_path =
+                if tgs_file.local.is_downloading_completed && !tgs_file.local.path.is_empty() {
+                    Some(tgs_file.local.path.clone())
+                } else {
+                    match session.download_file(tgs_file.id).await {
+                        Ok(downloaded) if !downloaded.local.path.is_empty() => {
+                            Some(downloaded.local.path)
+                        }
+                        Ok(_) => None,
+                        Err(e) => {
+                            log::debug!(
+                                "Failed to download TGS custom emoji file {}: {e:?}",
+                                tgs_file.id
+                            );
+                            None
+                        }
+                    }
+                };
+            if let Some(path) = tgs_path {
+                match tgs_renderer::load_first_frame(tgs_file.id, path, max_size).await {
+                    Ok((_, frame0)) => return Some(frame0),
+                    Err(e) => {
+                        log::debug!(
+                            "Failed to render TGS custom emoji file {}: {e}",
+                            tgs_file.id
+                        );
+                    }
+                }
+            }
+        }
+
         let file = custom_emoji_texture_file(sticker)?;
         if let Some(cached) = texture_cache::get_cached_file(file.id, max_size) {
             return Some(cached);
@@ -358,6 +402,7 @@ mod icon_imp {
     pub(crate) struct CustomEmojiIcon {
         pub(super) load_generation: Cell<u64>,
         pub(super) child: RefCell<Option<gtk::Widget>>,
+        pub(super) tgs_player: RefCell<Option<TgsPlayer>>,
 
         #[property(get, set = Self::set_custom_emoji_id)]
         pub(super) custom_emoji_id: Cell<i64>,
@@ -404,13 +449,31 @@ mod icon_imp {
         }
 
         fn dispose(&self) {
+            self.obj().clear_tgs();
             if let Some(child) = self.child.replace(None) {
                 child.unparent();
             }
         }
     }
 
-    impl WidgetImpl for CustomEmojiIcon {}
+    impl WidgetImpl for CustomEmojiIcon {
+        fn map(&self) {
+            self.parent_map();
+            if crate::application::autoplay_animations() {
+                self.obj().start_tgs_playback();
+            }
+        }
+
+        fn unmap(&self) {
+            self.parent_unmap();
+            self.obj().pause_tgs();
+        }
+
+        fn unrealize(&self) {
+            self.obj().pause_tgs();
+            self.parent_unrealize();
+        }
+    }
 
     impl CustomEmojiIcon {
         fn set_custom_emoji_id(&self, id: i64) {
@@ -463,14 +526,69 @@ impl CustomEmojiIcon {
 
     pub(crate) fn clear(&self) {
         let imp = self.imp();
-        imp.load_generation.set(imp.load_generation.get().wrapping_add(1));
+        imp.load_generation
+            .set(imp.load_generation.get().wrapping_add(1));
+        self.clear_tgs();
         imp.custom_emoji_id.set(0);
         imp.fallback_emoji.replace(String::new());
         self.remove_css_class("needs-repainting");
         self.set_child(None);
     }
 
-    pub(crate) fn pause_animation(&self) {}
+    pub(crate) fn pause_animation(&self) {
+        self.pause_tgs();
+    }
+
+    fn start_tgs_playback(&self) {
+        if !self.is_mapped() || !crate::application::autoplay_animations() {
+            return;
+        }
+        let gen = self.imp().load_generation.get();
+        let weak = self.downgrade();
+        if let Some(ref player) = *self.imp().tgs_player.borrow() {
+            player.start(self, false, move |tex| {
+                if let Some(obj) = weak.upgrade() {
+                    if obj.imp().load_generation.get() == gen {
+                        obj.set_picture_paintable(Some(tex));
+                    }
+                }
+            });
+        }
+    }
+
+    fn pause_tgs(&self) {
+        if let Some(ref player) = *self.imp().tgs_player.borrow() {
+            player.pause();
+        }
+    }
+
+    fn clear_tgs(&self) {
+        if let Some(player) = self.imp().tgs_player.take() {
+            player.pause();
+        }
+    }
+
+    fn attach_cached_tgs_if_ready(&self, sticker: &tdlib::types::Sticker, max_size: u32) -> bool {
+        if !matches!(sticker.format, tdlib::enums::StickerFormat::Tgs) {
+            return false;
+        }
+        let file_id = sticker.sticker.id;
+        let Some(anim) = tgs_renderer::get_cached_animation(file_id) else {
+            return false;
+        };
+        self.imp().tgs_player.replace(Some(TgsPlayer::new(
+            anim,
+            file_id,
+            max_size,
+            true,
+            EMOJI_TGS_MAX_FPS,
+            TgsSlotKind::CustomEmoji,
+        )));
+        if self.is_mapped() && crate::application::autoplay_animations() {
+            self.start_tgs_playback();
+        }
+        true
+    }
 
     fn target_max_size(&self) -> u32 {
         let base = self.imp().size.get().max(DEFAULT_ICON_SIZE) as u32;
@@ -498,9 +616,15 @@ impl CustomEmojiIcon {
         }
 
         if imp.custom_emoji_id.get() == custom_emoji_id && imp.child.borrow().is_some() {
+            if self.is_mapped() && crate::application::autoplay_animations() {
+                self.start_tgs_playback();
+            } else {
+                self.pause_tgs();
+            }
             return;
         }
 
+        self.clear_tgs();
         imp.custom_emoji_id.set(custom_emoji_id);
         imp.fallback_emoji.replace(fallback.clone());
         let gen = imp.load_generation.get().wrapping_add(1);
@@ -508,20 +632,27 @@ impl CustomEmojiIcon {
 
         let max_size = self.target_max_size();
 
+        let mut showed_cached_texture = false;
         if let Some((sticker, texture)) =
             CustomEmojiCache::try_get_cached_texture(custom_emoji_id, max_size)
         {
             self.apply_repainting(&sticker);
             self.set_tooltip_from_sticker(&sticker);
             self.set_picture_paintable(Some(&texture));
-            return;
+            showed_cached_texture = true;
+            let is_tgs = matches!(sticker.format, tdlib::enums::StickerFormat::Tgs);
+            if !is_tgs || self.attach_cached_tgs_if_ready(&sticker, max_size) {
+                return;
+            }
         }
 
-        if !fallback.is_empty() {
-            self.show_emoji_text(&fallback);
-        } else if let Some(cached) = CustomEmojiCache::get_cached(custom_emoji_id) {
-            if !cached.emoji.is_empty() {
-                self.show_emoji_text(&cached.emoji);
+        if !showed_cached_texture {
+            if !fallback.is_empty() {
+                self.show_emoji_text(&fallback);
+            } else if let Some(cached) = CustomEmojiCache::get_cached(custom_emoji_id) {
+                if !cached.emoji.is_empty() {
+                    self.show_emoji_text(&cached.emoji);
+                }
             }
         }
 
@@ -541,7 +672,7 @@ impl CustomEmojiIcon {
                     return;
                 }
 
-                obj.apply_resolved_sticker(&session, sticker, texture, gen)
+                obj.apply_resolved_sticker(&session, sticker, texture, max_size, gen)
                     .await;
             }
         ));
@@ -555,6 +686,7 @@ impl CustomEmojiIcon {
     ) {
         let imp = self.imp();
         let custom_emoji_id = extract_custom_emoji_id(&sticker).unwrap_or(sticker.id);
+        self.clear_tgs();
         imp.custom_emoji_id.set(custom_emoji_id);
         imp.fallback_emoji.replace(sticker.emoji.clone());
 
@@ -565,14 +697,31 @@ impl CustomEmojiIcon {
         self.set_tooltip_from_sticker(&sticker);
 
         let max_size = self.target_max_size();
-        if let Some(file) = custom_emoji_texture_file(&sticker) {
-            if let Some(cached) = texture_cache::get_cached_file(file.id, max_size) {
-                self.set_picture_paintable(Some(&cached));
-                return;
+        let mut showed_cached_texture = false;
+        if matches!(sticker.format, tdlib::enums::StickerFormat::Tgs) {
+            if let Some(frame0) =
+                tgs_renderer::get_cached_frame(sticker.sticker.id, max_size, 0)
+            {
+                self.set_picture_paintable(Some(&frame0));
+                showed_cached_texture = true;
+                if self.attach_cached_tgs_if_ready(&sticker, max_size) {
+                    return;
+                }
+            }
+        }
+        if !showed_cached_texture {
+            if let Some(file) = custom_emoji_texture_file(&sticker) {
+                if let Some(cached) = texture_cache::get_cached_file(file.id, max_size) {
+                    self.set_picture_paintable(Some(&cached));
+                    showed_cached_texture = true;
+                    if !matches!(sticker.format, tdlib::enums::StickerFormat::Tgs) {
+                        return;
+                    }
+                }
             }
         }
 
-        if !sticker.emoji.is_empty() {
+        if !showed_cached_texture && !sticker.emoji.is_empty() {
             self.show_emoji_text(&sticker.emoji);
         }
 
@@ -587,7 +736,7 @@ impl CustomEmojiIcon {
                 if obj.imp().load_generation.get() != gen {
                     return;
                 }
-                obj.apply_resolved_sticker(&session, sticker, texture, gen)
+                obj.apply_resolved_sticker(&session, sticker, texture, max_size, gen)
                     .await;
             }
         ));
@@ -598,6 +747,7 @@ impl CustomEmojiIcon {
         _session: &model::ClientStateSession,
         sticker: tdlib::types::Sticker,
         texture: Option<gdk::Texture>,
+        max_size: u32,
         _gen: u64,
     ) {
         self.apply_repainting(&sticker);
@@ -605,6 +755,7 @@ impl CustomEmojiIcon {
 
         if let Some(texture) = texture {
             self.set_picture_paintable(Some(&texture));
+            self.attach_cached_tgs_if_ready(&sticker, max_size);
             return;
         }
 
