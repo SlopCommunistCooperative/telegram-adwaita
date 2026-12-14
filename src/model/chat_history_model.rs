@@ -154,35 +154,50 @@ impl ChatHistoryModel {
         Ok(true)
     }
 
-    fn emit_changes(&self, changes: Vec<(u32, u32, u32)>) {
-        let list_model = self.upcast_ref::<gio::ListModel>();
-        for (position, removed, added) in changes {
-            list_model.items_changed(position, removed, added);
+    fn emit_change(&self, change: Option<(u32, u32, u32)>) {
+        if let Some((position, removed, added)) = change {
+            self.upcast_ref::<gio::ListModel>()
+                .items_changed(position, removed, added);
         }
     }
 
     fn push_front(&self, message: model::Message) {
-        let changes = {
+        let change = {
             let mut list = self.imp().list.borrow_mut();
             push_front_item(&mut list, message)
         };
-        self.emit_changes(changes);
+        self.emit_change(change);
     }
 
     fn append(&self, messages: Vec<model::Message>) {
-        let changes = {
+        if messages.is_empty() {
+            return;
+        }
+
+        let mut grouped = group_contiguous_albums::<model::ChatHistoryItem>(messages);
+
+        // Emit the tail album stitch BEFORE growing `list`, so `n_items()` matches
+        // `old_len - removed + added` during the first `items-changed` signal
+        // (required by `ReversedListModel` and `GtkListItemManager`).
+        let stitch_change = {
             let mut list = self.imp().list.borrow_mut();
-            append_items(&mut list, messages)
+            stitch_tail_album(&mut list, &mut grouped)
         };
-        self.emit_changes(changes);
+        self.emit_change(stitch_change);
+
+        let append_change = {
+            let mut list = self.imp().list.borrow_mut();
+            append_grouped_entries(&mut list, grouped)
+        };
+        self.emit_change(append_change);
     }
 
     fn remove(&self, message: model::Message) {
-        let changes = {
+        let change = {
             let mut list = self.imp().list.borrow_mut();
             remove_message_by_id(&mut list, message.id())
         };
-        self.emit_changes(changes);
+        self.emit_change(change);
     }
 
     pub(crate) fn chat(&self) -> model::Chat {
@@ -485,7 +500,10 @@ fn reconcile_day_dividers<E: HistoryEntry>(
     (position, removed, added)
 }
 
-fn push_front_item<E: HistoryEntry>(list: &mut VecDeque<E>, message: E::Msg) -> Vec<(u32, u32, u32)> {
+fn push_front_item<E: HistoryEntry>(
+    list: &mut VecDeque<E>,
+    message: E::Msg,
+) -> Option<(u32, u32, u32)> {
     if message.is_album_media() {
         let target_album_id = message.media_album_id();
         if let Some(front) = list.front() {
@@ -493,69 +511,66 @@ fn push_front_item<E: HistoryEntry>(list: &mut VecDeque<E>, message: E::Msg) -> 
                 let merged = merge_album_messages(front.cloned_messages(), vec![message]);
                 if let Some(updated) = entry_from_album_vec(merged) {
                     list[0] = updated;
-                    return vec![(0, 1, 1)];
+                    return Some((0, 1, 1));
                 }
-                return Vec::new();
+                return None;
             }
         }
     }
 
     list.push_front(E::from_message(message));
-    vec![reconcile_day_dividers(list, 0, 0, 1)]
+    Some(reconcile_day_dividers(list, 0, 0, 1))
 }
 
-fn append_items<E: HistoryEntry>(
+/// If the newest newly-appended item shares a non-zero `media_album_id` with the oldest
+/// non-divider item currently in `list`, stitches the pagination-split album in place and
+/// returns the atomic `(position, 1, 1)` change without altering `list.len()`.
+fn stitch_tail_album<E: HistoryEntry>(
     list: &mut VecDeque<E>,
-    messages: Vec<E::Msg>,
-) -> Vec<(u32, u32, u32)> {
-    if messages.is_empty() {
-        return Vec::new();
+    grouped: &mut Vec<E>,
+) -> Option<(u32, u32, u32)> {
+    let first_album_id = grouped.first().and_then(|item| item.album_group_id())?;
+    let tail_idx = list
+        .iter()
+        .rposition(|item| item.as_day_divider().is_none())?;
+    if list[tail_idx].album_group_id() != Some(first_album_id) {
+        return None;
     }
 
-    let mut grouped = group_contiguous_albums::<E>(messages);
-    let mut changes = Vec::new();
+    let incoming_entry = grouped.remove(0);
+    let merged = merge_album_messages(
+        list[tail_idx].cloned_messages(),
+        incoming_entry.cloned_messages(),
+    );
+    let updated = entry_from_album_vec(merged)?;
+    list[tail_idx] = updated;
+    Some((tail_idx as u32, 1, 1))
+}
 
-    // If the newest newly-appended item shares a non-zero `media_album_id` with the oldest
-    // non-divider item currently in `list`, stitch the pagination-split album together.
-    if let Some(first_album_id) = grouped.first().and_then(|item| item.album_group_id()) {
-        if let Some(tail_idx) = list
-            .iter()
-            .rposition(|item| item.as_day_divider().is_none())
-        {
-            if list[tail_idx].album_group_id() == Some(first_album_id) {
-                let incoming_entry = grouped.remove(0);
-                let merged = merge_album_messages(
-                    list[tail_idx].cloned_messages(),
-                    incoming_entry.cloned_messages(),
-                );
-                if let Some(updated) = entry_from_album_vec(merged) {
-                    list[tail_idx] = updated;
-                    changes.push((tail_idx as u32, 1, 1));
-                }
-            }
-        }
+/// Appends remaining grouped entries to the back of `list` and reconciles day dividers,
+/// returning a single atomic `(position, removed, added)` notification matching `list.len()`.
+fn append_grouped_entries<E: HistoryEntry>(
+    list: &mut VecDeque<E>,
+    grouped: Vec<E>,
+) -> Option<(u32, u32, u32)> {
+    if grouped.is_empty() {
+        return None;
     }
 
-    if !grouped.is_empty() {
-        let start_index = list.len() as u32;
-        let added = grouped.len() as u32;
-        list.reserve(grouped.len());
-        for entry in grouped {
-            list.push_back(entry);
-        }
-        changes.push(reconcile_day_dividers(list, start_index, 0, added));
+    let start_index = list.len() as u32;
+    let added = grouped.len() as u32;
+    list.reserve(grouped.len());
+    for entry in grouped {
+        list.push_back(entry);
     }
-
-    changes
+    Some(reconcile_day_dividers(list, start_index, 0, added))
 }
 
 fn remove_message_by_id<E: HistoryEntry>(
     list: &mut VecDeque<E>,
     message_id: i64,
-) -> Vec<(u32, u32, u32)> {
-    let Some(index) = find_position_by_id(list, message_id).map(|i| i as usize) else {
-        return Vec::new();
-    };
+) -> Option<(u32, u32, u32)> {
+    let index = find_position_by_id(list, message_id).map(|i| i as usize)?;
 
     if let Some(album_msgs) = list[index].as_album() {
         let remaining: Vec<E::Msg> = album_msgs
@@ -566,12 +581,12 @@ fn remove_message_by_id<E: HistoryEntry>(
 
         if let Some(replacement) = entry_from_album_vec(remaining) {
             list[index] = replacement;
-            return vec![(index as u32, 1, 1)];
+            return Some((index as u32, 1, 1));
         }
     }
 
     list.remove(index);
-    vec![reconcile_day_dividers(list, index as u32, 1, 0)]
+    Some(reconcile_day_dividers(list, index as u32, 1, 0))
 }
 
 #[cfg(test)]
@@ -677,16 +692,52 @@ mod tests {
         }
     }
 
-    /// Verifies that applying `changes` deltas reconciles `old_len` to `new_len`.
-    fn assert_deltas(old_len: usize, new_len: usize, changes: &[(u32, u32, u32)]) {
-        let mut simulated = old_len as i64;
-        for &(_, removed, added) in changes {
-            simulated = simulated - removed as i64 + added as i64;
+    /// Verifies strict `GListModel` + `ReversedListModel` invariants at the exact moment
+    /// an `items_changed(pos, removed, added)` signal is emitted.
+    fn assert_atomic_change(old_len: usize, new_len: usize, change: Option<(u32, u32, u32)>) {
+        match change {
+            None => assert_eq!(old_len, new_len, "no signal emitted but len changed"),
+            Some((pos, removed, added)) => {
+                let pos = pos as usize;
+                let removed = removed as usize;
+                let added = added as usize;
+                assert!(
+                    pos + removed <= old_len,
+                    "out-of-bounds removal: pos={pos}, removed={removed}, old_len={old_len}"
+                );
+                assert_eq!(
+                    old_len - removed + added,
+                    new_len,
+                    "n_items mismatch at emission: old_len={old_len}, pos={pos}, removed={removed}, added={added}, new_len={new_len}"
+                );
+                assert!(
+                    pos + added <= new_len,
+                    "out-of-bounds addition: pos={pos}, added={added}, new_len={new_len}"
+                );
+                // ReversedListModel maps (pos, removed, added) -> rev_pos = new_len - (pos + added)
+                let rev_pos = new_len - (pos + added);
+                assert!(
+                    rev_pos + removed <= old_len,
+                    "ReversedListModel out-of-bounds removal: rev_pos={rev_pos}, removed={removed}, old_len={old_len}"
+                );
+            }
         }
-        assert_eq!(
-            simulated as usize, new_len,
-            "items_changed deltas {changes:?} did not match len {old_len} -> {new_len}"
-        );
+    }
+
+    /// Mirrors `ChatHistoryModel::append`, checking GListModel invariants after EACH atomic step.
+    fn append_checked(list: &mut VecDeque<TestEntry>, messages: Vec<TestMsg>) {
+        if messages.is_empty() {
+            return;
+        }
+        let mut grouped = group_contiguous_albums::<TestEntry>(messages);
+
+        let old_len = list.len();
+        let stitch = stitch_tail_album(list, &mut grouped);
+        assert_atomic_change(old_len, list.len(), stitch);
+
+        let old_len = list.len();
+        let appended = append_grouped_entries(list, grouped);
+        assert_atomic_change(old_len, list.len(), appended);
     }
 
     const DAY1: i32 = 1_700_000_000; // 2023-11-14
@@ -707,9 +758,7 @@ mod tests {
             TestMsg::album_doc(101, DAY1 + 29, 9002),
         ];
 
-        let old_len = list.len();
-        let changes = append_items(&mut list, batch);
-        assert_deltas(old_len, list.len(), &changes);
+        append_checked(&mut list, batch);
 
         // Expected: [Message(106), Album([103, 104, 105]), Message(102), Message(101), DayDivider(DAY1)]
         assert_eq!(list.len(), 5);
@@ -736,15 +785,15 @@ mod tests {
         // First photo of album arrives live -> regular Message + DayDivider
         let old = list.len();
         let c1 = push_front_item(&mut list, TestMsg::album_photo(201, DAY2, 555));
-        assert_deltas(old, list.len(), &c1);
+        assert_atomic_change(old, list.len(), c1);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].as_message().unwrap().id, 201);
 
         // Second photo of same album arrives -> promotes Message(201) to Album([201, 202]) in-place
         let old = list.len();
         let c2 = push_front_item(&mut list, TestMsg::album_photo(202, DAY2 + 1, 555));
-        assert_deltas(old, list.len(), &c2);
-        assert_eq!(c2, vec![(0, 1, 1)]);
+        assert_atomic_change(old, list.len(), c2);
+        assert_eq!(c2, Some((0, 1, 1)));
         assert_eq!(list.len(), 2);
         assert_eq!(
             list[0].as_album().unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
@@ -754,8 +803,8 @@ mod tests {
         // Third photo of same album arrives -> expands Album([201, 202, 203])
         let old = list.len();
         let c3 = push_front_item(&mut list, TestMsg::album_photo(203, DAY2 + 2, 555));
-        assert_deltas(old, list.len(), &c3);
-        assert_eq!(c3, vec![(0, 1, 1)]);
+        assert_atomic_change(old, list.len(), c3);
+        assert_eq!(c3, Some((0, 1, 1)));
         assert_eq!(
             list[0].as_album().unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
             vec![201, 202, 203]
@@ -764,7 +813,7 @@ mod tests {
         // A text message breaks the album run
         let old = list.len();
         let c4 = push_front_item(&mut list, TestMsg::text(204, DAY2 + 5));
-        assert_deltas(old, list.len(), &c4);
+        assert_atomic_change(old, list.len(), c4);
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].as_message().unwrap().id, 204);
         assert!(list[1].as_album().is_some());
@@ -775,7 +824,7 @@ mod tests {
         let mut list: VecDeque<TestEntry> = VecDeque::new();
 
         // Page 1 ends mid-album (only newest 2 photos of a 4-photo album)
-        let c1 = append_items(
+        append_checked(
             &mut list,
             vec![
                 TestMsg::text(310, DAY1 + 100),
@@ -783,37 +832,38 @@ mod tests {
                 TestMsg::album_photo(303, DAY1 + 49, 777),
             ],
         );
-        assert_deltas(0, list.len(), &c1);
         assert_eq!(oldest_message_id_in(&list), Some(303));
 
         // Page 2 starts with the remaining 2 older photos of album 777 plus an older text message
-        let old = list.len();
-        let c2 = append_items(
+        // and another older day's message (exercises both stitch + day-divider append steps).
+        append_checked(
             &mut list,
             vec![
                 TestMsg::album_photo(302, DAY1 + 48, 777),
                 TestMsg::album_photo(301, DAY1 + 47, 777),
                 TestMsg::text(300, DAY1 + 10),
+                TestMsg::text(299, DAY1 - 86_400),
             ],
         );
-        assert_deltas(old, list.len(), &c2);
 
-        // Expected: [Message(310), Album([301, 302, 303, 304]), Message(300), DayDivider(DAY1)]
-        assert_eq!(list.len(), 4);
+        // Expected: [Message(310), Album([301, 302, 303, 304]), Message(300), DayDivider(DAY1), Message(299), DayDivider(DAY0)]
+        assert_eq!(list.len(), 6);
         assert_eq!(
             list[1].as_album().unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
             vec![301, 302, 303, 304]
         );
         assert_eq!(list[2].as_message().unwrap().id, 300);
         assert!(list[3].as_day_divider().is_some());
-        assert_eq!(oldest_message_id_in(&list), Some(300));
+        assert_eq!(list[4].as_message().unwrap().id, 299);
+        assert!(list[5].as_day_divider().is_some());
+        assert_eq!(oldest_message_id_in(&list), Some(299));
     }
 
     #[test]
     fn remove_shrinks_album_unwraps_single_item_and_removes_last_item_with_divider() {
         let mut list: VecDeque<TestEntry> = VecDeque::new();
 
-        let _ = append_items(
+        append_checked(
             &mut list,
             vec![
                 TestMsg::album_photo(403, DAY1 + 3, 888),
@@ -826,8 +876,8 @@ mod tests {
         // Delete middle photo (402) -> shrinks album to [401, 403]
         let old = list.len();
         let c1 = remove_message_by_id(&mut list, 402);
-        assert_deltas(old, list.len(), &c1);
-        assert_eq!(c1, vec![(0, 1, 1)]);
+        assert_atomic_change(old, list.len(), c1);
+        assert_eq!(c1, Some((0, 1, 1)));
         assert_eq!(
             list[0].as_album().unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
             vec![401, 403]
@@ -839,16 +889,16 @@ mod tests {
         // Delete 403 -> unwraps 1-item album back to a regular Message(401)
         let old = list.len();
         let c2 = remove_message_by_id(&mut list, 403);
-        assert_deltas(old, list.len(), &c2);
-        assert_eq!(c2, vec![(0, 1, 1)]);
+        assert_atomic_change(old, list.len(), c2);
+        assert_eq!(c2, Some((0, 1, 1)));
         assert_eq!(list[0].as_message().unwrap().id, 401);
         assert!(list[0].as_album().is_none());
 
         // Delete 401 -> removes Message(401) AND orphaned DayDivider(DAY1)
         let old = list.len();
         let c3 = remove_message_by_id(&mut list, 401);
-        assert_deltas(old, list.len(), &c3);
-        assert_eq!(c3, vec![(0, 2, 0)]);
+        assert_atomic_change(old, list.len(), c3);
+        assert_eq!(c3, Some((0, 2, 0)));
         assert!(list.is_empty());
     }
 
@@ -856,7 +906,7 @@ mod tests {
     fn remove_unknown_id_is_noop() {
         let mut list: VecDeque<TestEntry> = VecDeque::new();
         let _ = push_front_item(&mut list, TestMsg::text(1, DAY1));
-        assert!(remove_message_by_id(&mut list, 999).is_empty());
+        assert!(remove_message_by_id(&mut list, 999).is_none());
         assert_eq!(list.len(), 2);
     }
 }
