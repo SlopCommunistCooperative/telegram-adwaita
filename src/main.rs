@@ -12,6 +12,7 @@ mod i18n;
 mod model;
 mod strings;
 mod texture_cache;
+mod tgs_renderer;
 mod types;
 mod utils;
 

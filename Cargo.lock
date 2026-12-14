@@ -1775,6 +1775,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "ellipse",
+ "flate2",
  "futures",
  "gettext-rs",
  "gtk4",
@@ -1790,6 +1791,7 @@ dependencies = [
  "tdlib-rs",
  "temp-dir",
  "thiserror 1.0.61",
+ "tlottie",
 ]
 
 [[package]]
@@ -1877,6 +1879,11 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tlottie"
+version = "1.0.7"
+source = "git+https://github.com/dkaraush/tlottie.git?rev=b6488610e87b568b58786af51c06d6c81acc57e1#b6488610e87b568b58786af51c06d6c81acc57e1"
 
 [[package]]
 name = "toml"
