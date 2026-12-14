@@ -75,7 +75,7 @@ mod imp {
         // Save window state on delete event
         fn close_request(&self) -> glib::Propagation {
             if let Err(err) = self.obj().save_window_size() {
-                log::warn!("Failed to save window state, {}", &err);
+                log::warn!("Failed to save window state, {err}");
             }
 
             // Pass close request on to the parent
@@ -134,8 +134,20 @@ impl Window {
         notification_group: model::BoxedUpdateNotificationGroup,
         session: &model::ClientStateSession,
     ) {
-        let app = self.application().unwrap();
+        let Some(app) = self.application() else {
+            return;
+        };
 
+        for notification_id in notification_group.0.removed_notification_ids {
+            app.withdraw_notification(&notification_id.to_string());
+        }
+
+        let settings = &self.imp().settings;
+        if !settings.boolean("notifications-enabled") {
+            return;
+        }
+
+        let show_preview = settings.boolean("notifications-show-preview");
         let chat = session.chat(notification_group.0.chat_id);
 
         for notification in notification_group.0.added_notifications {
@@ -143,16 +155,22 @@ impl Window {
 
             let notification = match notification.r#type {
                 tdlib::enums::NotificationType::NewMessage(data) => {
-                    let message = model::Message::new(&chat, data.message);
-                    let mut body = strings::message_content(&message);
+                    let body = if show_preview {
+                        let message = model::Message::new(&chat, data.message);
+                        let mut body = strings::message_content(&message);
 
-                    // Add the sender's name to the body if the chat is a group
-                    if matches!(chat.chat_type(), model::ChatType::BasicGroup(_))
-                        || matches!(chat.chat_type(), model::ChatType::Supergroup(s) if !s.is_channel())
-                    {
-                        let sender_name = strings::message_sender(&message.sender(), true);
-                        body.insert_str(0, &(sender_name + ": "));
-                    }
+                        // Add the sender's name to the body if the chat is a group
+                        if matches!(chat.chat_type(), model::ChatType::BasicGroup(_))
+                            || matches!(chat.chat_type(), model::ChatType::Supergroup(s) if !s.is_channel())
+                        {
+                            let sender_name = strings::message_sender(&message.sender(), true);
+                            body.insert_str(0, &(sender_name + ": "));
+                        }
+
+                        body
+                    } else {
+                        gettext("New message")
+                    };
 
                     let notification = gio::Notification::new(&chat.title());
                     notification.set_body(Some(&body));
@@ -219,12 +237,10 @@ impl Window {
                             }
                         ));
                     }
+                } else {
+                    app.send_notification(Some(&notification_id.to_string()), &notification);
                 }
             }
-        }
-
-        for notification_id in notification_group.0.removed_notification_ids {
-            app.withdraw_notification(&notification_id.to_string());
         }
     }
 

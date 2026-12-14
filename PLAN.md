@@ -2,7 +2,10 @@
 
 Цель — превратить форк **Paper Plane** в быстрый, полноценный и нативный Telegram-клиент для Linux на **Rust + GTK 4 (`0.11`) / Libadwaita (`0.9`) + TDLib (`1.8.61+`, Layer 222)** с функциональным паритетом с **Telegram Desktop** (настройки, стикеры/эмодзи, боты/Mini Apps, истории, подарки, звёзды/Premium, звонки) и стабильной прокруткой **90–120 FPS**.
 
-> **Текущий приоритет:** визуальный редизайн (macOS / floating chrome) **отложен на этап M7**. Этап стабильности и производительности **M1 завершён**, далее — **полноценный функционал Telegram Desktop (M2–M6)**.
+> **Текущий приоритет:** визуальный редизайн (macOS / floating chrome) **отложен на этап M7**. Этапы **M0–M3** реализованы; сейчас идёт **M3.5** (стабилизация и закрытие базового долга с опорой на референс **Unigram `v13.4.1`** в `../_tg-refs/Unigram`), далее — скорректированный порядок **M4 → M5 → M6**.
+
+Референсная кодовая база:
+- `../_tg-refs/Unigram` (`v13.4.1`, прямой TDLib-клиент Layer 222+) — эталон TDLib-интеграции, сервисов (`ClientService.*`, `StoryService`, `TranslateService`, `Services/Calls/*`), `DialogViewModel.*`, `WebAppWindow` (~40 событий JS Bridge), `GiftHelper` и `Telegram.Rust` (`tlottie`, `libprisma`).
 
 Документация проекта:
 - [docs/MIGRATION_PLAN.md](docs/MIGRATION_PLAN.md) — отчёт по завершённой миграции форка M0 на Fedora 45
@@ -20,11 +23,12 @@
 |---|---|---|---|
 | **M0** | ✅ Готово | Оживление форка и миграция стека | Ребрендинг в `telegram-adwaita`, переезд на `tdlib-rs 1.4` (`TDLib 1.8.61`), `gtk4 0.11`, `libadwaita 0.9`, замена `GtkListView.reversed` на `ReversedListModel`; проект собирается и авторизуется в живом аккаунте на Fedora 45 |
 | **M1** | ✅ Готово | Стабильность и оптимизация каркаса | Фикс крашей (`selection.rs`, `tdlib-rs` `missing field background`), `TextureCache` + асинхронные аватары/фото, удаление `GLShader`, `SignalListItemFactory` + пулинг виджетов, debounce `view_messages`, ленивый `get_message_properties`; плавные **90–120 FPS** |
-| **M2** | 🔜 Далее | Привычные настройки Telegram Desktop | Многостраничный `Adw.PreferencesDialog`: Профиль, Уведомления, Приватность/2FA/Сессии, Данные/Хранилище/Автозагрузка/Прокси, Папки чатов, Внешний вид/Масштаб, Язык, Устройства |
-| **M3** | 📋 План | Полноценный контент, медиа, стикеры и emoji | Видео, голосовые + видеокружки, аудиоплеер, альбомы, просмотрщик медиа, реакции, пины, форумы/топики, опросы/чек-листы, спойлеры/цитаты/код, TGS (`rlottie`/`thorvg`) + WebM стикеры, Custom Emoji в тексте/реакциях, единый Emoji/Sticker/GIF пикер |
-| **M4** | 📋 План | Боты, клавиатуры и Mini Apps | Команды ботов (`/start`, меню), Inline- и Reply-клавиатуры, `@bot` inline-запросы, Deep Links (`tg://`/`t.me`), Telegram Mini Apps на **WebKitGTK 6.0 (`webkit6-rs`)**, Attach Menu Bots |
-| **M5** | 📋 План | Истории, Подарки, Telegram Stars и Premium | Лента и просмотрщик Stories (+ публикация/альбомы/Live), `MessagePaidMedia` и оплата Stars, платные реакции/сообщения, баланс/транзакции Stars, Gifts & Collectible Gifts, Premium-фичи (расшифровка речи, перевод, бусты, статусы) |
-| **M6** | 📋 План | Звонки и видеочаты (VoIP / WebRTC) | 1-on-1 аудио/видеозвонки и групповые видеочаты через `ntgcalls`/`tgcalls` + PipeWire + `xdg-desktop-portal` (камера/экран на Wayland) |
+| **M2** | ✅ Готово | Привычные настройки Telegram Desktop | Многостраничный `Adw.PreferencesDialog` (`Ctrl+,`, поиск): Профиль, Уведомления, Приватность/2FA/Сессии, Данные/Хранилище/Автозагрузка/Прокси, Папки чатов, Внешний вид/Масштаб/24ч/Анимации/Enter-Ctrl+Enter/Язык |
+| **M3** | ✅ Готово | Полноценный контент, медиа, стикеры и emoji | Видео, голосовые + видеокружки, аудиокарточки, полноэкранный просмотрщик медиа, реакции + пикер, пины, поиск (`Ctrl+F`), пересылка/ссылки, форумы/топики, опросы/чек-листы/контакты/кости, спойлеры/цитаты/код, WebP/WebM стикеры, кэш Custom Emoji, единый Emoji/Sticker/GIF пикер, отправка любых файлов |
+| **M3.5** | 🔄 В работе | Доводка M3 и ядро TDLib (по Unigram) | `openChat`/`closeChat` + фоновая батч-верификация файлов, медиа-альбомы (`media_album_id`), анимированные TGS-стикеры, глобальный `MediaPlaybackService` + запись голосовых (PipeWire/GStreamer) + верхний мини-плеер, мультивыбор сообщений, полноценный профиль чата/пользователя с вкладками |
+| **M4** | 🔜 Далее | Боты, Deep Links, клавиатуры и Mini Apps | **M4.1** Единый `LinkHandler` (`getInternalLinkType`) → **M4.2** Команды `/start`, Inline- и Reply-клавиатуры + `ChooseChatsDialog` → **M4.3** `@bot` inline-запросы → **M4.4** Telegram Mini Apps на **WebKitGTK 6.0 (`webkit6`)** с JS Bridge по `WebAppWindow.xaml.cs` |
+| **M5** | 📋 План | Stars, Premium, Подарки и Истории | **M5.1** Общий `PaymentFormDialog`, Stars, `MessagePaidMedia`, платные реакции/ЛС, розыгрыши → **M5.2** Premium (перевод, `recognizeSpeech`, `EmojiStatus`, бусты, суммаризация) → **M5.3** Gifts & Collectibles → **M5.4** Stories (лента, `StoryViewer` + `StoryArea`, публикация/альбомы/Live) |
+| **M6** | 📋 План | Звонки и видеочаты (VoIP / WebRTC) | Чёткое разделение как в Unigram (`Services/Calls/*`): Rust TDLib-сигналинг (`Call` / `GroupCall`) + медиа-движок `ntgcalls`/`tgcalls` (Cargo feature `calls`) + PipeWire + `xdg-desktop-portal` (`ashpd`) |
 | **M7** | 🧊 Отложено | Визуальный редизайн (macOS / Adwaita) | Плавающие pill-шапка и композер (`extend-content-to-top/bottom-edge`), скруглённые строки, перевод оставшихся `.ui` в `.blp`, полировка тем |
 | **M8** | 📋 План | Упаковка и дистрибуция | `install-system.sh`, `.desktop` + иконка, RPM / Flatpak манифест, инструкция по `api_id`/`api_hash` |
 
@@ -74,7 +78,7 @@
 
 ---
 
-## M2 — Привычные настройки Telegram Desktop
+## M2 — Привычные настройки Telegram Desktop (✅ Завершено)
 
 Подробный список разделов и TDLib API — в [docs/TELEGRAM_DESKTOP_FEATURES.md §2](docs/TELEGRAM_DESKTOP_FEATURES.md#2-привычные-настройки-telegram-desktop-m2).
 
@@ -89,7 +93,7 @@
 
 ---
 
-## M3 — Полноценный контент сообщений, медиа, стикеры и Emoji
+## M3 — Полноценный контент сообщений, медиа, стикеры и Emoji (✅ Завершено)
 
 Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §3, §7](docs/TELEGRAM_DESKTOP_FEATURES.md#3-стикеры-gif-и-emoji-m3).
 
@@ -112,41 +116,62 @@
 
 ---
 
-## M4 — Взаимодействие с ботами и Mini Apps
+## M3.5 — Стабилизация M2/M3 и закрытие базового долга (🔄 В работе)
 
-Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §4](docs/TELEGRAM_DESKTOP_FEATURES.md#4-взаимодействие-с-ботами-и-mini-apps-m4).
+Аудит после M3 и сверка с **Unigram (`v13.4.1`)** выявили 6 ключевых пробелов, которые нужно закрыть до старта ботов и Stories:
 
-**Задачи:**
-1. **Команды ботов и `/start`:** загрузка `UserFullInfo.bot_info`, кнопка «Запустить» (`sendBotStartMessage`), меню команд (`BotCommand`) и автодополнение `/`, кликабельные `/command` в сообщениях.
-2. **Inline-клавиатуры (`ReplyMarkup::InlineKeyboard`):** хранение `reply_markup` на `model::Message`, рендер сетки кнопок под пузырём, обработка всех 10 типов (`Callback` + toast/alert, `Url`, `WebApp`, `SwitchInline`, `CopyText`, `LoginUrl`, `User`, `Buy`, `CallbackWithPassword`, `CallbackGame`).
-3. **Reply-клавиатуры (`ReplyMarkup::ShowKeyboard`, `RemoveKeyboard`, `ForceReply`):** сворачиваемая панель клавиатуры под полем ввода (`Text`, `RequestUsers`, `RequestChat`, `RequestPhoneNumber`, `RequestLocation`, `RequestPoll`, `WebApp`).
-4. **Inline-боты (`@bot query`):** `getInlineQueryResults` с debounce, панель результатов, `sendInlineQueryResultMessage`.
-5. **Telegram Mini Apps (`WebKitGTK 6.0` / `webkit6-rs`):** окно Mini App, жизненный цикл (`openWebApp` / `getMainWebApp` / `closeWebApp`), JS Bridge `TelegramWebviewProxy` (тема, кнопки, `sendWebAppData`, ссылки, инвойсы, права камеры/микрофона), Attach Menu Bots.
-6. **Deep Links (`tg://` / `t.me/...`):** единый обработчик через `getInternalLinkType`.
+1. **TDLib lifecycle чатов и батч-верификация файлов** *(референс: `Unigram/Telegram/Services/ClientService.Files.cs`)*:
+   - Вызывать `tdlib::functions::open_chat` / `close_chat` при открытии/смене/закрытии чата (убрать `FIXME` в [src/model/chat.rs](src/model/chat.rs#L241)).
+   - Фоновая батч-проверка существования локальных файлов кэша TDLib с вызовом `deleteFile`, если файл удалён с диска.
+2. **Медиа-альбомы (`media_album_id`)** *(референс: `Unigram/Telegram/ViewModels/DialogViewModel.Messages.cs`)*:
+   - Группировка подряд идущих сообщений с одинаковым `media_album_id != 0` в единый элемент `ChatHistoryItem::Album` в `ChatHistoryModel`.
+   - Коллажная раскладка 2–10 медиа (фото/видео) с корректным открытием конкретного элемента в `MediaViewer` и общей подписью/индикаторами.
+3. **Анимированные TGS-стикеры и Custom Emoji** *(референс: `Unigram/Telegram.Rust` → `tlottie`)*:
+   - Убрать статический fallback-превью для TGS в [src/ui/components/sticker.rs](src/ui/components/sticker.rs#L487): подключить нативный Rust-декодер Lottie/TGS (gzip + JSON/Lottie рендер кадров в `gdk::MemoryTexture` на фоновом потоке с LRU-кэшем и автопаузой при `unmap`).
+4. **Единый `MediaPlaybackService` + верхний мини-плеер + запись голосовых** *(референс: `Unigram/Telegram/Services/PlaybackService.cs`)*:
+   - Синглтон-менеджер воспроизведения аудио/голосовых/кружков: при запуске нового ставится на паузу предыдущее, поддерживаются скорость `1× / 1.5× / 2×`, автопереход к следующему голосовому/треку и закреплённая верхняя полоса мини-плеера в шапке сессии/чата.
+   - Кнопка записи голосового сообщения в `ChatActionBar` (захват через PipeWire / `gst-launch-1.0` → Opus/OGG, таймер, отмена, waveform, отправка `InputMessageVoiceNote`).
+5. **Мультивыбор сообщений в чате:**
+   - Режим выделения нескольких сообщений (через контекстное меню «Выбрать» / чекбоксы), нижняя панель действий: массовая пересылка (`ForwardDialog`), массовое удаление (`deleteMessages`) и отмена.
+6. **Полноценный профиль чата / пользователя (`ChatInfoWindow`):**
+   - Расширить [src/ui/session/content/chat_info_window.rs](src/ui/session/content/chat_info_window.rs): био/username/телефон/описание/уведомления/кнопки действий + вкладки Shared Media (`searchChatMessages`: Фото/Видео, Файлы, Ссылки, Аудио, Голосовые) и список участников для групп/супергрупп.
 
 ---
 
-## M5 — Истории, Подарки, Telegram Stars и Telegram Premium
+## M4 — Взаимодействие с ботами, Deep Links и Mini Apps
 
-Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §5](docs/TELEGRAM_DESKTOP_FEATURES.md#5-истории-stories-подарки-gifts-stars-и-telegram-premium-m5).
+Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §4](docs/TELEGRAM_DESKTOP_FEATURES.md#4-взаимодействие-с-ботами-и-mini-apps-m4). Порядок скорректирован по зависимостям Unigram:
 
-**Задачи:**
-1. **Истории (Stories):** сворачиваемая лента активных историй, кольца вокруг аватаров, полноэкранный просмотрщик (фото/видео/интерактивные области `StoryArea`, ответы, реакции, `openStory`/`closeStory`), карточка `MessageStory`, публикация/альбомы/Live Stories.
-2. **Подарки (Gifts & Collectibles):** рендер `MessageGift` и `MessageUpgradedGift` (с фоном/моделью/номером), каталог и отправка (`getAvailableGifts`, `sendGift`), продажа за звёзды/апгрейд, вкладка подарков и коллекций в профиле.
-3. **Telegram Stars (⭐):** `MessagePaidMedia` (размытое превью + разблокировка за звёзды + отправка), платные реакции (`ReactionType::Paid`), платные личные сообщения, розыгрыши (`MessageGiveaway*`), баланс и история транзакций/подписок Stars в настройках.
-4. **Telegram Premium:** бейдж и `EmojiStatus`, расшифровка голосовых и видеокружков (`recognizeSpeech`), перевод сообщений и чатов (`translateMessageText`), ИИ-суммаризация (`summarizeMessage`), бусты каналов (`boostChat`).
+1. **M4.1 — Единый роутер Deep Links (`tg://` / `t.me/...`)** *(референс: `MessageHelper.cs`, `TLNavigationService.cs`)*: единый `LinkHandler` через `getInternalLinkType` (без самописных регулярок) — фундамент для кнопок ботов, Mini Apps, стикерпаков, прокси, инвойсов и историй.
+2. **M4.2 — Команды ботов, `/start`, Inline- и Reply-клавиатуры** *(референс: `ChatStartButton.cs`, `ReplyMarkupInlinePanel.cs`, `ReplyMarkupPanel.cs`, `DialogViewModel.Messages.cs`)*:
+   - Загрузка `UserFullInfo.bot_info`, кнопка «Запустить» (`sendBotStartMessage`), меню команд (`BotCommand`) и автодополнение `/`, кликабельные `/command`.
+   - Хранение `reply_markup` на `model::Message` и `Update::ChatReplyMarkup` на `model::Chat`; сетка Inline-кнопок под пузырём (спиннер при `getCallbackQueryAnswer`, `CallbackWithPassword` с 2FA, `Url`, `WebApp`, `SwitchInline`, `CopyText`, `LoginUrl`, `User`, `Buy`, `CallbackGame`).
+   - Панель Reply-клавиатуры (`ShowKeyboard`, `RemoveKeyboard`, `ForceReply`) + переиспользуемый `ChooseChatsDialog` для `RequestUsers`/`RequestChat`.
+3. **M4.3 — Inline-боты (`@bot query`)** *(референс: `DialogViewModel.Inline.cs`, `InlineBotResultsView.xaml.cs`)*: `getInlineQueryResults` с debounce и пагинацией, панель результатов (список + медиа-сетка), `sendInlineQueryResultMessage`.
+4. **M4.4 — Telegram Mini Apps (`webkit6` / WebKitGTK 6.0, feature `webapps`)** *(референс: `WebAppWindow.xaml.cs`, `WebViewer.cs`, `WebAppStorage.cs`)*: окно Mini App, `openWebApp`/`getMainWebApp`/`closeWebApp`, JS Bridge `window.TelegramWebviewProxy.postEvent` (~40 событий: тема, viewport/safe_area, Main/Secondary/Back/Settings кнопки, closing behavior, `data_send`, `invoke_custom_method`, `open_link`/`open_tg_link`/`open_popup`, `device_storage`/`secure_storage`, Attach Menu Bots + корректные десктоп-фолбеки для биометрии/сенсоров).
+
+---
+
+## M5 — Stars, Telegram Premium, Подарки и Истории
+
+Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §5](docs/TELEGRAM_DESKTOP_FEATURES.md#5-истории-stories-подарки-gifts-stars-и-telegram-premium-m5). Порядок скорректирован по зависимостям (общие платежи Stars нужны раньше подарков и `web_app_open_invoice`):
+
+1. **M5.1 — Инвойсы, Telegram Stars (⭐) и платный контент** *(референс: `StarsPage.xaml.cs`, `PaidMessageHelper.cs`, `ChatStarsPage.xaml.cs`)*: общий `PaymentFormDialog` (`getPaymentForm`/`sendPaymentForm`), `MessagePaidMedia` (блюр + разблокировка + отправка), платные реакции (`addPendingPaidMessageReaction` + 5-сек отмена + `commitPendingPaidMessageReactions`), платные ЛС, розыгрыши (`MessageGiveaway*`), баланс/транзакции/подписки Stars в настройках.
+2. **M5.2 — Telegram Premium** *(референс: `TranslateService.cs`, `DialogViewModel.Translate.cs`)*: бейдж и `EmojiStatus`, расшифровка голосовых и кружков (`recognizeSpeech`), перевод сообщений и чатов (`translateMessageText`), ИИ-суммаризация (`summarizeMessage`), бусты каналов (`boostChat`, `MessageChatBoost`).
+3. **M5.3 — Подарки и коллекции (Gifts & Collectibles)** *(референс: `GiftHelper.cs`, `GiftMarketPage.xaml.cs`, `ProfileGiftsTabPage.xaml.cs`)*: рендер `MessageGift` и `MessageUpgradedGift` (фон/модель/номер + TGS-анимация), каталог и отправка (`getAvailableGifts`, `sendGift`), продажа/апгрейд/передача, вкладка подарков и коллекций в профиле.
+4. **M5.4 — Истории (Stories)** *(референс: `StoryService.cs`, `ClientService.StoryList.cs`, `Views/Stories/*`)*: сворачиваемая лента активных историй, кольца вокруг аватаров, полноэкранный просмотрщик на `GtkOverlay` (фото/видео/Live, кликабельные `StoryArea`, ответы, реакции, `openStory`/`closeStory`), карточка `MessageStory`, публикация/альбомы/архив.
 
 ---
 
 ## M6 — Звонки и групповые видеочаты (VoIP / WebRTC)
 
-Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §6](docs/TELEGRAM_DESKTOP_FEATURES.md#6-звонки-и-групповые-видеочаты-m6).
+Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §6](docs/TELEGRAM_DESKTOP_FEATURES.md#6-звонки-и-групповые-видеочаты-m6). Референс: `Unigram/Telegram/Services/Calls/` (`VoipCall.cs`, `VoipGroupCall.cs`, `VoipGroupCallParticipants.cs`) и `Telegram.Native.Calls`.
 
 **Задачи:**
-1. Сигналинг TDLib (`Update::Call`, `createCall`, `acceptCall`, `sendCallSignalingData`, `discardCall`, `Update::GroupCall`, видеочаты).
-2. Интеграция WebRTC/tgcalls медиа-движка (`ntgcalls` / `tgcalls`, за опциональной Cargo-фичей `calls`).
-3. Интеграция с **PipeWire** (аудио + эхоподавление) и **`xdg-desktop-portal`** (`ashpd` для камеры и шаринга экрана на Wayland).
-4. Окно звонка (эмодзи-верификация, mute, камера, экран, выбор устройств) и UI группового видеочата.
+1. **Сигналинг TDLib (чистый Rust, без привязки к движку):** `src/model/call.rs` и `src/model/group_call.rs` (`Update::Call`, `createCall`, `acceptCall`, `sendCallSignalingData`, `discardCall`, `Update::GroupCall`, видеочаты, поднятие руки, участники).
+2. **Медиа-движок (Cargo feature `calls`):** интеграция `ntgcalls` / C++-прослойки `TelegramMessenger/tgcalls`.
+3. **Ввод-вывод на Wayland:** **PipeWire** (аудио + AEC) и **`xdg-desktop-portal`** (`ashpd` для камеры и шаринга экрана).
+4. **UI звонков:** `CallWindow` (4 эмодзи верификации, mute, камера, экран, выбор устройств), `GroupCallWindow` (сетка участников), верхняя плашка активного звонка (`CallTitleBarIndicator`).
 
 ---
 

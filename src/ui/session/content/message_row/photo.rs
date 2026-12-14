@@ -77,11 +77,30 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
 
-            self.obj().connect_scale_factor_notify(|obj| {
+            let obj = self.obj();
+            obj.connect_scale_factor_notify(|obj| {
                 if let Some(message) = obj.imp().message.upgrade() {
                     obj.update_photo(&message);
                 }
             });
+
+            let click = gtk::GestureClick::builder().button(1).build();
+            click.connect_released(clone!(
+                #[weak]
+                obj,
+                move |gesture, n_press, _, _| {
+                    if n_press == 1 {
+                        if let Some(message) = obj.imp().message.upgrade() {
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                            let parent = obj
+                                .root()
+                                .and_then(|r| r.downcast::<gtk::Window>().ok());
+                            ui::MediaViewer::open_message(parent.as_ref(), &message);
+                        }
+                    }
+                }
+            ));
+            self.picture.add_controller(click);
         }
 
         fn dispose(&self) {

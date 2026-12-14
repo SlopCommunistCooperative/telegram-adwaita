@@ -5,7 +5,7 @@ template $PaplSendMediaWindow : Adw.Window {
   default-width: 500;
   default-height: 500;
   modal: true;
-  title: _("Send Image");
+  title: _("Send File");
 
   EventControllerKey {
     key-pressed => $on_key_pressed() swapped;
@@ -13,12 +13,71 @@ template $PaplSendMediaWindow : Adw.Window {
 
   content: Adw.ToastOverlay toast_overlay {
 
-     Adw.ToolbarView {
+    Adw.ToolbarView {
 
       [top]
-      HeaderBar {}
+      Adw.HeaderBar {}
 
-      Picture picture {}
+      Stack preview_stack {
+        vexpand: true;
+        hexpand: true;
+
+        StackPage {
+          name: "photo";
+          child: Picture picture {
+            can-shrink: true;
+            content-fit: contain;
+          };
+        }
+
+        StackPage {
+          name: "file";
+          child: Adw.Clamp {
+            maximum-size: 380;
+            valign: center;
+            halign: center;
+
+            Box {
+              styles ["card"]
+
+              orientation: vertical;
+              spacing: 12;
+              margin-top: 24;
+              margin-bottom: 24;
+              margin-start: 24;
+              margin-end: 24;
+
+              Image file_icon {
+                styles ["dim-label"]
+
+                pixel-size: 64;
+                icon-name: "text-x-generic-symbolic";
+                margin-top: 24;
+              }
+
+              Label file_name_label {
+                styles ["title-4"]
+
+                wrap: true;
+                wrap-mode: word_char;
+                justify: center;
+                max-width-chars: 36;
+                ellipsize: middle;
+                margin-start: 16;
+                margin-end: 16;
+              }
+
+              Label file_size_label {
+                styles ["dim-label", "caption", "numeric"]
+
+                margin-bottom: 24;
+                margin-start: 16;
+                margin-end: 16;
+              }
+            }
+          };
+        }
+      }
 
       [bottom]
       Adw.Clamp {
@@ -27,17 +86,33 @@ template $PaplSendMediaWindow : Adw.Window {
           styles ["toolbar"]
 
           $PaplMessageEntry caption_entry {
-            hexpand: "True";
+            hexpand: true;
             placeholder-text: _("Caption");
           }
 
-          Adw.SplitButton {
-            styles ["small-pill", "suggested-action"]
-
-            action-name: "send-media-window.send-message";
-            label: _("Send");
-            menu-model: more_options_menu;
+          Stack send_button_stack {
             valign: end;
+
+            StackPage {
+              name: "split";
+              child: Adw.SplitButton {
+                styles ["small-pill", "suggested-action"]
+
+                action-name: "send-media-window.send-message";
+                label: _("Send");
+                menu-model: more_options_menu;
+              };
+            }
+
+            StackPage {
+              name: "plain";
+              child: Button {
+                styles ["small-pill", "suggested-action"]
+
+                action-name: "send-media-window.send-message";
+                label: _("Send");
+              };
+            }
           }
         }
       }

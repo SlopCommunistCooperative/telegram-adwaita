@@ -486,6 +486,40 @@ impl Chat {
         Ok(loaded_messages)
     }
 
+    pub(crate) async fn get_forum_topic_history(
+        &self,
+        forum_topic_id: i32,
+        from_id: MessageId,
+        limit: i32,
+    ) -> Result<Vec<model::Message>, tdlib::types::Error> {
+        let client_id = self.session_().client_().id();
+        let result = tdlib::functions::get_forum_topic_history(
+            self.id(),
+            forum_topic_id,
+            from_id,
+            0,
+            limit,
+            client_id,
+        )
+        .await;
+
+        let tdlib::enums::Messages::Messages(data) = result?;
+
+        let mut messages = self.imp().messages.borrow_mut();
+        let loaded_messages: Vec<model::Message> = data
+            .messages
+            .into_iter()
+            .flatten()
+            .map(|m| model::Message::new(self, m))
+            .collect();
+
+        for message in &loaded_messages {
+            messages.insert(message.id(), message.clone());
+        }
+
+        Ok(loaded_messages)
+    }
+
     pub(crate) async fn mark_as_read(&self) -> Result<(), tdlib::types::Error> {
         if let Some(message) = self.last_message() {
             tdlib::functions::view_messages(

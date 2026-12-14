@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::sync::OnceLock;
 
@@ -144,6 +145,9 @@ mod imp {
 
             obj.setup_expressions();
             obj.create_signal_groups();
+            crate::application::subscribe_time_format_changed(obj, |row| {
+                row.update_timestamp();
+            });
         }
 
         fn dispose(&self) {
@@ -733,7 +737,12 @@ fn timestamp_text(date: i64) -> glib::GString {
     let days_difference = difference.as_days();
 
     if hours_difference <= 16 {
-        datetime.format(&gettext("%l:%M %p"))
+        let fmt = match crate::application::time_format_mode() {
+            crate::application::TIME_FORMAT_24H => Cow::Borrowed("%H:%M"),
+            crate::application::TIME_FORMAT_12H => Cow::Borrowed("%l:%M %p"),
+            _ => Cow::Owned(gettext("%l:%M %p")),
+        };
+        datetime.format(fmt.as_ref())
     } else if days_difference < 6 {
         // Show the day of the week
         datetime.format("%a")

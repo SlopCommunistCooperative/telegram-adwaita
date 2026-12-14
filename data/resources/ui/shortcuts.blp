@@ -16,6 +16,11 @@ ShortcutsWindow help_overlay {
       }
 
       ShortcutsShortcut {
+        title: C_("shortcut window", "Preferences");
+        accelerator: "<ctrl>comma";
+      }
+
+      ShortcutsShortcut {
         title: C_("shortcut window", "Quit");
         action-name: "app.quit";
       }
@@ -42,6 +47,11 @@ ShortcutsWindow help_overlay {
 
     ShortcutsGroup {
       title: C_("shortcut window", "Chat History");
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Search in Chat");
+        accelerator: "<ctrl>f";
+      }
 
       ShortcutsShortcut {
         title: C_("shortcut window", "Send Photo from Clipboard");

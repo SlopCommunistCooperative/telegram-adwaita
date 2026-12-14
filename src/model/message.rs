@@ -70,6 +70,10 @@ mod imp {
         pub(super) can_be_deleted_only_for_self: Cell<bool>,
         #[property(get)]
         pub(super) can_be_deleted_for_all_users: Cell<bool>,
+        pub(super) can_be_forwarded: Cell<bool>,
+        pub(super) can_be_pinned: Cell<bool>,
+        pub(super) can_get_link: Cell<bool>,
+        pub(super) forum_topic_id: Cell<Option<i32>>,
         #[property(get, set, construct_only)]
         pub(super) sending_state: OnceCell<Option<model::BoxedMessageSendingState>>,
         #[property(get, set, construct_only)]
@@ -86,8 +90,8 @@ mod imp {
         pub(super) is_edited: Cell<bool>,
         /// Cached Pango markup for the message text / caption (invalidated on `Update::MessageContent`)
         pub(super) cached_markup: RefCell<Option<String>>,
-        /// Cached localized timestamp string (`HH:MM` / `%l:%M %p`)
-        pub(super) cached_time: OnceCell<String>,
+        /// Cached localized timestamp strings indexed by time-format mode (`0=system`, `1=24h`, `2=12h`)
+        pub(super) cached_times: [OnceCell<String>; 3],
     }
 
     #[glib::object_subclass]
@@ -153,8 +157,16 @@ impl Message {
         imp.content
             .replace(model::BoxedMessageContent(td_message.content));
         imp.is_edited.set(td_message.edit_date > 0);
+        imp.forum_topic_id.set(match td_message.topic_id {
+            Some(tdlib::enums::MessageTopic::Forum(topic)) => Some(topic.forum_topic_id),
+            _ => None,
+        });
 
         obj
+    }
+
+    pub(crate) fn forum_topic_id(&self) -> Option<i32> {
+        self.imp().forum_topic_id.get()
     }
 
     pub(crate) fn chat_(&self) -> model::Chat {
@@ -175,6 +187,58 @@ impl Message {
 
     pub(crate) fn can_be_deleted_for_all_users_cached(&self) -> bool {
         self.imp().can_be_deleted_for_all_users.get()
+    }
+
+    pub(crate) fn can_be_forwarded_cached(&self) -> bool {
+        if self.imp().properties_fetched.get() {
+            self.imp().can_be_forwarded.get()
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn can_be_pinned_cached(&self) -> bool {
+        self.imp().can_be_pinned.get()
+    }
+
+    pub(crate) fn can_get_link_cached(&self) -> bool {
+        if self.imp().properties_fetched.get() {
+            self.imp().can_get_link.get()
+        } else {
+            matches!(
+                self.chat_().chat_type(),
+                model::ChatType::Supergroup(_)
+            )
+        }
+    }
+
+    /// Plain text (or media caption) suitable for copying to the clipboard.
+    pub(crate) fn plain_text(&self) -> Option<String> {
+        let text = match &self.imp().content.borrow().0 {
+            tdlib::enums::MessageContent::MessageText(c) => c.text.text.clone(),
+            tdlib::enums::MessageContent::MessagePhoto(c) => c.caption.text.clone(),
+            tdlib::enums::MessageContent::MessageVideo(c) => c.caption.text.clone(),
+            tdlib::enums::MessageContent::MessageAnimation(c) => c.caption.text.clone(),
+            tdlib::enums::MessageContent::MessageDocument(c) => c.caption.text.clone(),
+            tdlib::enums::MessageContent::MessageAudio(c) => c.caption.text.clone(),
+            tdlib::enums::MessageContent::MessageVoiceNote(c) => c.caption.text.clone(),
+            tdlib::enums::MessageContent::MessagePoll(c) => c.poll.question.text.clone(),
+            tdlib::enums::MessageContent::MessageChecklist(c) => c.list.title.text.clone(),
+            tdlib::enums::MessageContent::MessageContact(c) => {
+                format!(
+                    "{} {} ({})",
+                    c.contact.first_name, c.contact.last_name, c.contact.phone_number
+                )
+                .trim()
+                .to_string()
+            }
+            _ => String::new(),
+        };
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
     }
 
     /// Lazily fetches TDLib message properties (edit/delete permissions) on demand
@@ -204,6 +268,9 @@ impl Message {
                 self.set_can_be_edited(props.can_be_edited);
                 self.set_can_be_deleted_only_for_self(props.can_be_deleted_only_for_self);
                 self.set_can_be_deleted_for_all_users(props.can_be_deleted_for_all_users);
+                imp.can_be_forwarded.set(props.can_be_forwarded);
+                imp.can_be_pinned.set(props.can_be_pinned);
+                imp.can_get_link.set(props.can_get_link);
                 imp.properties_fetched.set(true);
             }
             Err(e) => {
@@ -240,6 +307,9 @@ impl Message {
             tdlib::enums::MessageContent::MessageAudio(content) => {
                 utils::parse_formatted_text(content.caption.clone())
             }
+            tdlib::enums::MessageContent::MessageVoiceNote(content) => {
+                utils::parse_formatted_text(content.caption.clone())
+            }
             _ => format!("<i>{}</i>", gettext("This message is unsupported")),
         };
 
@@ -249,13 +319,22 @@ impl Message {
 
     /// Lazily formats and caches the localized message time string.
     pub(crate) fn formatted_time(&self) -> &str {
-        self.imp().cached_time.get_or_init(|| {
+        let mode = crate::application::time_format_mode();
+        let idx = (mode as usize).min(2);
+        self.imp().cached_times[idx].get_or_init(|| {
             glib::DateTime::from_unix_utc(self.date() as i64)
                 .and_then(|t| t.to_local())
-                // Translators: This is a time representation, without seconds.
-                // Here you may want to change to a 24-hours representation, based on your locale.
-                // You can use this site to learn more: https://www.strfti.me/
-                .and_then(|t| t.format(&gettext("%l:%M %p")))
+                .and_then(|t| {
+                    let fmt = match mode {
+                        crate::application::TIME_FORMAT_24H => "%H:%M".to_string(),
+                        crate::application::TIME_FORMAT_12H => "%l:%M %p".to_string(),
+                        // Translators: This is a time representation, without seconds.
+                        // Here you may want to change to a 24-hours representation, based on your locale.
+                        // You can use this site to learn more: https://www.strfti.me/
+                        _ => gettext("%l:%M %p"),
+                    };
+                    t.format(&fmt)
+                })
                 .map(|s| s.to_string())
                 .unwrap_or_default()
         })

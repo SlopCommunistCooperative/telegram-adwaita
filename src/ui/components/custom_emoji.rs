@@ -1,0 +1,855 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use async_channel::bounded;
+use glib::clone;
+use gtk::gdk;
+use gtk::glib;
+use gtk::pango;
+
+use crate::model;
+use crate::texture_cache;
+use crate::utils;
+
+const DEFAULT_ICON_SIZE: i32 = 20;
+const MAX_CACHED_STICKERS: usize = 4096;
+const MAX_MISSING_IDS: usize = 1024;
+const BATCH_CHUNK_SIZE: usize = 100;
+
+struct PendingBatch {
+    ids: Vec<i64>,
+    seen: HashSet<i64>,
+    scheduled: bool,
+}
+
+impl Default for PendingBatch {
+    fn default() -> Self {
+        Self {
+            ids: Vec::new(),
+            seen: HashSet::new(),
+            scheduled: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct CustomEmojiCacheState {
+    stickers: HashMap<i64, tdlib::types::Sticker>,
+    order: VecDeque<i64>,
+    missing: HashSet<i64>,
+    missing_order: VecDeque<i64>,
+    in_flight: HashMap<i64, Vec<async_channel::Sender<Option<tdlib::types::Sticker>>>>,
+    pending_batches: HashMap<i32, PendingBatch>,
+}
+
+impl CustomEmojiCacheState {
+    fn insert_sticker(&mut self, id: i64, sticker: tdlib::types::Sticker) {
+        self.missing.remove(&id);
+        if !self.stickers.contains_key(&id) {
+            if self.order.len() >= MAX_CACHED_STICKERS {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.stickers.remove(&oldest);
+                }
+            }
+            self.order.push_back(id);
+        }
+        self.stickers.insert(id, sticker);
+    }
+
+    fn mark_missing(&mut self, id: i64) {
+        if self.stickers.contains_key(&id) || self.missing.contains(&id) {
+            return;
+        }
+        if self.missing_order.len() >= MAX_MISSING_IDS {
+            if let Some(oldest) = self.missing_order.pop_front() {
+                self.missing.remove(&oldest);
+            }
+        }
+        self.missing.insert(id);
+        self.missing_order.push_back(id);
+    }
+}
+
+thread_local! {
+    static CUSTOM_EMOJI_CACHE: RefCell<CustomEmojiCacheState> =
+        RefCell::new(CustomEmojiCacheState::default());
+}
+
+fn is_raster_thumbnail(format: &tdlib::enums::ThumbnailFormat) -> bool {
+    matches!(
+        format,
+        tdlib::enums::ThumbnailFormat::Webp
+            | tdlib::enums::ThumbnailFormat::Jpeg
+            | tdlib::enums::ThumbnailFormat::Png
+            | tdlib::enums::ThumbnailFormat::Gif
+    )
+}
+
+fn extract_custom_emoji_id(sticker: &tdlib::types::Sticker) -> Option<i64> {
+    match &sticker.full_type {
+        tdlib::enums::StickerFullType::CustomEmoji(data) => Some(data.custom_emoji_id),
+        _ => None,
+    }
+}
+
+fn custom_emoji_texture_file(sticker: &tdlib::types::Sticker) -> Option<&tdlib::types::File> {
+    match sticker.format {
+        tdlib::enums::StickerFormat::Webp => Some(&sticker.sticker),
+        tdlib::enums::StickerFormat::Tgs | tdlib::enums::StickerFormat::Webm => sticker
+            .thumbnail
+            .as_ref()
+            .filter(|t| is_raster_thumbnail(&t.format))
+            .map(|t| &t.file),
+    }
+}
+
+/// Shared batched cache and resolver for Telegram custom emoji stickers and decoded textures.
+pub(crate) struct CustomEmojiCache;
+
+impl CustomEmojiCache {
+    /// Returns cached sticker metadata synchronously if already resolved.
+    pub(crate) fn get_cached(custom_emoji_id: i64) -> Option<tdlib::types::Sticker> {
+        if custom_emoji_id == 0 {
+            return None;
+        }
+        CUSTOM_EMOJI_CACHE.with(|cache| cache.borrow().stickers.get(&custom_emoji_id).cloned())
+    }
+
+    /// Inserts an already-fetched custom emoji sticker into the in-memory cache.
+    pub(crate) fn insert_sticker(sticker: tdlib::types::Sticker) {
+        if let Some(id) = extract_custom_emoji_id(&sticker) {
+            CUSTOM_EMOJI_CACHE.with(|cache| {
+                cache.borrow_mut().insert_sticker(id, sticker);
+            });
+        }
+    }
+
+    /// Synchronous fast-path returning both cached sticker metadata and its decoded `gdk::Texture`.
+    pub(crate) fn try_get_cached_texture(
+        custom_emoji_id: i64,
+        max_size: u32,
+    ) -> Option<(tdlib::types::Sticker, gdk::Texture)> {
+        let sticker = Self::get_cached(custom_emoji_id)?;
+        let file = custom_emoji_texture_file(&sticker)?;
+        let texture = texture_cache::get_cached_file(file.id, max_size)?;
+        Some((sticker, texture))
+    }
+
+    fn enqueue_lookup(
+        session: &model::ClientStateSession,
+        custom_emoji_id: i64,
+    ) -> Result<Option<tdlib::types::Sticker>, async_channel::Receiver<Option<tdlib::types::Sticker>>>
+    {
+        if custom_emoji_id == 0 {
+            return Ok(None);
+        }
+
+        let client_id = session.client_().id();
+        CUSTOM_EMOJI_CACHE.with(|cache| {
+            let mut state = cache.borrow_mut();
+            if let Some(sticker) = state.stickers.get(&custom_emoji_id) {
+                return Ok(Some(sticker.clone()));
+            }
+            if state.missing.contains(&custom_emoji_id) {
+                return Ok(None);
+            }
+
+            let (tx, rx) = bounded(1);
+            let already_in_flight = state.in_flight.contains_key(&custom_emoji_id);
+            state
+                .in_flight
+                .entry(custom_emoji_id)
+                .or_default()
+                .push(tx);
+
+            if !already_in_flight {
+                let batch = state.pending_batches.entry(client_id).or_default();
+                if batch.seen.insert(custom_emoji_id) {
+                    batch.ids.push(custom_emoji_id);
+                }
+                if !batch.scheduled {
+                    batch.scheduled = true;
+                    let weak_session = session.downgrade();
+                    glib::idle_add_local_once(move || {
+                        Self::flush_pending_batch(client_id, weak_session);
+                    });
+                }
+            }
+
+            Err(rx)
+        })
+    }
+
+    /// Resolves a single custom emoji sticker, coalescing concurrent lookups in the same frame
+    /// into batched `tdlib::functions::get_custom_emoji_stickers` RPCs.
+    pub(crate) async fn get_or_fetch(
+        session: &model::ClientStateSession,
+        custom_emoji_id: i64,
+    ) -> Option<tdlib::types::Sticker> {
+        match Self::enqueue_lookup(session, custom_emoji_id) {
+            Ok(hit) => hit,
+            Err(rx) => rx.recv().await.ok().flatten(),
+        }
+    }
+
+    /// Prefetches a batch of custom emoji IDs into the cache, deduplicating against already cached
+    /// or in-flight entries and coalescing all lookups into a single batched RPC.
+    pub(crate) async fn fetch_batch(
+        session: &model::ClientStateSession,
+        custom_emoji_ids: Vec<i64>,
+    ) -> HashMap<i64, tdlib::types::Sticker> {
+        let mut results = HashMap::new();
+        let mut receivers = Vec::new();
+        let mut seen = HashSet::new();
+
+        // Enqueue every missing ID synchronously before awaiting so all IDs coalesce into one batch.
+        for id in custom_emoji_ids {
+            if id == 0 || !seen.insert(id) {
+                continue;
+            }
+            match Self::enqueue_lookup(session, id) {
+                Ok(Some(sticker)) => {
+                    results.insert(id, sticker);
+                }
+                Ok(None) => {}
+                Err(rx) => {
+                    receivers.push((id, rx));
+                }
+            }
+        }
+
+        for (id, rx) in receivers {
+            if let Some(sticker) = rx.recv().await.ok().flatten() {
+                results.insert(id, sticker);
+            }
+        }
+
+        results
+    }
+
+    /// Resolves a custom emoji sticker and asynchronously downloads/decodes its thumbnail texture
+    /// via `texture_cache`.
+    pub(crate) async fn load_texture(
+        session: &model::ClientStateSession,
+        custom_emoji_id: i64,
+        max_size: u32,
+    ) -> Option<(tdlib::types::Sticker, Option<gdk::Texture>)> {
+        let sticker = Self::get_or_fetch(session, custom_emoji_id).await?;
+        let texture = Self::load_texture_for_sticker(session, &sticker, max_size).await;
+        Some((sticker, texture))
+    }
+
+    /// Asynchronously downloads and decodes the thumbnail texture for an already-known sticker.
+    pub(crate) async fn load_texture_for_sticker(
+        session: &model::ClientStateSession,
+        sticker: &tdlib::types::Sticker,
+        max_size: u32,
+    ) -> Option<gdk::Texture> {
+        let file = custom_emoji_texture_file(sticker)?;
+        if let Some(cached) = texture_cache::get_cached_file(file.id, max_size) {
+            return Some(cached);
+        }
+
+        let path = if file.local.is_downloading_completed && !file.local.path.is_empty() {
+            file.local.path.clone()
+        } else {
+            match session.download_file(file.id).await {
+                Ok(downloaded) if !downloaded.local.path.is_empty() => downloaded.local.path,
+                Ok(_) => return None,
+                Err(e) => {
+                    log::debug!("Failed to download custom emoji file {}: {e:?}", file.id);
+                    return None;
+                }
+            }
+        };
+
+        texture_cache::load_file_texture(file.id, path, max_size).await
+    }
+
+    fn flush_pending_batch(
+        client_id: i32,
+        weak_session: glib::WeakRef<model::ClientStateSession>,
+    ) {
+        let ids = CUSTOM_EMOJI_CACHE.with(|cache| {
+            let mut state = cache.borrow_mut();
+            state
+                .pending_batches
+                .remove(&client_id)
+                .map(|b| b.ids)
+                .unwrap_or_default()
+        });
+
+        if ids.is_empty() {
+            return;
+        }
+
+        if weak_session.upgrade().is_none() {
+            let waiters = CUSTOM_EMOJI_CACHE.with(|cache| {
+                let mut state = cache.borrow_mut();
+                let mut all_waiters = Vec::new();
+                for id in &ids {
+                    if let Some(w) = state.in_flight.remove(id) {
+                        all_waiters.extend(w);
+                    }
+                }
+                all_waiters
+            });
+            for tx in waiters {
+                let _ = tx.try_send(None);
+            }
+            return;
+        }
+
+        for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
+            let chunk_ids = chunk.to_vec();
+            utils::spawn(async move {
+                let response =
+                    tdlib::functions::get_custom_emoji_stickers(chunk_ids.clone(), client_id).await;
+
+                let mut resolved: HashMap<i64, tdlib::types::Sticker> = HashMap::new();
+                match response {
+                    Ok(tdlib::enums::Stickers::Stickers(stickers)) => {
+                        for sticker in stickers.stickers {
+                            if let Some(id) = extract_custom_emoji_id(&sticker) {
+                                resolved.insert(id, sticker);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        log::debug!("get_custom_emoji_stickers failed: {e:?}");
+                    }
+                }
+
+                let notifications = CUSTOM_EMOJI_CACHE.with(|cache| {
+                    let mut state = cache.borrow_mut();
+                    let mut out = Vec::with_capacity(chunk_ids.len());
+                    for id in chunk_ids {
+                        let sticker = resolved.remove(&id);
+                        if let Some(ref s) = sticker {
+                            state.insert_sticker(id, s.clone());
+                        } else {
+                            state.mark_missing(id);
+                        }
+                        if let Some(waiters) = state.in_flight.remove(&id) {
+                            out.push((waiters, sticker));
+                        }
+                    }
+                    out
+                });
+
+                for (waiters, sticker) in notifications {
+                    for tx in waiters {
+                        let _ = tx.try_send(sticker.clone());
+                    }
+                }
+            });
+        }
+    }
+}
+
+mod icon_imp {
+    use super::*;
+
+    #[derive(Debug, Default, glib::Properties)]
+    #[properties(wrapper_type = super::CustomEmojiIcon)]
+    pub(crate) struct CustomEmojiIcon {
+        pub(super) load_generation: Cell<u64>,
+        pub(super) child: RefCell<Option<gtk::Widget>>,
+
+        #[property(get, set = Self::set_custom_emoji_id)]
+        pub(super) custom_emoji_id: Cell<i64>,
+        #[property(get, set = Self::set_size, default = DEFAULT_ICON_SIZE)]
+        pub(super) size: Cell<i32>,
+        #[property(get, set)]
+        pub(super) fallback_emoji: RefCell<String>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for CustomEmojiIcon {
+        const NAME: &'static str = "PaplCustomEmojiIcon";
+        type Type = super::CustomEmojiIcon;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_layout_manager_type::<gtk::BinLayout>();
+        }
+    }
+
+    impl ObjectImpl for CustomEmojiIcon {
+        fn properties() -> &'static [glib::ParamSpec] {
+            Self::derived_properties()
+        }
+
+        fn set_property(&self, id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            Self::derived_set_property(self, id, value, pspec)
+        }
+
+        fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            Self::derived_property(self, id, pspec)
+        }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+            if self.size.get() <= 0 {
+                self.size.set(DEFAULT_ICON_SIZE);
+            }
+            let obj = self.obj();
+            let s = self.size.get();
+            obj.set_size_request(s, s);
+            obj.set_valign(gtk::Align::Center);
+            obj.set_halign(gtk::Align::Center);
+        }
+
+        fn dispose(&self) {
+            if let Some(child) = self.child.replace(None) {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for CustomEmojiIcon {}
+
+    impl CustomEmojiIcon {
+        fn set_custom_emoji_id(&self, id: i64) {
+            self.custom_emoji_id.set(id);
+        }
+
+        fn set_size(&self, size: i32) {
+            let size = size.max(12);
+            if self.size.get() != size {
+                self.size.set(size);
+                self.obj().set_size_request(size, size);
+                let label = self
+                    .child
+                    .borrow()
+                    .as_ref()
+                    .and_then(|w| w.downcast_ref::<gtk::Label>().cloned());
+                if let Some(label) = label {
+                    apply_small_emoji_attrs(&label, size);
+                }
+                self.obj().queue_resize();
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Reusable widget rendering a Telegram custom emoji at a compact icon size (default 20x20px).
+    pub(crate) struct CustomEmojiIcon(ObjectSubclass<icon_imp::CustomEmojiIcon>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+fn apply_small_emoji_attrs(label: &gtk::Label, icon_size: i32) {
+    let pixel_size = ((icon_size.max(12) as f64) * 0.82).round() as i32;
+    let attrs = pango::AttrList::new();
+    attrs.insert(pango::AttrSize::new_size_absolute(pixel_size * pango::SCALE));
+    label.set_attributes(Some(&attrs));
+}
+
+impl CustomEmojiIcon {
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
+    pub(crate) fn with_size(size: i32) -> Self {
+        glib::Object::builder()
+            .property("size", size.max(12))
+            .build()
+    }
+
+    pub(crate) fn clear(&self) {
+        let imp = self.imp();
+        imp.load_generation.set(imp.load_generation.get().wrapping_add(1));
+        imp.custom_emoji_id.set(0);
+        imp.fallback_emoji.replace(String::new());
+        self.remove_css_class("needs-repainting");
+        self.set_child(None);
+    }
+
+    pub(crate) fn pause_animation(&self) {}
+
+    fn target_max_size(&self) -> u32 {
+        let base = self.imp().size.get().max(DEFAULT_ICON_SIZE) as u32;
+        base * (self.scale_factor().clamp(1, 3) as u32)
+    }
+
+    /// Binds this icon to a `custom_emoji_id`, resolving metadata and thumbnail asynchronously
+    /// via `CustomEmojiCache` (with synchronous cache fast-path).
+    pub(crate) fn set_custom_emoji(
+        &self,
+        custom_emoji_id: i64,
+        session: &model::ClientStateSession,
+        fallback_emoji: Option<&str>,
+    ) {
+        let imp = self.imp();
+        let fallback = fallback_emoji.unwrap_or_default().to_string();
+
+        if custom_emoji_id == 0 {
+            self.clear();
+            if !fallback.is_empty() {
+                imp.fallback_emoji.replace(fallback.clone());
+                self.show_emoji_text(&fallback);
+            }
+            return;
+        }
+
+        if imp.custom_emoji_id.get() == custom_emoji_id && imp.child.borrow().is_some() {
+            return;
+        }
+
+        imp.custom_emoji_id.set(custom_emoji_id);
+        imp.fallback_emoji.replace(fallback.clone());
+        let gen = imp.load_generation.get().wrapping_add(1);
+        imp.load_generation.set(gen);
+
+        let max_size = self.target_max_size();
+
+        if let Some((sticker, texture)) =
+            CustomEmojiCache::try_get_cached_texture(custom_emoji_id, max_size)
+        {
+            self.apply_repainting(&sticker);
+            self.set_tooltip_from_sticker(&sticker);
+            self.set_picture_paintable(Some(&texture));
+            return;
+        }
+
+        if !fallback.is_empty() {
+            self.show_emoji_text(&fallback);
+        } else if let Some(cached) = CustomEmojiCache::get_cached(custom_emoji_id) {
+            if !cached.emoji.is_empty() {
+                self.show_emoji_text(&cached.emoji);
+            }
+        }
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let Some((sticker, texture)) =
+                    CustomEmojiCache::load_texture(&session, custom_emoji_id, max_size).await
+                else {
+                    return;
+                };
+
+                if obj.imp().load_generation.get() != gen {
+                    return;
+                }
+
+                obj.apply_resolved_sticker(&session, sticker, texture, gen)
+                    .await;
+            }
+        ));
+    }
+
+    /// Binds this icon directly to an already-fetched `tdlib::types::Sticker`.
+    pub(crate) fn set_sticker(
+        &self,
+        sticker: tdlib::types::Sticker,
+        session: &model::ClientStateSession,
+    ) {
+        let imp = self.imp();
+        let custom_emoji_id = extract_custom_emoji_id(&sticker).unwrap_or(sticker.id);
+        imp.custom_emoji_id.set(custom_emoji_id);
+        imp.fallback_emoji.replace(sticker.emoji.clone());
+
+        let gen = imp.load_generation.get().wrapping_add(1);
+        imp.load_generation.set(gen);
+
+        self.apply_repainting(&sticker);
+        self.set_tooltip_from_sticker(&sticker);
+
+        let max_size = self.target_max_size();
+        if let Some(file) = custom_emoji_texture_file(&sticker) {
+            if let Some(cached) = texture_cache::get_cached_file(file.id, max_size) {
+                self.set_picture_paintable(Some(&cached));
+                return;
+            }
+        }
+
+        if !sticker.emoji.is_empty() {
+            self.show_emoji_text(&sticker.emoji);
+        }
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let texture =
+                    CustomEmojiCache::load_texture_for_sticker(&session, &sticker, max_size).await;
+                if obj.imp().load_generation.get() != gen {
+                    return;
+                }
+                obj.apply_resolved_sticker(&session, sticker, texture, gen)
+                    .await;
+            }
+        ));
+    }
+
+    async fn apply_resolved_sticker(
+        &self,
+        _session: &model::ClientStateSession,
+        sticker: tdlib::types::Sticker,
+        texture: Option<gdk::Texture>,
+        _gen: u64,
+    ) {
+        self.apply_repainting(&sticker);
+        self.set_tooltip_from_sticker(&sticker);
+
+        if let Some(texture) = texture {
+            self.set_picture_paintable(Some(&texture));
+            return;
+        }
+
+        // Never open GStreamer `MediaFile` pipelines for tiny 20px custom emojis
+        // (avoids FD exhaustion in emoji pickers and long chats).
+        let text = if !sticker.emoji.is_empty() {
+            sticker.emoji
+        } else {
+            self.imp().fallback_emoji.borrow().clone()
+        };
+        if !text.is_empty() {
+            self.show_emoji_text(&text);
+        }
+    }
+
+    fn apply_repainting(&self, sticker: &tdlib::types::Sticker) {
+        match &sticker.full_type {
+            tdlib::enums::StickerFullType::CustomEmoji(data) if data.needs_repainting => {
+                self.add_css_class("needs-repainting");
+            }
+            _ => {
+                self.remove_css_class("needs-repainting");
+            }
+        }
+    }
+
+    fn set_tooltip_from_sticker(&self, sticker: &tdlib::types::Sticker) {
+        if !sticker.emoji.is_empty() {
+            self.set_tooltip_text(Some(&sticker.emoji));
+        }
+    }
+
+    fn set_picture_paintable(&self, paintable: Option<&impl IsA<gdk::Paintable>>) {
+        let imp = self.imp();
+        let existing_picture = imp
+            .child
+            .borrow()
+            .as_ref()
+            .and_then(|w| w.downcast_ref::<gtk::Picture>().cloned());
+
+        if let Some(picture) = existing_picture {
+            picture.set_paintable(paintable);
+        } else {
+            let picture = gtk::Picture::new();
+            picture.set_can_shrink(true);
+            picture.set_content_fit(gtk::ContentFit::Contain);
+            picture.set_paintable(paintable);
+            self.set_child(Some(picture.upcast()));
+        }
+    }
+
+    fn show_emoji_text(&self, text: &str) {
+        let imp = self.imp();
+        let existing_label = imp
+            .child
+            .borrow()
+            .as_ref()
+            .and_then(|w| w.downcast_ref::<gtk::Label>().cloned());
+
+        let size = imp.size.get();
+        if let Some(label) = existing_label {
+            label.set_text(text);
+            apply_small_emoji_attrs(&label, size);
+        } else {
+            let label = gtk::Label::new(Some(text));
+            label.set_halign(gtk::Align::Center);
+            label.set_valign(gtk::Align::Center);
+            label.set_can_focus(false);
+            label.set_can_target(false);
+            apply_small_emoji_attrs(&label, size);
+            self.set_child(Some(label.upcast()));
+        }
+    }
+
+    fn set_child(&self, child: Option<gtk::Widget>) {
+        let imp = self.imp();
+
+        if let Some(ref child) = child {
+            child.set_parent(self);
+        }
+
+        if let Some(old) = imp.child.replace(child) {
+            old.unparent();
+        }
+    }
+}
+
+mod badge_imp {
+    use super::*;
+
+    #[derive(Debug, Default, glib::Properties)]
+    #[properties(wrapper_type = super::EmojiStatusBadge)]
+    pub(crate) struct EmojiStatusBadge {
+        pub(super) icon: RefCell<Option<super::CustomEmojiIcon>>,
+
+        #[property(get, set = Self::set_size, default = DEFAULT_ICON_SIZE)]
+        pub(super) size: Cell<i32>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for EmojiStatusBadge {
+        const NAME: &'static str = "PaplEmojiStatusBadge";
+        type Type = super::EmojiStatusBadge;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_layout_manager_type::<gtk::BinLayout>();
+        }
+    }
+
+    impl ObjectImpl for EmojiStatusBadge {
+        fn properties() -> &'static [glib::ParamSpec] {
+            Self::derived_properties()
+        }
+
+        fn set_property(&self, id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            Self::derived_set_property(self, id, value, pspec)
+        }
+
+        fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            Self::derived_property(self, id, pspec)
+        }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+            if self.size.get() <= 0 {
+                self.size.set(DEFAULT_ICON_SIZE);
+            }
+            let obj = self.obj();
+            let icon = super::CustomEmojiIcon::with_size(self.size.get());
+            icon.set_parent(&*obj);
+            self.icon.replace(Some(icon));
+            obj.set_visible(false);
+        }
+
+        fn dispose(&self) {
+            if let Some(icon) = self.icon.take() {
+                icon.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for EmojiStatusBadge {}
+
+    impl EmojiStatusBadge {
+        fn set_size(&self, size: i32) {
+            let size = size.max(12);
+            self.size.set(size);
+            let icon = self.icon.borrow().clone();
+            if let Some(icon) = icon {
+                icon.set_size(size);
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Badge widget displaying a user's or chat's `tdlib::types::EmojiStatus` at 20x20px.
+    pub(crate) struct EmojiStatusBadge(ObjectSubclass<badge_imp::EmojiStatusBadge>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl EmojiStatusBadge {
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
+    pub(crate) fn with_size(size: i32) -> Self {
+        glib::Object::builder()
+            .property("size", size.max(12))
+            .build()
+    }
+
+    pub(crate) fn clear(&self) {
+        let icon = self.imp().icon.borrow().clone();
+        if let Some(icon) = icon {
+            icon.clear();
+        }
+        self.set_tooltip_text(None);
+        self.set_visible(false);
+    }
+
+    pub(crate) fn pause_animation(&self) {
+        let icon = self.imp().icon.borrow().clone();
+        if let Some(icon) = icon {
+            icon.pause_animation();
+        }
+    }
+
+    pub(crate) fn set_emoji_status(
+        &self,
+        status: Option<&tdlib::types::EmojiStatus>,
+        session: &model::ClientStateSession,
+    ) {
+        let Some(status) = status else {
+            self.clear();
+            return;
+        };
+
+        if status.expiration_date > 0 {
+            let now = glib::DateTime::now_utc()
+                .map(|dt| dt.to_unix())
+                .unwrap_or(0);
+            if status.expiration_date as i64 <= now {
+                self.clear();
+                return;
+            }
+        }
+
+        let (custom_emoji_id, tooltip) = match &status.r#type {
+            tdlib::enums::EmojiStatusType::CustomEmoji(data) => (data.custom_emoji_id, None),
+            tdlib::enums::EmojiStatusType::UpgradedGift(data) => {
+                (data.model_custom_emoji_id, Some(data.gift_title.clone()))
+            }
+        };
+
+        if custom_emoji_id == 0 {
+            self.clear();
+            return;
+        }
+
+        let icon = self.imp().icon.borrow().clone();
+        if let Some(icon) = icon {
+            icon.set_custom_emoji(custom_emoji_id, session, None);
+        }
+        if let Some(tooltip) = tooltip {
+            self.set_tooltip_text(Some(&tooltip));
+        }
+        self.set_visible(true);
+    }
+
+    pub(crate) fn set_custom_emoji_id(
+        &self,
+        custom_emoji_id: i64,
+        session: &model::ClientStateSession,
+    ) {
+        if custom_emoji_id == 0 {
+            self.clear();
+            return;
+        }
+        let icon = self.imp().icon.borrow().clone();
+        if let Some(icon) = icon {
+            icon.set_custom_emoji(custom_emoji_id, session, None);
+        }
+        self.set_visible(true);
+    }
+}

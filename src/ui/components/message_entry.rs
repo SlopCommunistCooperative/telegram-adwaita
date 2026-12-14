@@ -109,8 +109,7 @@ mod imp {
                 move |_| obj.notify("placeholder-text")
             ));
 
-            // Handle the enter key to emit the "activate" signal if neither the "ctrl" nor the
-            // "shift" modifier are pressed at the same time.
+            // Handle Enter / Ctrl+Enter according to the `send-with-ctrl-enter` setting.
             let key_events = gtk::EventControllerKey::new();
             key_events.connect_key_pressed(clone!(
                 #[weak]
@@ -118,10 +117,22 @@ mod imp {
                 #[upgrade_or]
                 glib::Propagation::Proceed,
                 move |_, key, _, modifier| {
-                    if !modifier.contains(gdk::ModifierType::CONTROL_MASK)
-                        && !modifier.contains(gdk::ModifierType::SHIFT_MASK)
-                        && (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
-                    {
+                    if key != gdk::Key::Return && key != gdk::Key::KP_Enter {
+                        return glib::Propagation::Proceed;
+                    }
+
+                    let has_ctrl = modifier.contains(gdk::ModifierType::CONTROL_MASK);
+                    let has_shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+                    let has_alt = modifier.contains(gdk::ModifierType::ALT_MASK);
+                    let send_with_ctrl = crate::application::send_with_ctrl_enter();
+
+                    let should_send = if send_with_ctrl {
+                        has_ctrl && !has_shift && !has_alt
+                    } else {
+                        !has_ctrl && !has_shift && !has_alt
+                    };
+
+                    if should_send {
                         obj.emit_by_name::<()>("activate", &[]);
                         glib::Propagation::Stop
                     } else {

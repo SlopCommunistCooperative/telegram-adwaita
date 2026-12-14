@@ -31,5 +31,81 @@
       <summary>Color Scheme</summary>
       <description>The color scheme to be used in the app</description>
     </key>
+    <key name="chat-background-style" type="s">
+      <choices>
+        <choice value="default"/>
+        <choice value="gradient"/>
+        <choice value="plain"/>
+      </choices>
+      <default>'default'</default>
+      <summary>Chat Background Style</summary>
+      <description>Visual style of the chat background (default gradient+pattern, gradient only, or plain system color)</description>
+    </key>
+    <key name="message-font-scale" type="i">
+      <range min="75" max="160"/>
+      <default>100</default>
+      <summary>Message Font Scale</summary>
+      <description>Percentage scaling applied to chat message text</description>
+    </key>
+    <key name="time-format" type="s">
+      <choices>
+        <choice value="system"/>
+        <choice value="24h"/>
+        <choice value="12h"/>
+      </choices>
+      <default>'system'</default>
+      <summary>Time Format</summary>
+      <description>Timestamp display format for chats and messages (system, 24h, or 12h)</description>
+    </key>
+    <key name="autoplay-animations" type="b">
+      <default>true</default>
+      <summary>Autoplay Animations</summary>
+      <description>Automatically play GIFs and animated media in chat history</description>
+    </key>
+    <key name="send-with-ctrl-enter" type="b">
+      <default>false</default>
+      <summary>Send with Ctrl+Enter</summary>
+      <description>When enabled, Ctrl+Enter sends messages and Enter inserts a newline</description>
+    </key>
+    <key name="notifications-enabled" type="b">
+      <default>true</default>
+      <summary>Enable Desktop Notifications</summary>
+      <description>Show system desktop notifications for incoming Telegram messages</description>
+    </key>
+    <key name="notifications-show-preview" type="b">
+      <default>true</default>
+      <summary>Show Message Preview in Notifications</summary>
+      <description>Include message text preview in system desktop notifications</description>
+    </key>
+    <key name="unread-badge-include-muted" type="b">
+      <default>false</default>
+      <summary>Include Muted Chats in Unread Counter</summary>
+      <description>Count unread messages from muted chats in badge totals</description>
+    </key>
+    <key name="cache-max-size-mb" type="i">
+      <default>0</default>
+      <summary>Maximum Cache Size (MB)</summary>
+      <description>Maximum TDLib cache size in megabytes (0 means unlimited)</description>
+    </key>
+    <key name="cache-ttl-days" type="i">
+      <default>30</default>
+      <summary>Cache Time To Live (Days)</summary>
+      <description>Number of days to keep cached media files (0 means forever)</description>
+    </key>
+    <key name="download-directory" type="s">
+      <default>''</default>
+      <summary>Download Directory</summary>
+      <description>Custom default directory for saving downloaded files (empty uses system Downloads)</description>
+    </key>
+    <key name="show-translate-button" type="b">
+      <default>true</default>
+      <summary>Show Translate Button</summary>
+      <description>Show message translation controls in chats</description>
+    </key>
+    <key name="language-pack-id" type="s">
+      <default>''</default>
+      <summary>Telegram Language Pack ID</summary>
+      <description>Preferred Telegram localization language pack identifier (empty uses system locale)</description>
+    </key>
   </schema>
 </schemalist>

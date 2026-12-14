@@ -46,9 +46,10 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_action_bar.ui")]
     pub(crate) struct ChatActionBar {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) topic_id: RefCell<Option<tdlib::enums::MessageTopic>>,
         pub(super) chat_action_in_cooldown: Cell<bool>,
         pub(super) state: Cell<ChatActionBarState>,
-        pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
+        pub(super) emoji_chooser: RefCell<Option<ui::EmojiStickerPicker>>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) basic_group_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) supergroup_signal_group: OnceCell<glib::SignalGroup>,
@@ -245,6 +246,7 @@ mod imp {
             self.top_bar_revealer.unparent();
             self.action_bar_stack.unparent();
             if let Some(emoji_chooser) = self.emoji_chooser.take() {
+                emoji_chooser.pause_animations();
                 emoji_chooser.unparent();
             }
         }
@@ -486,43 +488,227 @@ impl ChatActionBar {
         }
     }
 
+    pub(crate) fn set_topic_id(&self, topic_id: Option<tdlib::enums::MessageTopic>) {
+        self.imp().topic_id.replace(topic_id);
+    }
+
     fn show_emoji_chooser(&self, parent: &impl IsA<gtk::Widget>) {
         let imp = self.imp();
-        let mut emoji_chooser = imp.emoji_chooser.borrow_mut();
-        if emoji_chooser.is_none() {
-            let chooser = gtk::EmojiChooser::new();
-            chooser.set_parent(parent);
-            chooser.connect_emoji_picked(clone!(#[weak(rename_to = obj)] self, move |_, emoji| {
-                obj.imp().message_entry.insert_at_cursor(emoji);
-            }));
-            chooser.connect_hide(clone!(#[weak(rename_to = obj)] self, move |_| {
-                obj.imp().message_entry.grab_focus();
-            }));
-            *emoji_chooser = Some(chooser);
+        let chooser = {
+            let mut slot = imp.emoji_chooser.borrow_mut();
+            if let Some(existing) = slot.clone() {
+                existing
+            } else {
+                let picker = match self.chat() {
+                    Some(chat) => ui::EmojiStickerPicker::new(&chat.session_()),
+                    None => ui::EmojiStickerPicker::new_empty(),
+                };
+                picker.set_parent(parent);
+                picker.connect_emoji_picked(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |emoji| {
+                        obj.imp().message_entry.insert_at_cursor(emoji);
+                    }
+                ));
+                picker.connect_custom_emoji_picked(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_id, emoji| {
+                        obj.imp().message_entry.insert_at_cursor(emoji);
+                    }
+                ));
+                picker.connect_sticker_picked(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |sticker| {
+                        utils::spawn(clone!(
+                            #[weak]
+                            obj,
+                            async move {
+                                obj.send_sticker(sticker).await;
+                            }
+                        ));
+                    }
+                ));
+                picker.connect_animation_picked(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |animation| {
+                        utils::spawn(clone!(
+                            #[weak]
+                            obj,
+                            async move {
+                                obj.send_animation(animation).await;
+                            }
+                        ));
+                    }
+                ));
+                picker.connect_hide(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |picker| {
+                        picker.pause_animations();
+                        obj.imp().message_entry.grab_focus();
+                    }
+                ));
+                *slot = Some(picker.clone());
+                picker
+            }
+        };
+
+        if let Some(chat) = self.chat() {
+            chooser.set_session(Some(&chat.session_()));
         }
-        emoji_chooser.as_ref().unwrap().popup();
+        chooser.popup();
+    }
+
+    async fn send_sticker(&self, sticker: tdlib::types::Sticker) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let client_id = chat.session_().client_().id();
+        let chat_id = chat.id();
+        let topic_id = self.imp().topic_id.borrow().clone();
+        let reply_to = self.current_reply_to();
+
+        let input_file = if !sticker.sticker.remote.id.is_empty() {
+            tdlib::enums::InputFile::Remote(tdlib::types::InputFileRemote {
+                id: sticker.sticker.remote.id,
+            })
+        } else {
+            tdlib::enums::InputFile::Id(tdlib::types::InputFileId {
+                id: sticker.sticker.id,
+            })
+        };
+
+        let content =
+            tdlib::enums::InputMessageContent::InputMessageSticker(tdlib::types::InputMessageSticker {
+                sticker: input_file,
+                thumbnail: None,
+                width: sticker.width,
+                height: sticker.height,
+                emoji: sticker.emoji,
+            });
+
+        if let Err(e) =
+            tdlib::functions::send_message(chat_id, topic_id, reply_to, None, content, client_id)
+                .await
+        {
+            log::warn!("Error sending sticker: {:?}", e);
+        } else if matches!(self.imp().state.get(), ChatActionBarState::Replying(_)) {
+            self.set_state(ChatActionBarState::Composing);
+        }
+    }
+
+    async fn send_animation(&self, animation: tdlib::types::Animation) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let client_id = chat.session_().client_().id();
+        let chat_id = chat.id();
+        let topic_id = self.imp().topic_id.borrow().clone();
+        let reply_to = self.current_reply_to();
+
+        let input_file = if !animation.animation.remote.id.is_empty() {
+            tdlib::enums::InputFile::Remote(tdlib::types::InputFileRemote {
+                id: animation.animation.remote.id,
+            })
+        } else {
+            tdlib::enums::InputFile::Id(tdlib::types::InputFileId {
+                id: animation.animation.id,
+            })
+        };
+
+        let content = tdlib::enums::InputMessageContent::InputMessageAnimation(
+            tdlib::types::InputMessageAnimation {
+                animation: input_file,
+                thumbnail: None,
+                added_sticker_file_ids: Vec::new(),
+                duration: animation.duration,
+                width: animation.width,
+                height: animation.height,
+                caption: None,
+                show_caption_above_media: false,
+                has_spoiler: false,
+            },
+        );
+
+        if let Err(e) =
+            tdlib::functions::send_message(chat_id, topic_id, reply_to, None, content, client_id)
+                .await
+        {
+            log::warn!("Error sending animation: {:?}", e);
+        } else if matches!(self.imp().state.get(), ChatActionBarState::Replying(_)) {
+            self.set_state(ChatActionBarState::Composing);
+        }
+    }
+
+    fn current_reply_to(&self) -> Option<tdlib::enums::InputMessageReplyTo> {
+        match self.imp().state.get() {
+            ChatActionBarState::Replying(message_id) if message_id != 0 => {
+                Some(tdlib::enums::InputMessageReplyTo::Message(
+                    tdlib::types::InputMessageReplyToMessage {
+                        message_id,
+                        quote: None,
+                        checklist_task_id: 0,
+                    },
+                ))
+            }
+            _ => None,
+        }
     }
 
     async fn select_file(&self) {
         let dialog = gtk::FileDialog::new();
-        let filter = gtk::FileFilter::new();
         let filters = gio::ListStore::new::<gtk::FileFilter>();
-        let parent = self.root().and_downcast::<gtk::Window>().unwrap();
+        let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
 
-        filter.set_name(Some(&gettext("Images")));
+        let all_filter = gtk::FileFilter::new();
+        all_filter.set_name(Some(&gettext("All Files")));
+        all_filter.add_pattern("*");
+        filters.append(&all_filter);
+
+        let media_filter = gtk::FileFilter::new();
+        media_filter.set_name(Some(&gettext("Media (Images, Videos, Audio)")));
         for mime in PHOTO_MIME_TYPES {
-            filter.add_mime_type(mime);
+            media_filter.add_mime_type(mime);
         }
+        media_filter.add_mime_type("image/webp");
+        media_filter.add_mime_type("image/gif");
+        media_filter.add_mime_type("video/*");
+        media_filter.add_mime_type("audio/*");
+        filters.append(&media_filter);
 
-        filters.append(&filter);
+        let image_filter = gtk::FileFilter::new();
+        image_filter.set_name(Some(&gettext("Images")));
+        for mime in PHOTO_MIME_TYPES {
+            image_filter.add_mime_type(mime);
+        }
+        image_filter.add_mime_type("image/webp");
+        filters.append(&image_filter);
+
         dialog.set_filters(Some(&filters));
+        dialog.set_default_filter(Some(&all_filter));
 
         if let Ok(file) = dialog.open_future(Some(&parent)).await {
-            let path = file.path().unwrap().to_str().unwrap().to_string();
-            let chat = self.chat().unwrap();
+            let Some(path) = file.path().and_then(|p| p.to_str().map(str::to_string)) else {
+                return;
+            };
+            let Some(chat) = self.chat() else {
+                return;
+            };
 
-            ui::SendMediaWindow::new(&parent, &chat, path, self.imp().state.get().replying())
-                .present();
+            let window = ui::SendMediaWindow::new(
+                &parent,
+                &chat,
+                path,
+                self.imp().state.get().replying(),
+            );
+            window.set_topic_id(self.imp().topic_id.borrow().clone());
+            window.present();
         }
     }
 
@@ -552,22 +738,12 @@ impl ChatActionBar {
             if let Some(message) = self.compose_text_message().await {
                 let client_id = chat.session_().client_().id();
                 let chat_id = chat.id();
-                let reply_to = match self.imp().state.get() {
-                    ChatActionBarState::Replying(message_id) if message_id != 0 => {
-                        Some(tdlib::enums::InputMessageReplyTo::Message(
-                            tdlib::types::InputMessageReplyToMessage {
-                                message_id,
-                                quote: None,
-                                checklist_task_id: 0,
-                            },
-                        ))
-                    }
-                    _ => None,
-                };
+                let topic_id = self.imp().topic_id.borrow().clone();
+                let reply_to = self.current_reply_to();
 
                 // Send the message
                 let result = tdlib::functions::send_message(
-                    chat_id, None, reply_to, None, message, client_id,
+                    chat_id, topic_id, reply_to, None, message, client_id,
                 )
                 .await;
                 if let Err(e) = result {
@@ -787,8 +963,14 @@ impl ChatActionBar {
 
             let parent = self.root().and_downcast().unwrap();
             let path = path.to_str().unwrap().to_string();
-            ui::SendMediaWindow::new(&parent, &chat, path, self.imp().state.get().replying())
-                .present();
+            let window = ui::SendMediaWindow::new(
+                &parent,
+                &chat,
+                path,
+                self.imp().state.get().replying(),
+            );
+            window.set_topic_id(self.imp().topic_id.borrow().clone());
+            window.present();
         }
 
         Ok(())
@@ -834,6 +1016,10 @@ impl ChatActionBar {
         }
 
         imp.chat.set(chat);
+        imp.topic_id.replace(None);
+        if let Some(picker) = imp.emoji_chooser.borrow().clone() {
+            picker.set_session(chat.map(|c| c.session_()).as_ref());
+        }
 
         self.update_stack_page();
         self.update_signal_groups();

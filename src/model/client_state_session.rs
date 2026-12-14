@@ -276,10 +276,14 @@ impl ClientStateSession {
 
     /// Downloads a file of the specified id. This will only return when the file
     /// downloading has completed or has failed.
+    ///
+    /// Concurrency is bounded globally so bulk UI loads (e.g. sticker/emoji pickers)
+    /// cannot exhaust Linux file descriptors (`EMFILE`) in TDLib's `FileManager`.
     pub(crate) async fn download_file(
         &self,
         file_id: i32,
     ) -> Result<tdlib::types::File, tdlib::types::Error> {
+        let _permit = DownloadPermit::acquire().await;
         let client_id = self.client_().id();
         let result = tdlib::functions::download_file(file_id, 5, 0, 0, true, client_id).await;
 
@@ -524,5 +528,34 @@ impl ClientStateSession {
             }
             _ => {}
         }
+    }
+}
+
+const MAX_CONCURRENT_DOWNLOADS: usize = 16;
+
+struct DownloadPermit;
+
+impl DownloadPermit {
+    fn pool() -> &'static (async_channel::Sender<()>, async_channel::Receiver<()>) {
+        static POOL: std::sync::OnceLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
+            std::sync::OnceLock::new();
+        POOL.get_or_init(|| {
+            let (tx, rx) = async_channel::bounded(MAX_CONCURRENT_DOWNLOADS);
+            for _ in 0..MAX_CONCURRENT_DOWNLOADS {
+                let _ = tx.try_send(());
+            }
+            (tx, rx)
+        })
+    }
+
+    async fn acquire() -> Self {
+        let _ = Self::pool().1.recv().await;
+        Self
+    }
+}
+
+impl Drop for DownloadPermit {
+    fn drop(&mut self) {
+        let _ = Self::pool().0.try_send(());
     }
 }

@@ -6,17 +6,39 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use glib::clone;
 use gtk::gdk;
+use gtk::gio;
 use gtk::glib;
 use gtk::graphene;
 
+use crate::config;
+
 const GRADIENT_TEX_SIZE: usize = 128;
 
-const GRADIENT_POSITIONS: [(f32, f32); 4] = [
-    (0.80, 0.10),
-    (0.35, 0.25),
-    (0.20, 0.90),
-    (0.65, 0.75),
-];
+const GRADIENT_POSITIONS: [(f32, f32); 4] =
+    [(0.80, 0.10), (0.35, 0.25), (0.20, 0.90), (0.65, 0.75)];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BackgroundStyle {
+    #[default]
+    Default,
+    Gradient,
+    Plain,
+}
+
+impl BackgroundStyle {
+    fn from_setting(value: &str) -> Self {
+        match value {
+            "gradient" => Self::Gradient,
+            "plain" => Self::Plain,
+            _ => Self::Default,
+        }
+    }
+}
+
+thread_local! {
+    static BACKGROUND_INSTANCES: RefCell<Vec<glib::WeakRef<Background>>> = const { RefCell::new(Vec::new()) };
+    static CUSTOM_BACKGROUND: RefCell<Option<tdlib::types::Background>> = const { RefCell::new(None) };
+}
 
 mod imp {
     use super::*;
@@ -31,6 +53,10 @@ mod imp {
         pub(super) pattern: OnceCell<gdk::Texture>,
         pub(super) dark: Cell<bool>,
         pub(super) colors: RefCell<[[f32; 3]; 4]>,
+        pub(super) style: Cell<BackgroundStyle>,
+        pub(super) settings: OnceCell<gio::Settings>,
+        pub(super) dark_notify_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) high_contrast_notify_id: RefCell<Option<glib::SignalHandlerId>>,
     }
 
     #[glib::object_subclass]
@@ -49,22 +75,50 @@ mod imp {
             let pattern = gdk::Texture::from_resource("/app/drey/paper-plane/images/pattern.svg");
             let _ = self.pattern.set(pattern);
 
-            let style_manager = adw::StyleManager::default();
-            obj.set_theme(hard_coded_themes(style_manager.is_dark()));
+            BACKGROUND_INSTANCES.with(|instances| {
+                let mut list = instances.borrow_mut();
+                list.retain(|w| w.upgrade().is_some());
+                list.push(obj.downgrade());
+            });
 
-            style_manager.connect_dark_notify(clone!(
+            let settings = gio::Settings::new(config::APP_ID);
+            self.style.set(BackgroundStyle::from_setting(
+                &settings.string("chat-background-style"),
+            ));
+            settings.connect_changed(
+                Some("chat-background-style"),
+                clone!(
+                    #[weak]
+                    obj,
+                    move |settings, _| {
+                        let imp = obj.imp();
+                        imp.style.set(BackgroundStyle::from_setting(
+                            &settings.string("chat-background-style"),
+                        ));
+                        imp.baked_texture.take();
+                        obj.queue_draw();
+                    }
+                ),
+            );
+            let _ = self.settings.set(settings);
+
+            let style_manager = adw::StyleManager::default();
+            obj.apply_theme_for_dark(style_manager.is_dark());
+
+            let dark_id = style_manager.connect_dark_notify(clone!(
                 #[weak]
                 obj,
                 move |style_manager| {
-                    obj.set_theme(hard_coded_themes(style_manager.is_dark()));
+                    obj.apply_theme_for_dark(style_manager.is_dark());
                 }
             ));
+            self.dark_notify_id.replace(Some(dark_id));
 
             if style_manager.is_high_contrast() {
                 obj.add_css_class("fallback");
             }
 
-            style_manager.connect_high_contrast_notify(clone!(
+            let high_contrast_id = style_manager.connect_high_contrast_notify(clone!(
                 #[weak]
                 obj,
                 move |style_manager| {
@@ -76,14 +130,26 @@ mod imp {
                     obj.queue_draw();
                 }
             ));
+            self.high_contrast_notify_id.replace(Some(high_contrast_id));
+        }
+
+        fn dispose(&self) {
+            let style_manager = adw::StyleManager::default();
+            if let Some(id) = self.dark_notify_id.take() {
+                style_manager.disconnect(id);
+            }
+            if let Some(id) = self.high_contrast_notify_id.take() {
+                style_manager.disconnect(id);
+            }
         }
     }
 
     impl WidgetImpl for Background {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let widget = self.obj();
+            let style = self.style.get();
 
-            if widget.has_css_class("fallback") {
+            if widget.has_css_class("fallback") || style == BackgroundStyle::Plain {
                 if let Some(child) = widget.child() {
                     widget.snapshot_child(&child, snapshot);
                 }
@@ -98,6 +164,17 @@ mod imp {
             }
 
             let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+
+            if style == BackgroundStyle::Gradient {
+                if let Some(gradient) = self.ensure_gradient_texture() {
+                    snapshot.append_texture(&gradient, &bounds);
+                }
+                if let Some(child) = widget.child() {
+                    widget.snapshot_child(&child, snapshot);
+                }
+                return;
+            }
+
             let size_changed = self.last_size.replace((width, height)) != (width, height);
 
             if size_changed || self.baked_texture.borrow().is_none() {
@@ -185,11 +262,15 @@ impl Background {
         let Some(background) = theme.background else {
             return;
         };
+        self.set_background(&background);
+    }
+
+    pub(crate) fn set_background(&self, background: &tdlib::types::Background) {
         let imp = self.imp();
 
         imp.dark.set(background.is_dark);
 
-        let colors = match background.r#type {
+        let colors = match &background.r#type {
             tdlib::enums::BackgroundType::Pattern(pattern) => {
                 colors_from_fill(&pattern.fill, background.is_dark)
             }
@@ -204,6 +285,32 @@ impl Background {
         imp.gradient_texture.take();
         imp.baked_texture.take();
         self.queue_draw();
+    }
+
+    pub(crate) fn apply_custom_background(background: &tdlib::types::Background) {
+        CUSTOM_BACKGROUND.with(|slot| {
+            *slot.borrow_mut() = Some(background.clone());
+        });
+        BACKGROUND_INSTANCES.with(|instances| {
+            let mut list = instances.borrow_mut();
+            list.retain(|weak| {
+                if let Some(bg) = weak.upgrade() {
+                    bg.set_background(background);
+                    true
+                } else {
+                    false
+                }
+            });
+        });
+    }
+
+    fn apply_theme_for_dark(&self, is_dark: bool) {
+        let custom = CUSTOM_BACKGROUND.with(|slot| slot.borrow().clone());
+        if let Some(bg) = custom.filter(|bg| bg.is_dark == is_dark) {
+            self.set_background(&bg);
+        } else {
+            self.set_theme(hard_coded_themes(is_dark));
+        }
     }
 }
 

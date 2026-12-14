@@ -1,9 +1,13 @@
 use std::cell::RefCell;
 use std::fs;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
+
+static TDLIB_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+static TDLIB_THREAD: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
 
 use gio::subclass::prelude::*;
 use glib::clone;
@@ -266,6 +270,7 @@ impl ClientManager {
     }
 
     fn start_tdlib_thread(&self) {
+        TDLIB_SHUTDOWN.store(false, Ordering::Release);
         let (sender, receiver) = async_channel::unbounded();
         glib::spawn_future_local(clone!(#[weak(rename_to = obj)] self, async move {
             while let Ok((update, client_id)) = receiver.recv().await {
@@ -273,13 +278,28 @@ impl ClientManager {
             }
         }));
 
-        thread::spawn(move || loop {
-            if let Some((update, client_id)) = tdlib::receive() {
-                if sender.send_blocking((update, client_id)).is_err() {
-                    break;
+        let handle = thread::spawn(move || {
+            while !TDLIB_SHUTDOWN.load(Ordering::Acquire) {
+                if let Some((update, client_id)) = tdlib::receive_timeout(0.15) {
+                    if sender.send_blocking((update, client_id)).is_err() {
+                        break;
+                    }
                 }
             }
         });
+        if let Ok(mut slot) = TDLIB_THREAD.lock() {
+            *slot = Some(handle);
+        }
+    }
+
+    /// Stops and joins the background TDLib receive thread before process exit
+    /// so C++ static destructors in `libtdjson.so` never race with `td_receive()`.
+    pub(crate) fn shutdown_tdlib_thread() {
+        TDLIB_SHUTDOWN.store(true, Ordering::Release);
+        let handle = TDLIB_THREAD.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
     }
 }
 

@@ -1,17 +1,17 @@
 mod contacts_window;
 mod content;
-mod preferences_window;
+mod preferences;
 mod row;
 mod sidebar;
 mod switcher;
 
 use std::sync::OnceLock;
 
+use adw::prelude::*;
 use adw::subclass::prelude::*;
 use glib::clone;
 use gtk::gdk;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::CompositeTemplate;
 
 pub(crate) use self::contacts_window::ContactsWindow;
@@ -21,27 +21,43 @@ pub(crate) use self::content::ChatActionBar;
 pub(crate) use self::content::ChatHistory;
 pub(crate) use self::content::ChatHistoryRow;
 pub(crate) use self::content::ChatInfoWindow;
+pub(crate) use self::content::ChatSearchBar;
 pub(crate) use self::content::Content;
 pub(crate) use self::content::EventRow;
+pub(crate) use self::content::ForumTopicsBar;
+pub(crate) use self::content::ForumTopicsDialog;
+pub(crate) use self::content::ForwardDialog;
 pub(crate) use self::content::MediaPicture;
+pub(crate) use self::content::MediaViewer;
+pub(crate) use self::content::MessageAudio;
 pub(crate) use self::content::MessageBase;
 pub(crate) use self::content::MessageBaseExt;
 pub(crate) use self::content::MessageBaseImpl;
 pub(crate) use self::content::MessageBubble;
+pub(crate) use self::content::MessageChecklist;
+pub(crate) use self::content::MessageContact;
+pub(crate) use self::content::MessageDice;
 pub(crate) use self::content::MessageDocument;
 pub(crate) use self::content::MessageDocumentStatusIndicator;
 pub(crate) use self::content::MessageIndicators;
 pub(crate) use self::content::MessageLabel;
 pub(crate) use self::content::MessageLocation;
 pub(crate) use self::content::MessagePhoto;
+pub(crate) use self::content::MessagePoll;
+pub(crate) use self::content::MessageReactionsBar;
 pub(crate) use self::content::MessageReply;
 pub(crate) use self::content::MessageRow;
 pub(crate) use self::content::MessageSticker;
 pub(crate) use self::content::MessageText;
 pub(crate) use self::content::MessageVenue;
 pub(crate) use self::content::MessageVideo;
+pub(crate) use self::content::MessageVideoNote;
+pub(crate) use self::content::MessageVoiceNote;
+pub(crate) use self::content::PinnedMessageBar;
 pub(crate) use self::content::SendMediaWindow;
-pub(crate) use self::preferences_window::PreferencesWindow;
+pub(crate) use self::content::copy_message_link;
+pub(crate) use self::content::message_topic_from_id;
+pub(crate) use self::preferences::PreferencesDialog;
 pub(crate) use self::row::Row;
 pub(crate) use self::sidebar::Avatar as SidebarAvatar;
 pub(crate) use self::sidebar::ChatFolderBar as SidebarChatFolderBar;
@@ -89,10 +105,14 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
 
+            klass.add_binding_action(
+                gdk::Key::comma,
+                gdk::ModifierType::CONTROL_MASK,
+                "session.show-preferences",
+            );
             klass.install_action("session.show-preferences", None, move |widget, _, _| {
-                let parent_window = widget.root().and_then(|r| r.downcast().ok());
-                let preferences = ui::PreferencesWindow::new(parent_window.as_ref(), widget);
-                preferences.present();
+                let preferences = ui::PreferencesDialog::new(widget);
+                preferences.present(Some(widget));
             });
             klass.install_action("session.show-contacts", None, move |widget, _, _| {
                 let parent = widget.root().and_then(|r| r.downcast().ok());

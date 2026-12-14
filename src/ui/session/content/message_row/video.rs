@@ -1,8 +1,12 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
+use gettextrs::gettext;
 use glib::clone;
+use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -11,8 +15,39 @@ use gtk::CompositeTemplate;
 use crate::model;
 use crate::texture_cache;
 use crate::ui;
+use crate::ui::session::content::media_viewer::MediaViewer;
 use crate::ui::MessageBaseExt;
 use crate::utils;
+
+const VIDEO_THUMB_MAX_SIZE: u32 = 480;
+/// Cap simultaneously auto-playing animation/video GStreamer pipelines in the feed
+/// so long chats never exhaust Linux file descriptors (`EMFILE`).
+const MAX_ACTIVE_FEED_MEDIA_FILES: usize = 6;
+static ACTIVE_FEED_MEDIA_FILES: AtomicUsize = AtomicUsize::new(0);
+
+fn try_acquire_feed_media_slot() -> bool {
+    let mut current = ACTIVE_FEED_MEDIA_FILES.load(Ordering::Relaxed);
+    while current < MAX_ACTIVE_FEED_MEDIA_FILES {
+        match ACTIVE_FEED_MEDIA_FILES.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+    false
+}
+
+fn release_feed_media_slot() {
+    let _ = ACTIVE_FEED_MEDIA_FILES.fetch_update(
+        Ordering::AcqRel,
+        Ordering::Relaxed,
+        |cur| cur.checked_sub(1),
+    );
+}
 
 mod imp {
     use super::*;
@@ -24,8 +59,19 @@ mod imp {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) is_animation: Cell<bool>,
         pub(super) displayed_file_id: Cell<i32>,
-        pub(super) load_generation: Cell<u64>,
+        pub(super) media_generation: Cell<u64>,
+        pub(super) thumb_generation: Cell<u64>,
+        pub(super) is_downloading: Cell<bool>,
+        pub(super) duration_secs: Cell<i64>,
+        pub(super) file_size: Cell<i64>,
+        pub(super) holds_media_slot: Cell<bool>,
+        pub(super) local_path: RefCell<Option<String>>,
+        pub(super) fallback_texture: RefCell<Option<gdk::Texture>>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
+        pub(super) map_timer: RefCell<Option<glib::SourceId>>,
+        pub(super) play_button: RefCell<Option<gtk::Button>>,
+        pub(super) viewer_button: RefCell<Option<gtk::Button>>,
+        pub(super) loading_spinner: RefCell<Option<adw::Spinner>>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -75,11 +121,86 @@ mod imp {
             }
         }
 
-        fn dispose(&self) {
-            if let Some(media) = self.media_file.take() {
-                media.pause();
-                media.clear();
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            let obj = self.obj();
+
+            let play_button = gtk::Button::builder()
+                .icon_name("media-playback-start-symbolic")
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .width_request(48)
+                .height_request(48)
+                .tooltip_text(gettext("Play / Pause"))
+                .visible(false)
+                .build();
+            play_button.add_css_class("osd");
+            play_button.add_css_class("circular");
+            play_button.connect_clicked(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.on_activate_play();
+                }
+            ));
+
+            let loading_spinner = adw::Spinner::builder()
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .width_request(32)
+                .height_request(32)
+                .visible(false)
+                .build();
+
+            let viewer_button = gtk::Button::builder()
+                .icon_name("view-fullscreen-symbolic")
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Start)
+                .margin_top(6)
+                .margin_end(6)
+                .tooltip_text(gettext("Open in Media Viewer"))
+                .visible(false)
+                .build();
+            viewer_button.add_css_class("osd");
+            viewer_button.add_css_class("circular");
+            viewer_button.connect_clicked(clone!(
+                #[weak]
+                obj,
+                move |_| {
+                    obj.open_viewer();
+                }
+            ));
+
+            if let Some(overlay) = self.picture.parent().and_downcast::<gtk::Overlay>() {
+                overlay.add_overlay(&play_button);
+                overlay.add_overlay(&loading_spinner);
+                overlay.add_overlay(&viewer_button);
             }
+
+            self.play_button.replace(Some(play_button));
+            self.loading_spinner.replace(Some(loading_spinner));
+            self.viewer_button.replace(Some(viewer_button));
+
+            let click = gtk::GestureClick::new();
+            click.set_button(gtk::gdk::BUTTON_PRIMARY);
+            click.connect_released(clone!(
+                #[weak]
+                obj,
+                move |gesture, n_press, _, _| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    if n_press == 2 && !obj.imp().is_animation.get() {
+                        obj.open_viewer();
+                    } else {
+                        obj.on_activate_play();
+                    }
+                }
+            ));
+            self.picture.add_controller(click);
+        }
+
+        fn dispose(&self) {
+            self.obj().clear_media();
             if let (Some(message), Some(handler_id)) =
                 (self.message.upgrade(), self.handler_id.take())
             {
@@ -91,18 +212,14 @@ mod imp {
     impl WidgetImpl for MessageVideo {
         fn map(&self) {
             self.parent_map();
-            if self.is_animation.get() {
-                if let Some(media) = self.media_file.borrow().as_ref() {
-                    media.play();
-                }
+            if self.is_animation.get() && crate::application::autoplay_animations() {
+                self.obj().schedule_animation_start();
             }
         }
 
         fn unmap(&self) {
             self.parent_unmap();
-            if let Some(media) = self.media_file.borrow().as_ref() {
-                media.pause();
-            }
+            self.obj().teardown_media_and_restore_thumb();
         }
     }
 
@@ -123,8 +240,12 @@ impl ui::MessageBaseExt for MessageVideo {
 
         let old_message = imp.message.upgrade();
         if old_message.as_ref() == Some(message) {
-            if imp.is_animation.get() && self.is_mapped() {
-                if let Some(media) = imp.media_file.borrow().as_ref() {
+            if imp.is_animation.get()
+                && self.is_mapped()
+                && crate::application::autoplay_animations()
+            {
+                let media = imp.media_file.borrow().clone();
+                if let Some(media) = media {
                     media.play();
                 }
             }
@@ -155,15 +276,170 @@ impl ui::MessageBaseExt for MessageVideo {
 
 impl MessageVideo {
     pub(crate) fn pause_media(&self) {
-        if let Some(media) = self.imp().media_file.borrow().as_ref() {
-            media.pause();
+        if self.imp().is_animation.get() || !self.is_mapped() {
+            self.teardown_media_and_restore_thumb();
+        } else {
+            let media = self.imp().media_file.borrow().clone();
+            if let Some(media) = media {
+                media.pause();
+            }
+            self.update_overlay_controls();
         }
     }
 
+    fn teardown_media_and_restore_thumb(&self) {
+        let had_media = self.imp().media_file.borrow().is_some();
+        self.clear_media();
+        if had_media {
+            let fallback = self.imp().fallback_texture.borrow().clone();
+            self.imp().picture.set_paintable(fallback.as_ref());
+        }
+        self.update_overlay_controls();
+    }
+
+    pub(crate) fn open_viewer(&self) {
+        self.pause_media();
+        let Some(message) = self.imp().message.upgrade() else {
+            return;
+        };
+        let parent = self.root().and_downcast::<gtk::Window>();
+        MediaViewer::open_message(parent.as_ref(), &message);
+    }
+
+    fn on_activate_play(&self) {
+        let imp = self.imp();
+
+        let media = imp.media_file.borrow().clone();
+        if let Some(media) = media {
+            if media.is_playing() {
+                media.pause();
+            } else {
+                if !imp.is_animation.get() {
+                    media.set_muted(false);
+                }
+                media.play();
+            }
+            self.update_overlay_controls();
+            return;
+        }
+
+        if imp.is_downloading.get() {
+            return;
+        }
+
+        let local_path = imp.local_path.borrow().clone();
+        if let Some(path) = local_path {
+            self.load_video(&path, true);
+            return;
+        }
+
+        let file_id = imp.displayed_file_id.get();
+        let Some(message) = imp.message.upgrade() else {
+            return;
+        };
+        if file_id == 0 {
+            return;
+        }
+
+        let session = message.chat_().session_();
+        let gen = imp.media_generation.get();
+        imp.is_downloading.set(true);
+        self.update_overlay_controls();
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                obj.download_video(file_id, gen, &session, true).await;
+            }
+        ));
+    }
+
+    fn ensure_animation_started(&self) {
+        let imp = self.imp();
+        if !imp.is_animation.get()
+            || !self.is_mapped()
+            || !crate::application::autoplay_animations()
+        {
+            return;
+        }
+        if imp.media_file.borrow().is_some() || imp.is_downloading.get() {
+            return;
+        }
+
+        let local_path = imp.local_path.borrow().clone();
+        if let Some(path) = local_path {
+            self.load_video(&path, true);
+            return;
+        }
+
+        let file_id = imp.displayed_file_id.get();
+        let Some(message) = imp.message.upgrade() else {
+            return;
+        };
+        if file_id == 0 {
+            return;
+        }
+
+        let session = message.chat_().session_();
+        let gen = imp.media_generation.get();
+        imp.is_downloading.set(true);
+        self.update_overlay_controls();
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                obj.download_video(file_id, gen, &session, true).await;
+            }
+        ));
+    }
+
+    fn schedule_animation_start(&self) {
+        let imp = self.imp();
+        if !imp.is_animation.get()
+            || !self.is_mapped()
+            || !crate::application::autoplay_animations()
+            || imp.media_file.borrow().is_some()
+            || imp.map_timer.borrow().is_some()
+        {
+            return;
+        }
+        let gen = imp.media_generation.get();
+        let source_id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(220),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    obj.imp().map_timer.take();
+                    if obj.imp().media_generation.get() == gen
+                        && obj.is_mapped()
+                        && crate::application::autoplay_animations()
+                    {
+                        obj.ensure_animation_started();
+                    }
+                }
+            ),
+        );
+        imp.map_timer.replace(Some(source_id));
+    }
+
     fn clear_media(&self) {
-        if let Some(media) = self.imp().media_file.take() {
+        let imp = self.imp();
+        if let Some(id) = imp.map_timer.take() {
+            id.remove();
+        }
+        if let Some(media) = imp.media_file.take() {
             media.pause();
             media.clear();
+        }
+        if imp.holds_media_slot.replace(false) {
+            release_feed_media_slot();
         }
     }
 
@@ -172,121 +448,355 @@ impl MessageVideo {
         let content = message.content().0;
         let session = message.chat_().session_();
 
-        let (file, aspect_ratio, minithumbnail) =
-            if let tdlib::enums::MessageContent::MessageAnimation(data) = content {
-                imp.indicator.set_label("GIF");
-                imp.is_animation.set(true);
-                let ratio = if data.animation.height > 0 {
-                    data.animation.width as f64 / data.animation.height as f64
-                } else {
-                    1.0
-                };
-                (data.animation.animation, ratio, data.animation.minithumbnail)
-            } else if let tdlib::enums::MessageContent::MessageVideo(data) = content {
-                self.update_remaining_time(data.video.duration as i64);
-                imp.is_animation.set(false);
-                let ratio = if data.video.height > 0 {
-                    data.video.width as f64 / data.video.height as f64
-                } else {
-                    1.0
-                };
-                (data.video.video, ratio, data.video.minithumbnail)
-            } else {
-                return;
+        let (file, aspect_ratio, minithumbnail, thumbnail, is_animation, duration, size) =
+            match content {
+                tdlib::enums::MessageContent::MessageAnimation(data) => {
+                    let ratio = if data.animation.height > 0 && data.animation.width > 0 {
+                        data.animation.width as f64 / data.animation.height as f64
+                    } else {
+                        1.0
+                    };
+                    let size = data
+                        .animation
+                        .animation
+                        .size
+                        .max(data.animation.animation.expected_size);
+                    (
+                        data.animation.animation,
+                        ratio,
+                        data.animation.minithumbnail,
+                        data.animation.thumbnail,
+                        true,
+                        data.animation.duration as i64,
+                        size,
+                    )
+                }
+                tdlib::enums::MessageContent::MessageVideo(data) => {
+                    let ratio = if data.video.height > 0 && data.video.width > 0 {
+                        data.video.width as f64 / data.video.height as f64
+                    } else {
+                        1.0
+                    };
+                    let size = data.video.video.size.max(data.video.video.expected_size);
+                    let thumb = data.video.thumbnail.or_else(|| {
+                        data.cover.and_then(|photo| {
+                            photo.sizes.into_iter().last().map(|ps| tdlib::types::Thumbnail {
+                                format: tdlib::enums::ThumbnailFormat::Jpeg,
+                                width: ps.width,
+                                height: ps.height,
+                                file: ps.photo,
+                            })
+                        })
+                    });
+                    (
+                        data.video.video,
+                        ratio,
+                        data.video.minithumbnail,
+                        thumb,
+                        false,
+                        data.video.duration as i64,
+                        size,
+                    )
+                }
+                _ => return,
             };
+
+        imp.is_animation.set(is_animation);
+        imp.duration_secs.set(duration);
+        imp.file_size.set(size);
+        if let Some(viewer_btn) = imp.viewer_button.borrow().as_ref() {
+            viewer_btn.set_visible(true);
+        }
 
         imp.message_bubble.set_label(message.formatted_markup());
         imp.picture.set_aspect_ratio(aspect_ratio);
+        self.update_idle_badge();
 
         let file_id = file.id;
-        if file_id != 0 && imp.displayed_file_id.get() == file_id && imp.media_file.borrow().is_some()
+        let ready_local_path =
+            if file.local.is_downloading_completed && !file.local.path.is_empty() {
+                Some(file.local.path.clone())
+            } else {
+                None
+            };
+
+        if file_id != 0
+            && imp.displayed_file_id.get() == file_id
+            && imp.media_file.borrow().is_some()
         {
-            if imp.is_animation.get() && self.is_mapped() {
-                if let Some(media) = imp.media_file.borrow().as_ref() {
+            if is_animation && self.is_mapped() && crate::application::autoplay_animations() {
+                let media = imp.media_file.borrow().clone();
+                if let Some(media) = media {
                     media.play();
                 }
             }
+            self.update_overlay_controls();
             return;
         }
 
         self.clear_media();
         imp.displayed_file_id.set(file_id);
-        let gen = imp.load_generation.get().wrapping_add(1);
-        imp.load_generation.set(gen);
+        imp.is_downloading.set(false);
+        imp.local_path.replace(ready_local_path.clone());
+        let media_gen = imp.media_generation.get().wrapping_add(1);
+        imp.media_generation.set(media_gen);
 
-        if file.local.is_downloading_completed && !file.local.path.is_empty() {
-            self.load_video(&file.local.path);
+        // Always load lightweight thumbnail/minithumbnail preview first — never auto-decode
+        // or auto-play full videos across the feed.
+        self.load_thumbnail_preview(minithumbnail, thumbnail, &session);
+
+        if is_animation && self.is_mapped() && crate::application::autoplay_animations() {
+            self.schedule_animation_start();
+        }
+
+        self.update_overlay_controls();
+    }
+
+    fn load_thumbnail_preview(
+        &self,
+        minithumbnail: Option<tdlib::types::Minithumbnail>,
+        thumbnail: Option<tdlib::types::Thumbnail>,
+        session: &model::ClientStateSession,
+    ) {
+        let imp = self.imp();
+        let thumb_gen = imp.thumb_generation.get().wrapping_add(1);
+        imp.thumb_generation.set(thumb_gen);
+
+        if let Some(ref thumb) = thumbnail {
+            let is_image_thumb = matches!(
+                thumb.format,
+                tdlib::enums::ThumbnailFormat::Jpeg
+                    | tdlib::enums::ThumbnailFormat::Png
+                    | tdlib::enums::ThumbnailFormat::Webp
+            );
+            if is_image_thumb {
+                if let Some(tex) =
+                    texture_cache::get_cached_file(thumb.file.id, VIDEO_THUMB_MAX_SIZE)
+                {
+                    imp.fallback_texture.replace(Some(tex.clone()));
+                    imp.picture.set_paintable(Some(&tex));
+                    return;
+                }
+            }
+        }
+
+        let minithumb = minithumbnail
+            .as_ref()
+            .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
+        imp.fallback_texture.replace(minithumb.clone());
+        imp.picture.set_paintable(minithumb.as_ref());
+
+        let Some(thumb) = thumbnail else {
+            return;
+        };
+        let is_image_thumb = matches!(
+            thumb.format,
+            tdlib::enums::ThumbnailFormat::Jpeg
+                | tdlib::enums::ThumbnailFormat::Png
+                | tdlib::enums::ThumbnailFormat::Webp
+        );
+        if !is_image_thumb || thumb.file.id == 0 {
+            return;
+        }
+
+        let thumb_file_id = thumb.file.id;
+        if thumb.file.local.is_downloading_completed && !thumb.file.local.path.is_empty() {
+            let path = thumb.file.local.path;
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                async move {
+                    if let Some(tex) = texture_cache::load_file_texture(
+                        thumb_file_id,
+                        path,
+                        VIDEO_THUMB_MAX_SIZE,
+                    )
+                    .await
+                    {
+                        let imp = obj.imp();
+                        if imp.thumb_generation.get() == thumb_gen {
+                            imp.fallback_texture.replace(Some(tex.clone()));
+                            if imp.media_file.borrow().is_none() {
+                                imp.picture.set_paintable(Some(&tex));
+                            }
+                        }
+                    }
+                }
+            ));
         } else {
-            let minithumb = minithumbnail
-                .as_ref()
-                .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
-            imp.picture.set_paintable(minithumb.as_ref());
-
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 #[weak]
                 session,
                 async move {
-                    obj.download_video(file_id, gen, &session).await;
+                    if let Ok(file) = session.download_file(thumb_file_id).await {
+                        if obj.imp().thumb_generation.get() != thumb_gen {
+                            return;
+                        }
+                        if let Some(tex) = texture_cache::load_file_texture(
+                            thumb_file_id,
+                            file.local.path,
+                            VIDEO_THUMB_MAX_SIZE,
+                        )
+                        .await
+                        {
+                            let imp = obj.imp();
+                            if imp.thumb_generation.get() == thumb_gen {
+                                imp.fallback_texture.replace(Some(tex.clone()));
+                                if imp.media_file.borrow().is_none() {
+                                    imp.picture.set_paintable(Some(&tex));
+                                }
+                            }
+                        }
+                    }
                 }
             ));
         }
     }
 
-    async fn download_video(&self, file_id: i32, gen: u64, session: &model::ClientStateSession) {
+    async fn download_video(
+        &self,
+        file_id: i32,
+        gen: u64,
+        session: &model::ClientStateSession,
+        play_when_ready: bool,
+    ) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                if self.imp().load_generation.get() == gen {
-                    self.load_video(&file.local.path);
+                let imp = self.imp();
+                if imp.media_generation.get() == gen {
+                    imp.is_downloading.set(false);
+                    imp.local_path.replace(Some(file.local.path.clone()));
+                    let should_play = play_when_ready
+                        && (!imp.is_animation.get()
+                            || (self.is_mapped() && crate::application::autoplay_animations()));
+                    self.load_video(&file.local.path, should_play);
                 }
             }
             Err(e) => {
                 log::warn!("Failed to download a video: {e:?}");
+                let imp = self.imp();
+                if imp.media_generation.get() == gen {
+                    imp.is_downloading.set(false);
+                    self.update_overlay_controls();
+                }
             }
         }
     }
 
-    fn load_video(&self, path: &str) {
+    fn load_video(&self, path: &str, autoplay: bool) {
         let imp = self.imp();
+        let is_animation = imp.is_animation.get();
 
-        let media = gtk::MediaFile::for_filename(path);
-        media.set_muted(true);
-        media.set_loop(true);
-
-        if imp.is_animation.get() && self.is_mapped() {
-            media.play();
-        } else {
-            media.pause();
+        self.clear_media();
+        if is_animation {
+            if !self.is_mapped() || !try_acquire_feed_media_slot() {
+                return;
+            }
+            imp.holds_media_slot.set(true);
         }
 
-        if !imp.is_animation.get() {
+        let media = gtk::MediaFile::for_filename(path);
+        media.set_muted(is_animation);
+        media.set_loop(is_animation);
+
+        media.connect_playing_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.update_overlay_controls();
+            }
+        ));
+
+        media.connect_ended_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                if media.is_ended() && !obj.imp().is_animation.get() {
+                    obj.update_idle_badge();
+                    obj.update_overlay_controls();
+                }
+            }
+        ));
+
+        if !is_animation {
             media.connect_timestamp_notify(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 move |media| {
-                    let time = (media.duration() - media.timestamp()) / 1_000_000;
-                    obj.update_remaining_time(time);
+                    if media.is_playing() {
+                        let time = (media.duration() - media.timestamp()) / 1_000_000;
+                        obj.update_remaining_time(time);
+                    }
                 }
             ));
         }
 
         imp.picture.set_paintable(Some(&media));
-        imp.media_file.replace(Some(media));
+        imp.media_file.replace(Some(media.clone()));
+
+        if autoplay && self.is_mapped() {
+            media.play();
+        } else {
+            media.pause();
+        }
+        self.update_overlay_controls();
+    }
+
+    fn update_overlay_controls(&self) {
+        let imp = self.imp();
+        let is_downloading = imp.is_downloading.get();
+        let is_playing = imp
+            .media_file
+            .borrow()
+            .as_ref()
+            .map(|m| m.is_playing())
+            .unwrap_or(false);
+
+        if let Some(spinner) = imp.loading_spinner.borrow().as_ref() {
+            spinner.set_visible(is_downloading);
+        }
+        if let Some(play_btn) = imp.play_button.borrow().as_ref() {
+            play_btn.set_visible(!is_downloading && !is_playing);
+        }
+    }
+
+    fn update_idle_badge(&self) {
+        let imp = self.imp();
+        let size = imp.file_size.get();
+        let size_str = (size > 0).then(|| glib::format_size(size as u64));
+
+        if imp.is_animation.get() {
+            if let Some(s) = size_str {
+                imp.indicator.set_label(&format!("GIF • {s}"));
+            } else {
+                imp.indicator.set_label("GIF");
+            }
+        } else {
+            let dur = format_duration(imp.duration_secs.get());
+            if let Some(s) = size_str {
+                imp.indicator.set_label(&format!("{dur} • {s}"));
+            } else {
+                imp.indicator.set_label(&dur);
+            }
+        }
     }
 
     fn update_remaining_time(&self, time: i64) {
-        let imp = self.imp();
-        let time = time.max(0);
-        let seconds = time % 60;
-        let minutes = (time % (60 * 60)) / 60;
-        let hours = time / (60 * 60);
+        self.imp().indicator.set_label(&format_duration(time));
+    }
+}
 
-        if hours > 0 {
-            imp.indicator
-                .set_label(&format!("{hours}:{minutes:02}:{seconds:02}"));
-        } else {
-            imp.indicator.set_label(&format!("{minutes}:{seconds:02}"));
-        }
+fn format_duration(time: i64) -> String {
+    let time = time.max(0);
+    let seconds = time % 60;
+    let minutes = (time % (60 * 60)) / 60;
+    let hours = time / (60 * 60);
+
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }

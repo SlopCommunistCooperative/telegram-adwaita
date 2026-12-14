@@ -87,6 +87,9 @@ mod imp {
         #[template_callback]
         fn on_pressed(&self, _n_press: i32, _x: f64, _y: f64) {
             self.sticker.play_animation();
+            if self.sticker.set_id() != 0 {
+                self.sticker.open_sticker_set();
+            }
         }
     }
 }
@@ -95,6 +98,12 @@ glib::wrapper! {
     pub(crate) struct MessageSticker(ObjectSubclass<imp::MessageSticker>)
         @extends gtk::Widget, ui::MessageBase,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl MessageSticker {
+    pub(crate) fn pause_media(&self) {
+        self.imp().sticker.pause_animation();
+    }
 }
 
 impl ui::MessageBaseExt for MessageSticker {

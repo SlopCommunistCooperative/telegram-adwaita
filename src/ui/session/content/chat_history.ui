@@ -5,23 +5,39 @@
     <child>
       <object class="AdwToolbarView">
         <child type="top">
-          <object class="GtkOverlay">
+          <object class="GtkBox">
+            <property name="orientation">vertical</property>
             <child>
-              <object class="AdwHeaderBar">
-                <child type="title">
-                  <object class="AdwWindowTitle" id="window_title"/>
+              <object class="GtkOverlay">
+                <child>
+                  <object class="AdwHeaderBar">
+                    <child type="title">
+                      <object class="AdwWindowTitle" id="window_title"/>
+                    </child>
+                    <child type="end">
+                      <object class="GtkMenuButton">
+                        <property name="icon-name">view-more-symbolic</property>
+                        <property name="menu-model">chat-menu-model</property>
+                      </object>
+                    </child>
+                    <child type="end">
+                      <object class="GtkToggleButton" id="search_button">
+                        <property name="icon-name">system-search-symbolic</property>
+                        <property name="tooltip-text" translatable="yes">Search in Chat (Ctrl+F)</property>
+                      </object>
+                    </child>
+                  </object>
                 </child>
-                <child type="end">
-                  <object class="GtkMenuButton">
-                    <property name="icon-name">view-more-symbolic</property>
-                    <property name="menu-model">chat-menu-model</property>
+                <child type="overlay">
+                  <object class="PaplSnow" id="PaplSnow">
+                    <property name="sensitive">False</property>
                   </object>
                 </child>
               </object>
             </child>
-            <child type="overlay">
-              <object class="PaplSnow" id="PaplSnow">
-                <property name="sensitive">False</property>
+            <child>
+              <object class="GtkBox" id="top_bars_box">
+                <property name="orientation">vertical</property>
               </object>
             </child>
           </object>

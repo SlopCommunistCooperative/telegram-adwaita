@@ -1,4 +1,5 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -10,12 +11,79 @@ use gtk::glib;
 use crate::config;
 use crate::ui;
 
+pub(crate) const TIME_FORMAT_SYSTEM: u8 = 0;
+pub(crate) const TIME_FORMAT_24H: u8 = 1;
+pub(crate) const TIME_FORMAT_12H: u8 = 2;
+
+static TIME_FORMAT_MODE: AtomicU8 = AtomicU8::new(TIME_FORMAT_SYSTEM);
+static AUTOPLAY_ANIMATIONS: AtomicBool = AtomicBool::new(true);
+static SEND_WITH_CTRL_ENTER: AtomicBool = AtomicBool::new(false);
+
+type TimeFormatListener = Box<dyn FnMut(bool) -> bool>;
+
+thread_local! {
+    static TIME_FORMAT_LISTENERS: RefCell<Vec<TimeFormatListener>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn time_format_mode() -> u8 {
+    TIME_FORMAT_MODE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn subscribe_time_format_changed<T: IsA<glib::Object>>(
+    obj: &T,
+    f: impl Fn(&T) + 'static,
+) {
+    let weak = obj.downgrade();
+    TIME_FORMAT_LISTENERS.with(|listeners| {
+        let mut list = listeners.borrow_mut();
+        list.retain_mut(|cb| cb(false));
+        list.push(Box::new(move |invoke| {
+            let Some(obj) = weak.upgrade() else {
+                return false;
+            };
+            if invoke {
+                f(&obj);
+            }
+            true
+        }));
+    });
+}
+
+fn notify_time_format_listeners() {
+    let mut current =
+        TIME_FORMAT_LISTENERS.with(|listeners| std::mem::take(&mut *listeners.borrow_mut()));
+    current.retain_mut(|cb| cb(true));
+    TIME_FORMAT_LISTENERS.with(|listeners| {
+        let mut list = listeners.borrow_mut();
+        current.append(&mut *list);
+        *list = current;
+    });
+}
+
+pub(crate) fn autoplay_animations() -> bool {
+    AUTOPLAY_ANIMATIONS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn send_with_ctrl_enter() -> bool {
+    SEND_WITH_CTRL_ENTER.load(Ordering::Relaxed)
+}
+
+fn parse_time_format(value: &str) -> u8 {
+    match value {
+        "24h" => TIME_FORMAT_24H,
+        "12h" => TIME_FORMAT_12H,
+        _ => TIME_FORMAT_SYSTEM,
+    }
+}
+
 mod imp {
     use super::*;
 
     #[derive(Debug, Default)]
     pub(crate) struct Application {
         pub(super) window: OnceCell<glib::WeakRef<ui::Window>>,
+        pub(super) settings: OnceCell<gio::Settings>,
+        pub(super) font_scale_provider: OnceCell<gtk::CssProvider>,
     }
 
     #[glib::object_subclass]
@@ -62,7 +130,12 @@ mod imp {
 
             obj.setup_gactions();
             obj.setup_accels();
-            obj.load_color_scheme();
+            obj.setup_settings();
+        }
+
+        fn shutdown(&self) {
+            crate::model::ClientManager::shutdown_tdlib_thread();
+            self.parent_shutdown();
         }
     }
 
@@ -139,7 +212,9 @@ impl Application {
             #[weak(rename_to = app)]
             self,
             move |_, _| {
-                app.main_window().client_manager_view().add_new_client(false);
+                app.main_window()
+                    .client_manager_view()
+                    .add_new_client(false);
             }
         ));
         self.add_action(&action_new_login_production_server);
@@ -161,13 +236,77 @@ impl Application {
         self.set_accels_for_action("app.quit", &["<primary>q"]);
     }
 
-    fn load_color_scheme(&self) {
-        let style_manager = adw::StyleManager::default();
+    fn setup_settings(&self) {
+        let imp = self.imp();
         let settings = gio::Settings::new(config::APP_ID);
-        match settings.string("color-scheme").as_ref() {
+
+        Self::apply_color_scheme(&settings.string("color-scheme"));
+        TIME_FORMAT_MODE.store(
+            parse_time_format(&settings.string("time-format")),
+            Ordering::Relaxed,
+        );
+        AUTOPLAY_ANIMATIONS.store(settings.boolean("autoplay-animations"), Ordering::Relaxed);
+        SEND_WITH_CTRL_ENTER.store(settings.boolean("send-with-ctrl-enter"), Ordering::Relaxed);
+
+        let provider = gtk::CssProvider::new();
+        Self::apply_message_font_scale(&provider, settings.int("message-font-scale"));
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_USER,
+            );
+        }
+
+        settings.connect_changed(Some("color-scheme"), |settings, _| {
+            Self::apply_color_scheme(&settings.string("color-scheme"));
+        });
+        settings.connect_changed(
+            Some("message-font-scale"),
+            clone!(
+                #[weak]
+                provider,
+                move |settings, _| {
+                    Self::apply_message_font_scale(&provider, settings.int("message-font-scale"));
+                }
+            ),
+        );
+        settings.connect_changed(Some("time-format"), |settings, _| {
+            TIME_FORMAT_MODE.store(
+                parse_time_format(&settings.string("time-format")),
+                Ordering::Relaxed,
+            );
+            notify_time_format_listeners();
+        });
+        settings.connect_changed(Some("autoplay-animations"), |settings, _| {
+            AUTOPLAY_ANIMATIONS.store(settings.boolean("autoplay-animations"), Ordering::Relaxed);
+        });
+        settings.connect_changed(Some("send-with-ctrl-enter"), |settings, _| {
+            SEND_WITH_CTRL_ENTER.store(settings.boolean("send-with-ctrl-enter"), Ordering::Relaxed);
+        });
+
+        let _ = imp.font_scale_provider.set(provider);
+        let _ = imp.settings.set(settings);
+    }
+
+    fn apply_color_scheme(scheme: &str) {
+        let style_manager = adw::StyleManager::default();
+        match scheme {
             "light" => style_manager.set_color_scheme(adw::ColorScheme::ForceLight),
             "dark" => style_manager.set_color_scheme(adw::ColorScheme::ForceDark),
             _ => style_manager.set_color_scheme(adw::ColorScheme::PreferLight),
+        }
+    }
+
+    fn apply_message_font_scale(provider: &gtk::CssProvider, scale: i32) {
+        let scale = scale.clamp(75, 160);
+        if scale == 100 {
+            provider.load_from_string("");
+        } else {
+            let css = format!(
+                "messagebubble messagelabel, .message-entry textview {{ font-size: {scale}%; }}"
+            );
+            provider.load_from_string(&css);
         }
     }
 

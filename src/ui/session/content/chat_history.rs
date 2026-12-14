@@ -10,6 +10,7 @@ use adw::subclass::prelude::*;
 use futures::Future;
 use gettextrs::gettext;
 use glib::clone;
+use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 use gtk::CompositeTemplate;
@@ -36,8 +37,16 @@ mod imp {
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) view_messages_timer: RefCell<Option<glib::SourceId>>,
+        pub(super) active_topic_id: Cell<Option<i32>>,
+        pub(super) search_bar: OnceCell<ui::ChatSearchBar>,
+        pub(super) pinned_bar: OnceCell<ui::PinnedMessageBar>,
+        pub(super) forum_topics_bar: OnceCell<ui::ForumTopicsBar>,
         #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
+        #[template_child]
+        pub(super) search_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) top_bars_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) background: TemplateChild<ui::Background>,
         #[template_child]
@@ -60,6 +69,19 @@ mod imp {
             klass.install_action("chat-history.view-info", None, move |widget, _, _| {
                 widget.open_info_dialog();
             });
+            klass.install_action("chat-history.toggle-search", None, move |widget, _, _| {
+                widget.toggle_search();
+            });
+            klass.install_action("chat-history.refresh-pinned", None, move |widget, _, _| {
+                if let Some(bar) = widget.imp().pinned_bar.get() {
+                    bar.refresh();
+                }
+            });
+            klass.add_binding_action(
+                gdk::Key::f,
+                gdk::ModifierType::CONTROL_MASK,
+                "chat-history.toggle-search",
+            );
             klass.install_action("chat-history.scroll-down", None, move |widget, _, _| {
                 widget.scroll_down();
             });
@@ -138,6 +160,7 @@ mod imp {
 
             obj.setup_expressions();
             obj.setup_list_factory();
+            obj.setup_top_bars();
 
             let adj = self.list_view.vadjustment().unwrap();
             adj.connect_value_changed(clone!(#[weak] obj, move |adj| {
@@ -294,6 +317,210 @@ impl ChatHistory {
         }
     }
 
+    fn setup_top_bars(&self) {
+        let imp = self.imp();
+
+        let search_bar = ui::ChatSearchBar::new();
+        search_bar.connect_jump_to_message(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, message_id| {
+                obj.jump_to_message(message_id);
+            }
+        ));
+        search_bar
+            .search_bar()
+            .bind_property("search-mode-enabled", &*imp.search_button, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
+        imp.top_bars_box.append(&search_bar);
+        let _ = imp.search_bar.set(search_bar);
+
+        let pinned_bar = ui::PinnedMessageBar::new();
+        pinned_bar.connect_jump_to_message(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, message_id| {
+                obj.jump_to_message(message_id);
+            }
+        ));
+        imp.top_bars_box.append(&pinned_bar);
+        let _ = imp.pinned_bar.set(pinned_bar);
+
+        let forum_topics_bar = ui::ForumTopicsBar::new();
+        forum_topics_bar.connect_topic_selected(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, topic_id| {
+                obj.set_active_topic(topic_id);
+            }
+        ));
+        imp.top_bars_box.append(&forum_topics_bar);
+        let _ = imp.forum_topics_bar.set(forum_topics_bar);
+    }
+
+    fn toggle_search(&self) {
+        if let Some(search_bar) = self.imp().search_bar.get() {
+            search_bar.toggle_search_mode();
+        }
+    }
+
+    fn set_active_topic(&self, topic_id: Option<i32>) {
+        let imp = self.imp();
+        if imp.active_topic_id.get() == topic_id {
+            return;
+        }
+        imp.active_topic_id.set(topic_id);
+        let message_topic = ui::message_topic_from_id(topic_id);
+        if let Some(bar) = imp.pinned_bar.get() {
+            bar.set_topic_id(message_topic.clone());
+        }
+        if let Some(bar) = imp.search_bar.get() {
+            bar.set_topic_id(message_topic.clone());
+        }
+        imp.chat_action_bar.set_topic_id(message_topic);
+
+        if let Some(chat) = self.chat() {
+            self.load_history_for_chat(&chat, topic_id);
+        }
+    }
+
+    pub(crate) fn jump_to_message(&self, message_id: i64) {
+        let imp = self.imp();
+        if self.try_scroll_to_message_id(message_id) {
+            return;
+        }
+
+        let Some(model) = imp.model.borrow().as_ref().cloned() else {
+            return;
+        };
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            model,
+            async move {
+                obj.imp().is_loading_messages.set(true);
+                for _ in 0..5 {
+                    match model.load_older_messages(50).await {
+                        Ok(true) => {
+                            if obj.try_scroll_to_message_id(message_id) {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                obj.imp().is_loading_messages.set(false);
+            }
+        ));
+    }
+
+    fn try_scroll_to_message_id(&self, message_id: i64) -> bool {
+        let imp = self.imp();
+        let Some(model) = imp.model.borrow().as_ref().cloned() else {
+            return false;
+        };
+        let Some(model_pos) = model.find_position_by_message_id(message_id) else {
+            return false;
+        };
+        let model_len = model.n_items();
+        if model_len == 0 {
+            return false;
+        }
+        // In channels, `list_view_model` is `[sponsored..., model...]`, so after reversing,
+        // `model[model_pos]` lands at `model_len - 1 - model_pos` regardless of sponsored count.
+        let reversed_pos = model_len.saturating_sub(1).saturating_sub(model_pos);
+        self.set_sticky(false);
+        imp.list_view.scroll_to(
+            reversed_pos,
+            gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT,
+            None,
+        );
+        true
+    }
+
+    fn load_history_for_chat(&self, chat: &model::Chat, topic_id: Option<i32>) {
+        let imp = self.imp();
+        let model = model::ChatHistoryModel::new_with_topic(chat, topic_id);
+
+        // Request sponsored message, if needed
+        let list_view_model: gio::ListModel = if topic_id.is_none()
+            && matches!(chat.chat_type(), model::ChatType::Supergroup(supergroup) if supergroup.is_channel())
+        {
+            let list = gio::ListStore::new::<gio::ListModel>();
+            let sponsored_message_list = gio::ListStore::new::<model::SponsoredMessage>();
+            list.append(&sponsored_message_list);
+            self.request_sponsored_message(chat, &sponsored_message_list);
+            list.append(&model);
+            gtk::FlattenListModel::new(Some(list)).upcast()
+        } else {
+            model.clone().upcast()
+        };
+
+        imp.last_upper.set(0.0);
+        self.set_sticky(true);
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            model,
+            async move {
+                let imp = obj.imp();
+
+                imp.is_loading_messages.set(true);
+
+                let scrollbar = imp.scrolled_window.vscrollbar();
+                scrollbar.set_visible(false);
+
+                for _ in 0..3 {
+                    match model.load_older_messages(40).await {
+                        Ok(can_load_more) => {
+                            if !can_load_more {
+                                break;
+                            }
+                            let adj = imp.list_view.vadjustment().unwrap();
+                            if adj.upper() > adj.page_size() * 1.5 && model.n_items() >= 30 {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("Couldn't load initial history messages: {}", e);
+                            break;
+                        }
+                    }
+                }
+
+                scrollbar.set_visible(true);
+
+                imp.is_loading_messages.set(false);
+                obj.set_sticky(true);
+                obj.scroll_down();
+
+                glib::idle_add_local_once(clone!(
+                    #[weak]
+                    obj,
+                    move || {
+                        if obj.sticky() {
+                            obj.scroll_down();
+                        }
+                    }
+                ));
+
+                obj.flush_view_messages();
+            }
+        ));
+
+        let reversed_model = reversed_list_model::ReversedListModel::new(&list_view_model);
+        let selection = gtk::NoSelection::new(Some(reversed_model));
+        imp.list_view.set_model(Some(&selection));
+
+        imp.model.replace(Some(model));
+    }
+
     async fn show_leave_chat_dialog(&self) {
         if let Some(chat) = self.chat() {
             let dialog = adw::MessageDialog::new(
@@ -403,6 +630,20 @@ impl ChatHistory {
         }
         imp.viewed_message_ids.borrow_mut().clear();
         imp.viewed_message_ids_changed.set(false);
+        imp.active_topic_id.set(None);
+        imp.chat_action_bar.set_topic_id(None);
+
+        if let Some(bar) = imp.search_bar.get() {
+            bar.set_topic_id(None);
+            bar.set_chat(chat);
+        }
+        if let Some(bar) = imp.pinned_bar.get() {
+            bar.set_topic_id(None);
+            bar.set_chat(chat);
+        }
+        if let Some(bar) = imp.forum_topics_bar.get() {
+            bar.set_chat(chat);
+        }
 
         if let Some(chat) = chat {
             self.action_set_enabled(
@@ -418,75 +659,7 @@ impl ChatHistory {
                 },
             );
 
-            let model = model::ChatHistoryModel::new(chat);
-
-            // Request sponsored message, if needed
-            let list_view_model: gio::ListModel = if matches!(chat.chat_type(), model::ChatType::Supergroup(supergroup) if supergroup.is_channel())
-            {
-                let list = gio::ListStore::new::<gio::ListModel>();
-
-                // We need to create a list here so that we can append the sponsored message
-                // to the chat history in the GtkListView using a GtkFlattenListModel
-                let sponsored_message_list = gio::ListStore::new::<model::SponsoredMessage>();
-                list.append(&sponsored_message_list);
-                self.request_sponsored_message(chat, &sponsored_message_list);
-
-                list.append(&model);
-
-                gtk::FlattenListModel::new(Some(list)).upcast()
-            } else {
-                model.clone().upcast()
-            };
-
-            imp.last_upper.set(0.0);
-            self.set_sticky(true);
-
-            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] model, async move {
-                let imp = obj.imp();
-
-                imp.is_loading_messages.set(true);
-
-                let scrollbar = imp.scrolled_window.vscrollbar();
-                scrollbar.set_visible(false);
-
-                for _ in 0..3 {
-                    match model.load_older_messages(40).await {
-                        Ok(can_load_more) => {
-                            if !can_load_more {
-                                break;
-                            }
-                            let adj = imp.list_view.vadjustment().unwrap();
-                            if adj.upper() > adj.page_size() * 1.5 && model.n_items() >= 30 {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("Couldn't load initial history messages: {}", e);
-                            break;
-                        }
-                    }
-                }
-
-                scrollbar.set_visible(true);
-
-                imp.is_loading_messages.set(false);
-                obj.set_sticky(true);
-                obj.scroll_down();
-
-                glib::idle_add_local_once(clone!(#[weak] obj, move || {
-                    if obj.sticky() {
-                        obj.scroll_down();
-                    }
-                }));
-
-                obj.flush_view_messages();
-            }));
-
-            let reversed_model = reversed_list_model::ReversedListModel::new(&list_view_model);
-            let selection = gtk::NoSelection::new(Some(reversed_model));
-            imp.list_view.set_model(Some(&selection));
-
-            imp.model.replace(Some(model));
+            self.load_history_for_chat(chat, None);
 
             perform_chat_action(chat, tdlib::functions::open_chat);
         }

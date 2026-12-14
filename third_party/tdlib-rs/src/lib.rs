@@ -32,7 +32,12 @@ pub fn create_client() -> i32 {
 /// Note that to start receiving updates for a client you need to send
 /// at least a request with it first.
 pub fn receive() -> Option<(Update, i32)> {
-    let response = tdjson::receive(2.0);
+    receive_timeout(2.0)
+}
+
+/// Receive a single update or response from TdLib with a configurable timeout (seconds).
+pub fn receive_timeout(timeout: f64) -> Option<(Update, i32)> {
+    let response = tdjson::receive(timeout);
     if let Some(response_str) = response {
         let response: Value = match serde_json::from_str(&response_str) {
             Ok(v) => v,

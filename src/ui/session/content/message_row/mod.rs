@@ -1,16 +1,22 @@
+pub(crate) mod audio;
 mod base;
 mod bubble;
 mod document;
 mod indicators;
+pub(crate) mod interactive;
 mod label;
 mod location;
 mod media_picture;
 mod photo;
+pub(crate) mod poll;
+pub(crate) mod reactions;
 mod reply;
 mod sticker;
 mod text;
 mod venue;
 mod video;
+pub(crate) mod video_note;
+pub(crate) mod voice_note;
 
 use std::any::TypeId;
 use std::cell::RefCell;
@@ -25,6 +31,7 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+pub(crate) use self::audio::MessageAudio;
 pub(crate) use self::base::MessageBase;
 pub(crate) use self::base::MessageBaseExt;
 pub(crate) use self::base::MessageBaseImpl;
@@ -32,15 +39,22 @@ pub(crate) use self::bubble::MessageBubble;
 pub(crate) use self::document::MessageDocument;
 pub(crate) use self::document::StatusIndicator as MessageDocumentStatusIndicator;
 pub(crate) use self::indicators::MessageIndicators;
+pub(crate) use self::interactive::MessageChecklist;
+pub(crate) use self::interactive::MessageContact;
+pub(crate) use self::interactive::MessageDice;
 pub(crate) use self::label::MessageLabel;
 pub(crate) use self::location::MessageLocation;
 pub(crate) use self::media_picture::MediaPicture;
 pub(crate) use self::photo::MessagePhoto;
+pub(crate) use self::poll::MessagePoll;
+pub(crate) use self::reactions::MessageReactionsBar;
 pub(crate) use self::reply::MessageReply;
 pub(crate) use self::sticker::MessageSticker;
 pub(crate) use self::text::MessageText;
 pub(crate) use self::venue::MessageVenue;
 pub(crate) use self::video::MessageVideo;
+pub(crate) use self::video_note::MessageVideoNote;
+pub(crate) use self::voice_note::MessageVoiceNote;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -76,6 +90,21 @@ mod imp {
 
             klass.install_action("message-row.reply", None, move |widget, _, _| {
                 widget.reply()
+            });
+            klass.install_action("message-row.react", None, move |widget, _, _| {
+                widget.open_reaction_picker()
+            });
+            klass.install_action("message-row.forward", None, move |widget, _, _| {
+                widget.forward()
+            });
+            klass.install_action("message-row.copy-text", None, move |widget, _, _| {
+                widget.copy_text()
+            });
+            klass.install_action("message-row.copy-link", None, move |widget, _, _| {
+                widget.copy_link()
+            });
+            klass.install_action("message-row.pin", None, move |widget, _, _| {
+                widget.pin_message()
             });
             klass.install_action("message-row.edit", None, move |widget, _, _| widget.edit());
             klass.install_action("message-row.revoke-delete", None, move |widget, _, _| {
@@ -151,14 +180,9 @@ impl Row {
     }
 
     pub(crate) fn pause_media(&self) {
-        if let Some(video) = self
-            .imp()
-            .content
-            .borrow()
-            .as_ref()
-            .and_then(|w| w.downcast_ref::<ui::MessageVideo>())
-        {
-            video.pause_media();
+        let content = self.imp().content.borrow().clone();
+        if let Some(content) = content {
+            pause_content_widget(&content);
         }
     }
 
@@ -221,6 +245,79 @@ impl Row {
     fn edit(&self) {
         if let Ok(message) = self.message().downcast::<model::Message>() {
             let _ = self.activate_action("chat-history.edit", Some(&message.id().to_variant()));
+        }
+    }
+
+    fn open_reaction_picker(&self) {
+        let content = self.imp().content.borrow().clone();
+        if let Some(widget) = content {
+            if let Some(bubble) = find_message_bubble(&widget) {
+                bubble.open_reaction_picker();
+            }
+        }
+    }
+
+    fn forward(&self) {
+        if let Ok(message) = self.message().downcast::<model::Message>() {
+            let chat = message.chat_();
+            let dialog = ui::ForwardDialog::new(&chat, message.id());
+            dialog.present(Some(self));
+        }
+    }
+
+    fn copy_text(&self) {
+        if let Ok(message) = self.message().downcast::<model::Message>() {
+            if let Some(text) = message.plain_text() {
+                self.clipboard().set_text(&text);
+                utils::show_toast(self, gettext("Message copied to clipboard"));
+            }
+        }
+    }
+
+    fn copy_link(&self) {
+        if let Ok(message) = self.message().downcast::<model::Message>() {
+            let chat = message.chat_();
+            let message_id = message.id();
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                async move {
+                    ui::copy_message_link(&chat, message_id, &obj).await;
+                }
+            ));
+        }
+    }
+
+    fn pin_message(&self) {
+        if let Ok(message) = self.message().downcast::<model::Message>() {
+            let chat = message.chat_();
+            let chat_id = chat.id();
+            let message_id = message.id();
+            let client_id = chat.session_().client_().id();
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                async move {
+                    match tdlib::functions::pin_chat_message(
+                        chat_id,
+                        message_id,
+                        false,
+                        false,
+                        client_id,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            utils::show_toast(&obj, gettext("Message pinned"));
+                            let _ = obj.activate_action("chat-history.refresh-pinned", None);
+                        }
+                        Err(e) => {
+                            log::warn!("Failed to pin message {message_id}: {e:?}");
+                            utils::show_toast(&obj, gettext("Failed to pin message"));
+                        }
+                    }
+                }
+            ));
         }
     }
 
@@ -403,7 +500,20 @@ impl Row {
             .borrow()
             .as_ref()
             .and_then(|m| m.downcast_ref::<model::Message>())
+            .cloned()
         {
+            let has_bubble = self
+                .imp()
+                .content
+                .borrow()
+                .as_ref()
+                .and_then(find_message_bubble)
+                .is_some();
+            self.action_set_enabled("message-row.react", has_bubble);
+            self.action_set_enabled("message-row.forward", message.can_be_forwarded_cached());
+            self.action_set_enabled("message-row.copy-text", message.plain_text().is_some());
+            self.action_set_enabled("message-row.copy-link", message.can_get_link_cached());
+            self.action_set_enabled("message-row.pin", message.can_be_pinned_cached());
             self.action_set_enabled(
                 "message-row.delete",
                 message.can_be_deleted_only_for_self_cached(),
@@ -413,6 +523,11 @@ impl Row {
                 message.can_be_deleted_for_all_users_cached(),
             );
         } else {
+            self.action_set_enabled("message-row.react", false);
+            self.action_set_enabled("message-row.forward", false);
+            self.action_set_enabled("message-row.copy-text", false);
+            self.action_set_enabled("message-row.copy-link", false);
+            self.action_set_enabled("message-row.pin", false);
             self.action_set_enabled("message-row.delete", false);
             self.action_set_enabled("message-row.revoke-delete", false);
         }
@@ -429,8 +544,29 @@ impl Row {
             };
 
             match message_.content().0 {
-                MessageAnimation(_) => {
+                MessageAnimation(_) | MessageVideo(_) => {
                     self.update_specific_content::<_, ui::MessageVideo>(message_);
+                }
+                MessageVoiceNote(_) => {
+                    self.update_specific_content::<_, ui::MessageVoiceNote>(message_);
+                }
+                MessageVideoNote(_) => {
+                    self.update_specific_content::<_, ui::MessageVideoNote>(message_);
+                }
+                MessageAudio(_) => {
+                    self.update_specific_content::<_, ui::MessageAudio>(message_);
+                }
+                MessagePoll(_) => {
+                    self.update_specific_content::<_, ui::MessagePoll>(message_);
+                }
+                MessageChecklist(_) => {
+                    self.update_specific_content::<_, ui::MessageChecklist>(message_);
+                }
+                MessageContact(_) => {
+                    self.update_specific_content::<_, ui::MessageContact>(message_);
+                }
+                MessageDice(_) => {
+                    self.update_specific_content::<_, ui::MessageDice>(message_);
                 }
                 MessageAnimatedEmoji(data)
                     if data
@@ -442,6 +578,7 @@ impl Row {
                                 s.format,
                                 tdlib::enums::StickerFormat::Webp
                                     | tdlib::enums::StickerFormat::Tgs
+                                    | tdlib::enums::StickerFormat::Webm
                             )
                         })
                         .unwrap_or_default() =>
@@ -457,7 +594,9 @@ impl Row {
                 MessageSticker(data)
                     if matches!(
                         data.sticker.format,
-                        tdlib::enums::StickerFormat::Webp | tdlib::enums::StickerFormat::Tgs
+                        tdlib::enums::StickerFormat::Webp
+                            | tdlib::enums::StickerFormat::Tgs
+                            | tdlib::enums::StickerFormat::Webm
                     ) =>
                 {
                     self.update_specific_content::<_, ui::MessageSticker>(message_);
@@ -502,9 +641,7 @@ impl Row {
         }
 
         if let Some(old_content) = content_ref.as_ref() {
-            if let Some(video) = old_content.downcast_ref::<ui::MessageVideo>() {
-                video.pause_media();
-            }
+            pause_content_widget(old_content);
             old_content.set_visible(false);
         }
 
@@ -530,6 +667,34 @@ impl Row {
 
         *content_ref = Some(widget);
     }
+}
+
+fn pause_content_widget(widget: &gtk::Widget) {
+    if let Some(video) = widget.downcast_ref::<ui::MessageVideo>() {
+        video.pause_media();
+    } else if let Some(voice) = widget.downcast_ref::<ui::MessageVoiceNote>() {
+        voice.pause_media();
+    } else if let Some(vnote) = widget.downcast_ref::<ui::MessageVideoNote>() {
+        vnote.pause_media();
+    } else if let Some(audio) = widget.downcast_ref::<ui::MessageAudio>() {
+        audio.pause_media();
+    } else if let Some(sticker) = widget.downcast_ref::<ui::MessageSticker>() {
+        sticker.pause_media();
+    }
+}
+
+fn find_message_bubble(widget: &gtk::Widget) -> Option<ui::MessageBubble> {
+    if let Some(bubble) = widget.downcast_ref::<ui::MessageBubble>() {
+        return Some(bubble.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_message_bubble(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 fn can_send_messages_in_chat(chat: &model::Chat) -> bool {

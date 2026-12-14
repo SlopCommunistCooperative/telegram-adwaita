@@ -5,6 +5,7 @@ use std::hash::Hasher;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
+use glib::clone;
 use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
@@ -33,6 +34,9 @@ mod imp {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) sender_binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) reply_widget: RefCell<Option<ui::MessageReply>>,
+        pub(super) current_message: glib::WeakRef<model::Message>,
+        pub(super) reactions_handler: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) reactions_bar: RefCell<Option<ui::MessageReactionsBar>>,
         #[template_child]
         pub(super) box_: TemplateChild<gtk::Box>,
         #[template_child]
@@ -95,6 +99,14 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let (Some(msg), Some(hid)) =
+                (self.current_message.upgrade(), self.reactions_handler.take())
+            {
+                msg.interaction_info().disconnect(hid);
+            }
+            if let Some(bar) = self.reactions_bar.take() {
+                bar.set_message(None);
+            }
             utils::unparent_children(&*self.obj());
         }
     }
@@ -225,6 +237,61 @@ impl MessageBubble {
             imp.sender_label.set_label("");
             imp.sender_label.set_visible(false);
         }
+
+        // Lazy reactions bar: do NOT allocate FlowBox/widgets on messages with 0 reactions.
+        if let (Some(old_msg), Some(hid)) = (
+            imp.current_message.upgrade(),
+            imp.reactions_handler.take(),
+        ) {
+            old_msg.interaction_info().disconnect(hid);
+        }
+        imp.current_message.set(Some(message));
+
+        if message.interaction_info().has_reactions() {
+            let bar = self.ensure_reactions_bar();
+            bar.set_message(Some(message));
+        } else {
+            if let Some(bar) = imp.reactions_bar.borrow().clone() {
+                bar.set_message(None);
+            }
+            let hid = message.interaction_info().connect_reactions_changed(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[weak]
+                message,
+                move |_| {
+                    if obj.imp().current_message.upgrade().as_ref() == Some(&message)
+                        && message.interaction_info().has_reactions()
+                    {
+                        let bar = obj.ensure_reactions_bar();
+                        bar.set_message(Some(&message));
+                    }
+                }
+            ));
+            imp.reactions_handler.replace(Some(hid));
+        }
+    }
+
+    fn ensure_reactions_bar(&self) -> ui::MessageReactionsBar {
+        let imp = self.imp();
+        let mut cached = imp.reactions_bar.borrow_mut();
+        if let Some(bar) = cached.clone() {
+            bar
+        } else {
+            let bar = ui::MessageReactionsBar::new();
+            imp.box_.append(&bar);
+            *cached = Some(bar.clone());
+            bar
+        }
+    }
+
+    pub(crate) fn open_reaction_picker(&self) {
+        let Some(message) = self.imp().current_message.upgrade() else {
+            return;
+        };
+        let bar = self.ensure_reactions_bar();
+        bar.set_message(Some(&message));
+        bar.open_picker();
     }
 
     pub(crate) fn update_from_sponsored_message(
@@ -256,6 +323,19 @@ impl MessageBubble {
         self.update_sender_color(Some(label_hash));
 
         imp.sender_label.set_visible(true);
+
+        if let (Some(old_msg), Some(hid)) = (
+            imp.current_message.upgrade(),
+            imp.reactions_handler.take(),
+        ) {
+            old_msg.interaction_info().disconnect(hid);
+        }
+        imp.current_message.set(None);
+
+        let bar = imp.reactions_bar.borrow().clone();
+        if let Some(bar) = bar {
+            bar.set_message(None);
+        }
     }
 
     pub(crate) fn set_prefix(&self, prefix: Option<&gtk::Widget>) {

@@ -1,23 +1,21 @@
 # Функциональная спецификация Telegram Desktop (`telegram-adwaita` ↔ TDLib 1.8.61)
 
-Документ фиксирует полный разбор функциональности современного **Telegram Desktop (2025–2026)**, текущее покрытие в `telegram-adwaita` после завершения M0 и точный маппинг каждой подсистемы на **TDLib `1.8.61` (Layer 222 / `tdlib-rs 1.4.0`)** и нативный стек Linux (Rust + GTK 4 + Libadwaita).
+Документ фиксирует функциональность современного **Telegram Desktop (2025–2026)**, текущее состояние `telegram-adwaita` после M0–M3, привязку к референсной TDLib-кодовой базе **Unigram (`v13.4.1`, `../_tg-refs/Unigram`)** и точный маппинг на **TDLib `1.8.61` (Layer 222 / `tdlib-rs 1.4.0`)** и нативный стек Linux (Rust + GTK 4 + Libadwaita).
 
-> **Принцип разработки:** сначала — быстрый каркас (90–120 FPS) и функциональный паритет с Telegram Desktop; визуальный редизайн отложен на поздний этап (см. [PLAN.md](../PLAN.md)).
+> **Принцип разработки:** сначала — быстрый каркас (90–120 FPS) и функциональный паритет с Telegram Desktop/Unigram; визуальный редизайн отложен на этап M7 (см. [PLAN.md](../PLAN.md)).
 
 ---
 
-## 1. Сводная матрица покрытия (Текущее состояние vs Telegram Desktop)
+## 1. Сводная матрица покрытия (Текущее состояние vs Telegram Desktop / Unigram)
 
-| Подсистема | Текущее состояние в `telegram-adwaita` | Целевое состояние (Telegram Desktop) | Приоритет |
+| Подсистема | Текущее состояние в `telegram-adwaita` | Целевое состояние | Этап |
 |---|---|---|---|
-| **Настройки** | 2 свитча темы + кнопка «Очистить кэш» (`preferences_window.blp`) | Полноценные разделы: Профиль, Уведомления, Приватность/2FA/Сессии, Данные/Прокси, Папки, Язык, Интерфейс, Устройства | **M2** |
-| **Базовые сообщения и медиа** | Текст (базовый), фото, GIF, документы, стикеры WebP, карты (заглушка); **видео закомментировано** | Видео, голосовые, видеокружки, аудио, альбомы, просмотрщик медиа, реакции, пины, форумы/топики, опросы, чек-листы, спойлеры/цитаты/код | **M3** |
-| **Стикеры и Emoji** | Системный `GtkEmojiChooser` + WebP-стикеры; TGS/WebM — иконка-заглушка; Custom Emoji не рендерятся | TGS (`rlottie`/`thorvg`), WebM (VP9 alpha), Custom Emoji в тексте и реакциях, единый пикер Emoji/Custom/Stickers/GIF, наборы стикеров | **M3** |
-| **Боты и Mini Apps** | Только текст/паблики; клавиатуры, команды, inline и WebApp отсутствуют | Команды `/start` и меню, Inline- и Reply-клавиатуры, `@bot` inline-запросы, Deep Links, Web Apps (`WebKitGTK 6.0`), Attach Menu | **M4** |
-| **Истории (Stories)** | Не поддерживаются (`MessageReplyTo::Story` вызывает `unimplemented!()`) | Лента историй, полноэкранный просмотрщик, реакции/ответы, публикация, альбомы историй, Live Stories | **M5** |
-| **Подарки (Gifts)** | Не поддерживаются (более того, в `tdlib-rs 1.4.0` ломают десериализацию по `missing field background`) | Отображение обычных и коллекционных подарков, каталог/отправка, апгрейд/конвертация в звёзды, витрина и коллекции в профиле | **M5** |
-| **Telegram Stars и Premium** | Не поддерживаются (`MessagePaidMedia` → «Unsupported») | Контент за звёзды (`PaidMedia`), платные реакции/сообщения, баланс/транзакции Stars, расшифровка голосовых, перевод, статусы, бусты | **M5** |
-| **Звонки и видеочаты** | Не поддерживаются (только сервисная строка `MessageCall`) | 1-on-1 аудио/видеозвонки (E2E), групповые видеочаты, шаринг экрана (Wayland/PipeWire), выбор устройств | **M6** |
+| **Настройки** | ✅ Модульный `Adw.PreferencesDialog` (`account`, `appearance`, `notifications`, `privacy`, `security_devices`, `data`, `proxy`, `folders`) | Полный паритет (+ раздел Stars в M5.1, медиаустройства в M6) | **M2 ✅** |
+| **Базовые сообщения, медиа и ядро TDLib** | Видео/голос/кружки/аудио, `MediaViewer`, реакции, пины, поиск, форумы, опросы/чек-листы/контакты/кости, спойлеры/цитаты/код | Добить: `openChat`/`closeChat`, батч-проверка файлов, альбомы (`media_album_id`), глобальный `MediaPlaybackService` + запись голоса, мультивыбор, расширенный `ChatInfoWindow` | **M3 ✅ → M3.5 🔄** |
+| **Стикеры и Emoji** | Единый пикер Emoji/Stickers/GIF, кэш Custom Emoji, WebP/WebM; TGS пока через static thumbnail | Анимированные TGS (нативный Rust Lottie-декодер по аналогии с `Unigram/Telegram.Rust` `tlottie`), автопауза вне экрана | **M3 ✅ → M3.5 🔄** |
+| **Боты, Deep Links и Mini Apps** | Только текст/паблики; клавиатуры, команды, inline, deep links и WebApp отсутствуют | **M4.1** `LinkHandler` (`getInternalLinkType`) → **M4.2** Команды `/start`, Inline/Reply клавиатуры + `ChooseChatsDialog` → **M4.3** `@bot` inline → **M4.4** Mini Apps (`webkit6`, JS Bridge по `WebAppWindow.xaml.cs`) | **M4 🔜** |
+| **Stars, Premium, Подарки и Истории** | `MessagePaidMedia` / `MessageGift` / `MessageStory` не рендерятся | **M5.1** Общий `PaymentFormDialog`, Stars, `PaidMedia`, платные реакции/ЛС, розыгрыши → **M5.2** Premium (перевод, `recognizeSpeech`, `EmojiStatus`, бусты, суммаризация) → **M5.3** Gifts & Collectibles → **M5.4** Stories (`StoryViewer` + `StoryArea`) | **M5 📋** |
+| **Звонки и видеочаты** | Только сервисная строка `MessageCall` | Чёткое разделение как в Unigram (`Services/Calls/*`): Rust TDLib-сигналинг + `ntgcalls`/`tgcalls` (`calls`) + PipeWire + `ashpd` (Wayland) | **M6 📋** |
 
 ---
 

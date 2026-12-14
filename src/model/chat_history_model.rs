@@ -27,6 +27,7 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct ChatHistoryModel {
         pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) topic_id: Cell<Option<i32>>,
         pub(super) is_loading: Cell<bool>,
         pub(super) list: RefCell<VecDeque<model::ChatHistoryItem>>,
     }
@@ -84,11 +85,20 @@ glib::wrapper! {
 
 impl ChatHistoryModel {
     pub(crate) fn new(chat: &model::Chat) -> Self {
+        Self::new_with_topic(chat, None)
+    }
+
+    pub(crate) fn new_with_topic(chat: &model::Chat, topic_id: Option<i32>) -> Self {
         let obj: ChatHistoryModel = glib::Object::new();
 
         obj.imp().chat.set(Some(chat));
+        obj.imp().topic_id.set(topic_id);
 
         chat.connect_new_message(clone!(#[weak] obj, move |_, message| {
+            let active_topic = obj.imp().topic_id.get();
+            if active_topic.is_some() && message.forum_topic_id() != active_topic {
+                return;
+            }
             obj.push_front(message);
         }));
         chat.connect_deleted_message(clone!(#[weak] obj, move |_, message| {
@@ -96,6 +106,15 @@ impl ChatHistoryModel {
         }));
 
         obj
+    }
+
+    pub(crate) fn find_position_by_message_id(&self, message_id: i64) -> Option<u32> {
+        self.imp()
+            .list
+            .borrow()
+            .iter()
+            .position(|item| item.message().map(|m| m.id()) == Some(message_id))
+            .map(|idx| idx as u32)
     }
 
     /// Loads older messages from this chat history.
@@ -119,7 +138,14 @@ impl ChatHistoryModel {
 
         imp.is_loading.set(true);
 
-        let result = self.chat().get_chat_history(oldest_message_id, limit).await;
+        let result = match imp.topic_id.get() {
+            Some(topic_id) => {
+                self.chat()
+                    .get_forum_topic_history(topic_id, oldest_message_id, limit)
+                    .await
+            }
+            None => self.chat().get_chat_history(oldest_message_id, limit).await,
+        };
 
         imp.is_loading.set(false);
 
@@ -269,25 +295,25 @@ impl ChatHistoryModel {
             // The elements in this list are ordered. While the day dividers are ordered
             // only by their date time, the messages are additionally sorted by their id. We
             // can exploit this by applying a binary search.
-            let index = list
-                .binary_search_by(|m| match m.type_() {
-                    model::ChatHistoryItemType::Message(other_message) => {
-                        message.id().cmp(&other_message.id())
+            let Ok(index) = list.binary_search_by(|m| match m.type_() {
+                model::ChatHistoryItemType::Message(other_message) => {
+                    message.id().cmp(&other_message.id())
+                }
+                model::ChatHistoryItemType::DayDivider(date_time) => {
+                    let ordering = glib::DateTime::from_unix_utc(message.date() as i64)
+                        .unwrap()
+                        .cmp(date_time);
+                    if let Ordering::Equal = ordering {
+                        // We found the day divider of the message. Therefore, the message
+                        // must be among the following elements.
+                        Ordering::Greater
+                    } else {
+                        ordering
                     }
-                    model::ChatHistoryItemType::DayDivider(date_time) => {
-                        let ordering = glib::DateTime::from_unix_utc(message.date() as i64)
-                            .unwrap()
-                            .cmp(date_time);
-                        if let Ordering::Equal = ordering {
-                            // We found the day divider of the message. Therefore, the message
-                            // must be among the following elements.
-                            Ordering::Greater
-                        } else {
-                            ordering
-                        }
-                    }
-                })
-                .unwrap();
+                }
+            }) else {
+                return;
+            };
 
             list.remove(index);
             index as u32

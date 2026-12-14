@@ -77,7 +77,12 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
 
-            self.obj().create_signal_groups();
+            let obj = self.obj();
+            obj.create_signal_groups();
+            crate::application::subscribe_time_format_changed(&*obj, |indicators| {
+                indicators.update_message_info();
+                indicators.notify_parent_label();
+            });
         }
 
         fn dispose(&self) {
