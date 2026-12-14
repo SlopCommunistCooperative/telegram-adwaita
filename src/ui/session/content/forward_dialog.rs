@@ -12,6 +12,7 @@ use gtk::gio;
 use gtk::glib;
 
 use crate::i18n::gettext_f;
+use crate::i18n::ngettext_f;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -25,6 +26,7 @@ mod imp {
         pub(super) message_ids: RefCell<Vec<i64>>,
         pub(super) is_forwarding: Cell<bool>,
         pub(super) toast_overlay: OnceCell<adw::ToastOverlay>,
+        pub(super) window_title: OnceCell<adw::WindowTitle>,
         pub(super) search_entry: OnceCell<gtk::SearchEntry>,
         pub(super) filter: OnceCell<gtk::CustomFilter>,
         pub(super) list_view: OnceCell<gtk::ListView>,
@@ -72,10 +74,12 @@ impl ForwardDialog {
         let obj: Self = glib::Object::new();
         let imp = obj.imp();
 
-        if message_ids.len() > 1 {
-            obj.set_title(&gettext("Forward Messages"));
-        } else {
-            obj.set_title(&gettext("Forward Message"));
+        let message_ids = normalize_forward_message_ids(message_ids);
+        let (title, subtitle) = format_forward_title(message_ids.len());
+        obj.set_title(&title);
+        if let Some(window_title) = imp.window_title.get() {
+            window_title.set_title(&title);
+            window_title.set_subtitle(&subtitle);
         }
 
         imp.from_chat.set(Some(from_chat));
@@ -96,6 +100,8 @@ impl ForwardDialog {
         let toolbar_view = adw::ToolbarView::new();
 
         let header_bar = adw::HeaderBar::new();
+        let window_title = adw::WindowTitle::new(&gettext("Forward Message"), "");
+        header_bar.set_title_widget(Some(&window_title));
         toolbar_view.add_top_bar(&header_bar);
 
         let search_entry = gtk::SearchEntry::builder()
@@ -237,6 +243,7 @@ impl ForwardDialog {
         self.set_child(Some(&toast_overlay));
 
         imp.toast_overlay.set(toast_overlay).unwrap();
+        imp.window_title.set(window_title).unwrap();
         imp.search_entry.set(search_entry).unwrap();
         imp.filter.set(filter).unwrap();
         imp.list_view.set(list_view).unwrap();
@@ -273,7 +280,7 @@ impl ForwardDialog {
             imp.is_forwarding.set(false);
             return;
         };
-        let message_ids = imp.message_ids.borrow().clone();
+        let message_ids = normalize_forward_message_ids(imp.message_ids.borrow().clone());
         if message_ids.is_empty() {
             imp.is_forwarding.set(false);
             self.close();
@@ -396,5 +403,53 @@ fn show_toast_if_available(widget: &impl IsA<gtk::Widget>, title: &str) {
                 .priority(adw::ToastPriority::High)
                 .build(),
         );
+    }
+}
+
+/// Sorts message IDs ascending (oldest-first, matching Telegram behavior) and removes duplicates.
+pub(crate) fn normalize_forward_message_ids(mut message_ids: Vec<i64>) -> Vec<i64> {
+    message_ids.sort_unstable();
+    message_ids.dedup();
+    message_ids
+}
+
+/// Formats the header `(title, subtitle)` for forwarding `count` messages.
+pub(crate) fn format_forward_title(count: usize) -> (String, String) {
+    if count > 1 {
+        let title = ngettext_f(
+            "Forward {count} message",
+            "Forward {count} messages",
+            count as u32,
+            &[("count", &count.to_string())],
+        );
+        (title, gettext("Choose a chat"))
+    } else {
+        (gettext("Forward Message"), String::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_forward_ids_sorts_ascending_and_dedups() {
+        assert_eq!(normalize_forward_message_ids(vec![]), Vec::<i64>::new());
+        assert_eq!(normalize_forward_message_ids(vec![42]), vec![42]);
+        assert_eq!(
+            normalize_forward_message_ids(vec![300, 100, 200, 100, 300]),
+            vec![100, 200, 300]
+        );
+    }
+
+    #[test]
+    fn format_forward_title_handles_single_and_multiple() {
+        let (title_one, sub_one) = format_forward_title(1);
+        assert_eq!(title_one, "Forward Message");
+        assert!(sub_one.is_empty());
+
+        let (title_many, sub_many) = format_forward_title(4);
+        assert_eq!(title_many, "Forward 4 messages");
+        assert!(!sub_many.is_empty());
     }
 }

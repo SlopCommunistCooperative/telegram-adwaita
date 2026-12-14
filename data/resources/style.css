@@ -548,3 +548,25 @@ window.media-viewer {
   color: white;
 }
 
+/* M3.5: Multi-select messages mode & bulk action bar */
+.chat-history-item-container {
+  border-radius: 9px;
+  padding: 2px 4px;
+  transition: background-color 150ms ease;
+}
+
+.selected-message {
+  background-color: alpha(@accent_bg_color, 0.18);
+  border-radius: 9px;
+}
+
+.chat-history-item-container.selected-message:hover {
+  background-color: alpha(@accent_bg_color, 0.24);
+}
+
+.selection-action-bar {
+  background-color: @window_bg_color;
+  border-top: 1px solid alpha(currentColor, 0.12);
+  padding: 8px 12px;
+}
+
