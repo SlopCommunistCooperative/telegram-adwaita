@@ -1,47 +1,174 @@
 <h1 align="center">
-  <img src="data/icons/io.github.mrcook1e.TelegramAdwaita.svg" alt="Telegram Adwaita" width="192" height="192"/>
+  <img src="data/icons/io.github.mrcook1e.TelegramAdwaita.svg" alt="Telegram Adwaita" width="160" height="160"/>
   <br>
   Telegram Adwaita
 </h1>
 
-<p align="center"><strong>A native Linux Telegram client built with Rust, GTK 4, Libadwaita, and TDLib</strong></p>
-
 <p align="center">
-  <img width="600" src="data/resources/screenshots/screenshot1.png" alt="Screenshot"/>
+  <strong>A fast, native Linux Telegram client built with Rust, GTK 4, Libadwaita, and TDLib</strong>
 </p>
 
-**Telegram Adwaita** is an actively modernized fork of [Paper Plane](https://github.com/paper-plane-developers/paper-plane) targeting **GTK 4 (`0.11`)**, **Libadwaita (`0.9`)**, and **TDLib `1.8.61+` (`tdlib-rs 1.4`)** on Linux/Wayland, aiming for 90–120 FPS performance and feature parity with Telegram Desktop.
+<p align="center">
+  <a href="#features">Features</a> •
+  <a href="#screenshots--animations">Screenshots</a> •
+  <a href="#roadmap">Roadmap</a> •
+  <a href="#build--run">Build &amp; Run</a> •
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-## Roadmap & Documentation
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/showcase/01-main-chat-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/showcase/02-main-chat-light.png">
+    <img src="docs/showcase/01-main-chat-dark.png" alt="Telegram Adwaita Main Window" width="900"/>
+  </picture>
+</p>
+
+**Telegram Adwaita** is an actively modernized fork of [Paper Plane](https://github.com/paper-plane-developers/paper-plane) targeting **GTK 4 (`0.11`)**, **Libadwaita (`0.9` / 1.8+)**, **WebKitGTK 6.0 (`webkit6`)**, and **TDLib `1.8.61` (Layer 222)** on Linux/Wayland.
+
+The goal is **90–120 FPS smooth native scrolling** with full **Telegram Desktop feature parity** — zero Electron, zero Qt bloat, pure Rust + GTK4.
+
+---
+
+## Screenshots & Animations
+
+### Live Pure-Rust TGS Lottie Stickers (`tlottie`) & Interactive UI Tour
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/showcase/anim-01-tgs-stickers-tlottie.gif" alt="Pure-Rust TGS Stickers"/><br>
+      <sub><b>Pure-Rust TGS Lottie (<code>tlottie</code> + <code>flate2</code>)</b> — off-main-thread rasterization &amp; automatic unmap pause</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/showcase/anim-02-interactive-ui-tour.gif" alt="Interactive UI Tour"/><br>
+      <sub><b>Interactive UI Tour</b> — <code>MediaPlayerBar</code>, <code>@gif</code> inline results, voice recording, live Dark ↔ Light</sub>
+    </td>
+  </tr>
+</table>
+
+### Feature Gallery
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/showcase/03-bots-keyboards-inline-dark.png" alt="Bots, Inline & Reply Keyboards"/><br>
+      <sub><b>M4 Bots &amp; Keyboards</b> — Inline keyboards (spinner/2FA/WebApp/Copy), <code>@bot</code> inline results, Reply keyboard</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/showcase/04-mini-app-webkit6-dark.png" alt="Telegram Mini App on WebKitGTK 6.0" height="360"/><br>
+      <sub><b>M4.4 Telegram Mini Apps</b> — Native WebKitGTK 6.0 host with <code>TelegramWebviewProxy</code> JS Bridge &amp; Adwaita theme sync</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/showcase/05-preferences-dialog-dark.png" alt="Preferences Dialog"/><br>
+      <sub><b>M2 Preferences</b> — 8 sections: Account, Notifications, Privacy, Devices/2FA, Storage, Proxy, Folders, Appearance</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/showcase/06-chat-profile-media-dark.png" alt="Chat Profile & Shared Media" height="360"/><br>
+      <sub><b>M3.5 Chat Profile</b> — Full user/group/channel info &amp; lazy Shared Media tabs (Media, Members, Files, Links, Audio, Voice)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/showcase/07-multiselect-voice-recording-dark.png" alt="Multi-Select & Voice Recording"/><br>
+      <sub><b>M3.5 Multi-Select &amp; Voice Recording</b> — Bulk Copy/Forward/Delete &amp; PipeWire/GStreamer Opus recording</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/showcase/02-main-chat-light.png" alt="Light Adwaita Theme"/><br>
+      <sub><b>Light Adwaita Theme</b> — Full automatic light/dark adaptation across chat, sidebar, and Mini Apps</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Features
+
+### Implemented (M0 – M4)
+
+- **Performance & Stability (M1):** LRU `TextureCache` with 100% async image decoding, `SignalListItemFactory` widget pooling, `ReversedListModel`, debounced `view_messages`, lazy `get_message_properties`, graceful TDLib shutdown, and **149 passing unit tests**.
+- **Full Settings (M2):** Multi-section `Adw.PreferencesDialog` — Profile/Account, Notifications & Sounds, Privacy & Blocklist, 2FA & Active Devices/Sessions, Data & Storage + Auto-Download, Proxy (SOCKS5 / HTTP / MTProto + ping), Chat Folders, Appearance (theme, font scale, 24h/12h, animations, Enter/Ctrl+Enter).
+- **Rich Messages, Media & Stickers (M3 & M3.5):**
+  - Photos, videos, media albums (`media_album_id` responsive collage), fullscreen `MediaViewer`, documents, polls, checklists, contacts, dice, spoilers, quotes, and code blocks.
+  - Global `MediaPlaybackService` + top `MediaPlayerBar` (`1× / 1.5× / 2×`, auto-advance), voice notes with 5-bit waveforms, video notes, audio cards, and **PipeWire/GStreamer Opus voice recording**.
+  - **Pure-Rust animated TGS stickers & Custom Emoji** (`tlottie` + `flate2`) with LRU caching and unmap pause + unified Emoji / Custom Emoji / Sticker / GIF picker.
+  - Reactions + picker, pinned messages bar, in-chat search (`Ctrl+F`), forum topics, multi-select bulk Forward/Copy/Delete, background file cache verifier, and tabbed `ChatInfoWindow` (Shared Media & Members).
+- **Bots, Deep Links & Mini Apps (M4):**
+  - Unified `tg://` & `t.me/` Deep Link router (`getInternalLinkType`).
+  - Bot `/start`, `/` command menu & autocomplete, Inline keyboards (all button types incl. callback spinner & 2FA password), Reply keyboards + `ChooseChatsDialog` (`RequestUsers` / `RequestChat`).
+  - `@bot query` inline results panel (auto list/media grid + pagination).
+  - **Telegram Mini Apps** via **WebKitGTK 6.0 (`webkit6`)** with `TelegramWebviewProxy` JS Bridge, Adwaita theme sync, Main/Secondary/Back/Settings buttons, and isolated device/secure storage.
+
+---
+
+## Roadmap
+
+We are actively looking for contributors! See [PLAN.md](PLAN.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for detailed specs and open tasks:
+
+| Milestone | Status | Scope |
+|---|---|---|
+| **M0 – M1** | ✅ Done | GTK4 `0.11` / Libadwaita `0.9` / TDLib `1.8.61` migration, crash fixes, 90–120 FPS optimizations |
+| **M2** | ✅ Done | Full Telegram Desktop-style `Adw.PreferencesDialog` (8 sections) |
+| **M3 & M3.5** | ✅ Done | Media, albums, pure-Rust TGS (`tlottie`), Custom Emoji, global player, voice recording, multi-select, chat profile |
+| **M4** | ✅ Done | Deep links, bot commands, Inline & Reply keyboards, `@bot` inline mode, WebKitGTK 6.0 Mini Apps |
+| **M5** | 🔜 Open | **Telegram Stars** & `MessagePaidMedia`, **Premium** (translate, speech-to-text, boosts, statuses), **Gifts & Collectibles**, **Stories** |
+| **M6** | 📋 Open | **1-on-1 Calls & Group Video Chats** (TDLib signaling + `ntgcalls`/`tgcalls` + PipeWire + Wayland portals) |
+| **M7** | 📋 Open | Visual polish (floating header/composer, remaining `.ui` → `.blp`, CSS media queries) |
+| **M8** | 📋 Open | Packaging & distribution (Flatpak, RPM, Arch AUR, Nix) |
+
+### Project Documentation
 
 - [PLAN.md](PLAN.md) — Master development roadmap (M0–M8)
-- [docs/PERFORMANCE_OPTIMIZATION.md](docs/PERFORMANCE_OPTIMIZATION.md) — Crash audit & 90–120 FPS optimization plan (M1)
-- [docs/TELEGRAM_DESKTOP_FEATURES.md](docs/TELEGRAM_DESKTOP_FEATURES.md) — Telegram Desktop feature parity specification (M2–M6)
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Layers, threads, caches, and GObject models
-- [docs/MIGRATION_PLAN.md](docs/MIGRATION_PLAN.md) — M0 migration record and Fedora dependencies
-- [docs/UX_DESIGN.md](docs/UX_DESIGN.md) — Visual redesign spec (deferred to M7)
+- [CONTRIBUTING.md](CONTRIBUTING.md) — How to contribute, pick up M5–M8 tasks, and run tests
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Layer architecture, threading model, and GObject models
+- [docs/TELEGRAM_DESKTOP_FEATURES.md](docs/TELEGRAM_DESKTOP_FEATURES.md) — Full TDLib feature mapping
+- [docs/PERFORMANCE_OPTIMIZATION.md](docs/PERFORMANCE_OPTIMIZATION.md) — FPS audit & optimization details
 
-## Build Instructions
+---
 
-### Prerequisites (Fedora)
+## Build & Run
 
-- Rust toolchain (`rustc`, `cargo`)
-- `meson`, `ninja`
-- `gtk4-devel`, `libadwaita-devel`
-- `libcxx`, `libcxxabi`, `llvm-libunwind` (runtime dependencies for prebuilt `libtdjson`)
-- Optional GStreamer plugins (`gstreamer1-plugins-good`, `gstreamer1-libav`) for media playback
+### Prerequisites
 
-### Configure, Build & Run
+**Fedora (43–45+):**
+```shell
+sudo dnf install rust cargo meson ninja-build \
+  gtk4-devel libadwaita-devel webkitgtk6.0-devel \
+  libcxx libcxxabi llvm-libunwind \
+  gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free pipewire-gstreamer
+```
+
+**Arch Linux:**
+```shell
+sudo pacman -S rust meson ninja gtk4 libadwaita webkitgtk-6.0 libc++ gst-plugins-base gst-plugins-good gst-plugin-pipewire
+```
+
+**Ubuntu / Debian (24.04+):**
+```shell
+sudo apt install meson ninja-build libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+  libc++1 libc++abi1 libunwind-18 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire
+```
+
+*(Note: WebKitGTK Mini Apps can be disabled with `--no-default-features` if you want a minimal build without `webkitgtk-6.0`.)*
+
+### Configure, Build & Test
 
 ```shell
 meson setup _build -Dprofile=development
 meson compile -C _build
+
+# Run unit tests (reuses meson's target dir for instant incremental runs)
+cargo test --target-dir _build/src --bins
+
+# Run the app
 ./_build/src/telegram-adwaita
 ```
 
 ### Telegram API Credentials
 
-You can supply your own Telegram API credentials from https://my.telegram.org/ either at configure time:
+Supply your own Telegram API credentials from [my.telegram.org](https://my.telegram.org/) either at configure time:
 
 ```shell
 meson setup _build -Dtg_api_id=ID -Dtg_api_hash=HASH
@@ -53,7 +180,11 @@ or at runtime via environment variables:
 TELEGRAM_API_ID=ID TELEGRAM_API_HASH=HASH ./_build/src/telegram-adwaita
 ```
 
+---
+
 ## Acknowledgments
 
 - Forked from [Paper Plane](https://github.com/paper-plane-developers/paper-plane) by Marco Melorio and contributors.
-- Architecture originally inspired by [Fractal](https://gitlab.gnome.org/GNOME/fractal) and [Telegram X](https://github.com/TGX-Android/Telegram-X).
+- TDLib client patterns referenced from [Unigram](https://github.com/UnigramDev/Unigram).
+- Pure-Rust animated `.tgs` rendering powered by [tlottie](https://github.com/dkaraush/tlottie).
+- Licensed under **GPL-3.0-or-later** — see [COPYING](COPYING).

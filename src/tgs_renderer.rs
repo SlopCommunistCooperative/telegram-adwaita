@@ -1155,29 +1155,36 @@ mod tests {
 
     #[test]
     fn rasterizes_real_telegram_tgs_fixtures_when_present() {
-        let fixtures = [
-            "/home/mrcook1e/Проекты/_tg-refs/Unigram/Telegram/Assets/Toasts/Gift.tgs",
-            "/home/mrcook1e/Проекты/_tg-refs/Unigram/Telegram/Assets/Toasts/StarsSent.tgs",
-            "/home/mrcook1e/Проекты/_tg-refs/Unigram/Telegram/Assets/Toasts/Premium.tgs",
-        ];
+        let base = std::env::var("TELEGRAM_TGS_FIXTURES_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("../_tg-refs/Unigram/Telegram/Assets"));
+        let fixtures = ["Toasts/Gift.tgs", "Toasts/StarsSent.tgs", "Toasts/Premium.tgs"];
 
-        for path in fixtures {
-            if !Path::new(path).exists() {
+        for rel in fixtures {
+            let path = base.join(rel);
+            if !path.exists() {
                 continue;
             }
-            let anim = TgsAnimation::from_tgs_file(path)
-                .unwrap_or_else(|e| panic!("real Telegram TGS `{path}` failed to parse: {e}"));
+            let anim = TgsAnimation::from_tgs_file(&path).unwrap_or_else(|e| {
+                panic!("real Telegram TGS `{}` failed to parse: {e}", path.display())
+            });
             assert!(anim.frame_count() >= 1);
             let (w, h) = anim.scaled_dimensions(160);
             let mid_frame = (anim.frame_count() / 2) as f32;
             let pixels = anim
                 .render_frame_rgba(mid_frame, w, h)
-                .unwrap_or_else(|e| panic!("real Telegram TGS `{path}` failed to render: {e}"));
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "real Telegram TGS `{}` failed to render: {e}",
+                        path.display()
+                    )
+                });
             assert_eq!(pixels.rgba.len(), (w * h * 4) as usize);
             let visible = pixels.rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
             assert!(
                 visible > 0,
-                "expected non-empty rendered pixels for real TGS `{path}`"
+                "expected non-empty rendered pixels for real TGS `{}`",
+                path.display()
             );
         }
     }

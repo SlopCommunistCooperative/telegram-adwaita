@@ -22,7 +22,11 @@ use crate::tgs_renderer::TgsAnimation;
 use crate::ui::web_app_bridge::{self, ThemePalette};
 use crate::voice_recorder;
 
-const UNIGRAM_ASSETS_DIR: &str = "/home/mrcook1e/Проекты/_tg-refs/Unigram/Telegram/Assets";
+fn tgs_assets_dir() -> PathBuf {
+    std::env::var("TELEGRAM_TGS_FIXTURES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("../_tg-refs/Unigram/Telegram/Assets"))
+}
 
 /// Entry point called from `main.rs` when `--capture-showcase <DIR>` is passed.
 pub(crate) fn run_capture_showcase(out_dir: &Path) -> anyhow::Result<()> {
@@ -129,8 +133,9 @@ pub(crate) fn run_capture_showcase(out_dir: &Path) -> anyhow::Result<()> {
 }
 
 fn load_tgs(candidates: &[&str]) -> Option<TgsAnimation> {
+    let base = tgs_assets_dir();
     for rel in candidates {
-        let p = Path::new(UNIGRAM_ASSETS_DIR).join(rel);
+        let p = base.join(rel);
         if p.exists() {
             match TgsAnimation::from_tgs_file(&p) {
                 Ok(anim) => return Some(anim),
