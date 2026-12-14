@@ -24,7 +24,6 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::gio;
 use gtk::glib;
-use gtk::prelude::*;
 
 use crate::i18n::gettext_f;
 use crate::i18n::ngettext_f;
