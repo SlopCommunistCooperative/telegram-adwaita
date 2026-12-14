@@ -1,13 +1,14 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TDLIB_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static TDLIB_THREAD: Mutex<Option<thread::JoinHandle<()>>> = Mutex::new(None);
+static ACTIVE_CLIENT_IDS: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 
 use gio::subclass::prelude::*;
 use glib::clone;
@@ -177,6 +178,9 @@ impl ClientManager {
             // `AuthorizationState::Ready` and skip the login process.
             client.clone(),
         );
+        if let Ok(mut active) = ACTIVE_CLIENT_IDS.lock() {
+            active.get_or_insert_with(HashSet::new).insert(id);
+        }
         self.items_changed(position as u32, 0, 1);
 
         client
@@ -233,6 +237,11 @@ impl ClientManager {
         let mut list = self.imp().0.borrow_mut();
         if let Some((position, _, _)) = list.swap_remove_full(&client.id()) {
             drop(list);
+            if let Ok(mut active) = ACTIVE_CLIENT_IDS.lock() {
+                if let Some(set) = active.as_mut() {
+                    set.remove(&client.id());
+                }
+            }
             self.items_changed(position as u32, 1, 0);
             self.emit_by_name::<()>("client-removed", &[&client]);
         }
@@ -292,13 +301,42 @@ impl ClientManager {
         }
     }
 
-    /// Stops and joins the background TDLib receive thread before process exit
-    /// so C++ static destructors in `libtdjson.so` never race with `td_receive()`.
+    /// Stops the background TDLib receive thread, sends `close` to all active TDLib
+    /// clients, and drains updates until each reaches `AuthorizationState::Closed`
+    /// (bounded by a short deadline) so C++ static destructors in `libtdjson.so`
+    /// never abort on live sockets during process exit.
     pub(crate) fn shutdown_tdlib_thread() {
         TDLIB_SHUTDOWN.store(true, Ordering::Release);
         let handle = TDLIB_THREAD.lock().ok().and_then(|mut slot| slot.take());
         if let Some(handle) = handle {
             let _ = handle.join();
+        }
+
+        let mut pending: HashSet<i32> = ACTIVE_CLIENT_IDS
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .unwrap_or_default();
+
+        if pending.is_empty() {
+            return;
+        }
+
+        for &client_id in &pending {
+            tdlib::send_close(client_id);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !pending.is_empty() && Instant::now() < deadline {
+            if let Some((update, client_id)) = tdlib::receive_timeout(0.05) {
+                if matches!(
+                    update,
+                    tdlib::enums::Update::AuthorizationState(state)
+                        if state.authorization_state == tdlib::enums::AuthorizationState::Closed
+                ) {
+                    pending.remove(&client_id);
+                }
+            }
         }
     }
 }

@@ -27,6 +27,12 @@ pub fn create_client() -> i32 {
     tdjson::create_client()
 }
 
+/// Sends a synchronous fire-and-forget `close` request to a TDLib client so it can
+/// tear down its network sockets and flush its database before process exit.
+pub fn send_close(client_id: i32) {
+    tdjson::send(client_id, r#"{"@type":"close"}"#.to_string());
+}
+
 /// Receive a single update or response from TdLib. If it's an update, it
 /// returns a tuple with the `Update` and the associated `client_id`.
 /// Note that to start receiving updates for a client you need to send

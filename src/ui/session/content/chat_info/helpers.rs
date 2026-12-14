@@ -398,6 +398,11 @@ pub(crate) fn open_local_file(parent: Option<&gtk::Window>, path: &str) {
     let launcher = gtk::FileLauncher::new(Some(&gio_file));
     launcher.launch(parent, gio::Cancellable::NONE, move |res| {
         if let Err(err) = res {
+            if err.matches(gtk::DialogError::Dismissed)
+                || err.matches(gio::IOErrorEnum::Cancelled)
+            {
+                return;
+            }
             log::warn!("FileLauncher failed ({err}), falling back to AppInfo");
             if let Err(fallback_err) =
                 gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE)
