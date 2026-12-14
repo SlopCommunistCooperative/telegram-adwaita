@@ -13,6 +13,7 @@ mod i18n;
 mod link_handler;
 mod media_playback;
 mod model;
+mod showcase;
 mod strings;
 mod texture_cache;
 mod tgs_renderer;
@@ -84,6 +85,17 @@ fn main() -> glib::ExitCode {
                 "ui-resources.gresource",
                 "Could not load UI gresource file",
             ));
+
+            if let Some(out_dir) = dict.lookup::<String>("capture-showcase").unwrap() {
+                let path = PathBuf::from(out_dir);
+                return match showcase::run_capture_showcase(&path) {
+                    Ok(()) => ControlFlow::Break(glib::ExitCode::SUCCESS),
+                    Err(e) => {
+                        eprintln!("Failed to capture showcase: {e:?}");
+                        ControlFlow::Break(glib::ExitCode::FAILURE)
+                    }
+                };
+            }
 
             let log_level = match dict.lookup::<String>("log-level").unwrap() {
                 Some(level) => log::Level::from_str(&level).expect("Error on parsing log-level"),
@@ -277,6 +289,15 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         glib::OptionArg::None,
         &gettext("Whether to use a test data center on first account"),
         None,
+    );
+
+    app.add_main_option(
+        "capture-showcase",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        &gettext("Render UI showcase screenshots and animations into DIR and exit"),
+        Some("DIR"),
     );
 
     app

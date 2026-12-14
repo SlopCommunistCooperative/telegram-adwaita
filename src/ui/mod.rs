@@ -33,6 +33,8 @@ pub(crate) use self::login::Password as LoginPassword;
 pub(crate) use self::login::PhoneNumber as LoginPhoneNumber;
 pub(crate) use self::login::Registration as LoginRegistration;
 #[allow(unused_imports)]
+pub(crate) use self::session::web_app_bridge;
+#[allow(unused_imports)]
 pub(crate) use self::session::web_app_window;
 pub(crate) use self::session::Background;
 pub(crate) use self::session::ChatActionBar;

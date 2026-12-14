@@ -17,6 +17,7 @@ use gtk::CompositeTemplate;
 pub(crate) use self::contacts_window::ContactsWindow;
 pub(crate) use self::contacts_window::Row as ContactRow;
 #[allow(unused_imports)]
+pub(crate) use self::content::web_app_bridge;
 pub(crate) use self::content::web_app_window;
 pub(crate) use self::content::Background;
 pub(crate) use self::content::ChatActionBar;
