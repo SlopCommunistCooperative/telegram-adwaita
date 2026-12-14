@@ -9,11 +9,13 @@ mod ui;
 mod config;
 mod expressions;
 mod i18n;
+mod media_playback;
 mod model;
 mod strings;
 mod texture_cache;
 mod types;
 mod utils;
+mod voice_recorder;
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;

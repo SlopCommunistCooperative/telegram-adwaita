@@ -9,7 +9,14 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::subclass::prelude::*;
 
+use crate::media_playback;
+use crate::media_playback::MediaKind;
+use crate::media_playback::MediaPlaybackService;
+use crate::media_playback::MediaTrack;
+use crate::media_playback::PlaybackSnapshot;
+use crate::media_playback::PlaybackSubscription;
 use crate::model;
+use crate::strings;
 use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;
@@ -22,6 +29,7 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct MessageVoiceNote {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) playback_sub: RefCell<Option<PlaybackSubscription>>,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) displayed_file_id: Cell<i32>,
         pub(super) load_generation: Cell<u64>,
@@ -29,7 +37,6 @@ mod imp {
         pub(super) duration_secs: Cell<i64>,
         pub(super) progress: Cell<f64>,
         pub(super) local_path: RefCell<Option<String>>,
-        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
         pub(super) waveform_bars: RefCell<Vec<f64>>,
 
         pub(super) message_bubble: RefCell<Option<ui::MessageBubble>>,
@@ -37,6 +44,7 @@ mod imp {
         pub(super) spinner: RefCell<Option<adw::Spinner>>,
         pub(super) waveform_area: RefCell<Option<gtk::DrawingArea>>,
         pub(super) duration_label: RefCell<Option<gtk::Label>>,
+        pub(super) speed_button: RefCell<Option<gtk::Button>>,
     }
 
     #[glib::object_subclass]
@@ -82,10 +90,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some(media) = self.media_file.take() {
-                media.pause();
-                media.clear();
-            }
+            self.playback_sub.replace(None);
             if let (Some(message), Some(handler_id)) =
                 (self.message.upgrade(), self.handler_id.take())
             {
@@ -95,10 +100,15 @@ mod imp {
     }
 
     impl WidgetImpl for MessageVoiceNote {
+        fn map(&self) {
+            self.parent_map();
+            self.obj().ensure_subscribed();
+            self.obj().sync_from_service();
+        }
+
         fn unmap(&self) {
             self.parent_unmap();
-            self.obj().clear_media();
-            self.obj().update_controls_state();
+            self.playback_sub.replace(None);
         }
     }
 
@@ -146,19 +156,40 @@ impl ui::MessageBaseExt for MessageVoiceNote {
 }
 
 impl MessageVoiceNote {
-    pub(crate) fn pause_media(&self) {
-        let media = self.imp().media_file.borrow().clone();
-        if let Some(media) = media {
-            media.pause();
-        }
-        self.update_controls_state();
+    #[cfg(test)]
+    pub(crate) fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
+        decode_waveform_bars(base64_waveform, target_bars)
     }
 
-    fn clear_media(&self) {
-        if let Some(media) = self.imp().media_file.take() {
-            media.pause();
-            media.clear();
+    /// Detaches widget playback listeners when recycled/unbound.
+    /// Audio playback itself continues in `MediaPlaybackService` so the top mini-player stays active.
+    pub(crate) fn pause_media(&self) {
+        self.imp().playback_sub.replace(None);
+    }
+
+    fn ensure_subscribed(&self) {
+        let imp = self.imp();
+        if imp.playback_sub.borrow().is_some() {
+            return;
         }
+        let sub = MediaPlaybackService::global().subscribe(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |snapshot| {
+                obj.apply_snapshot(snapshot);
+            }
+        ));
+        imp.playback_sub.replace(Some(sub));
+    }
+
+    fn sync_from_service(&self) {
+        let snapshot = MediaPlaybackService::global().snapshot();
+        self.apply_snapshot(&snapshot);
+    }
+
+    fn message_ids(&self) -> Option<(i64, i64)> {
+        let message = self.imp().message.upgrade()?;
+        Some((message.chat_().id(), message.id()))
     }
 
     fn build_ui(&self) {
@@ -242,16 +273,38 @@ impl MessageVoiceNote {
         ));
         waveform_area.add_controller(scrub_click);
 
+        let footer_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .build();
+
         let duration_label = gtk::Label::builder()
             .label("0:00")
             .xalign(0.0)
+            .hexpand(true)
             .build();
         duration_label.add_css_class("caption");
         duration_label.add_css_class("dim-label");
         duration_label.add_css_class("numeric");
 
+        let speed_button = gtk::Button::builder()
+            .label("1×")
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .tooltip_text(gettext("Playback Speed"))
+            .build();
+        speed_button.add_css_class("flat");
+        speed_button.add_css_class("caption");
+        speed_button.add_css_class("numeric");
+        speed_button.connect_clicked(|_| {
+            MediaPlaybackService::global().cycle_playback_rate();
+        });
+
+        footer_box.append(&duration_label);
+        footer_box.append(&speed_button);
+
         right_box.append(&waveform_area);
-        right_box.append(&duration_label);
+        right_box.append(&footer_box);
 
         root_box.append(&play_overlay);
         root_box.append(&right_box);
@@ -263,6 +316,7 @@ impl MessageVoiceNote {
         imp.spinner.replace(Some(spinner));
         imp.waveform_area.replace(Some(waveform_area));
         imp.duration_label.replace(Some(duration_label));
+        imp.speed_button.replace(Some(speed_button));
     }
 
     fn update_content(&self, message: &model::Message) {
@@ -290,16 +344,17 @@ impl MessageVoiceNote {
             None
         };
 
-        if file_id != 0 && imp.displayed_file_id.get() == file_id && imp.media_file.borrow().is_some()
-        {
-            self.update_controls_state();
+        if file_id != 0 && imp.displayed_file_id.get() == file_id {
+            if ready_path.is_some() {
+                imp.local_path.replace(ready_path);
+            }
+            self.sync_from_service();
             if let Some(area) = imp.waveform_area.borrow().as_ref() {
                 area.queue_draw();
             }
             return;
         }
 
-        self.clear_media();
         imp.displayed_file_id.set(file_id);
         imp.is_downloading.set(false);
         imp.progress.set(0.0);
@@ -307,8 +362,10 @@ impl MessageVoiceNote {
         imp.load_generation
             .set(imp.load_generation.get().wrapping_add(1));
 
-        self.update_time_label(0, duration_secs);
-        self.update_controls_state();
+        if self.is_mapped() {
+            self.ensure_subscribed();
+        }
+        self.sync_from_service();
         if let Some(area) = imp.waveform_area.borrow().as_ref() {
             area.queue_draw();
         }
@@ -316,15 +373,13 @@ impl MessageVoiceNote {
 
     fn toggle_play_pause(&self) {
         let imp = self.imp();
-        let media = imp.media_file.borrow().clone();
-        if let Some(media) = media {
-            if media.is_playing() {
-                media.pause();
-            } else {
-                media.play();
+        let service = MediaPlaybackService::global();
+
+        if let Some((chat_id, message_id)) = self.message_ids() {
+            if service.snapshot().is_active_message(chat_id, message_id) {
+                service.toggle_play_pause();
+                return;
             }
-            self.update_controls_state();
-            return;
         }
 
         if imp.is_downloading.get() {
@@ -333,7 +388,7 @@ impl MessageVoiceNote {
 
         let local_path = imp.local_path.borrow().clone();
         if let Some(path) = local_path {
-            self.load_and_play(&path);
+            self.play_via_service(path);
             return;
         }
 
@@ -348,7 +403,7 @@ impl MessageVoiceNote {
         let session = message.chat_().session_();
         let gen = imp.load_generation.get();
         imp.is_downloading.set(true);
-        self.update_controls_state();
+        self.sync_from_service();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -362,7 +417,7 @@ impl MessageVoiceNote {
                         if imp.load_generation.get() == gen {
                             imp.is_downloading.set(false);
                             imp.local_path.replace(Some(file.local.path.clone()));
-                            obj.load_and_play(&file.local.path);
+                            obj.play_via_service(file.local.path);
                         }
                     }
                     Err(e) => {
@@ -370,7 +425,7 @@ impl MessageVoiceNote {
                         let imp = obj.imp();
                         if imp.load_generation.get() == gen {
                             imp.is_downloading.set(false);
-                            obj.update_controls_state();
+                            obj.sync_from_service();
                         }
                     }
                 }
@@ -378,91 +433,56 @@ impl MessageVoiceNote {
         ));
     }
 
-    fn load_and_play(&self, path: &str) {
-        let imp = self.imp();
-        let media = gtk::MediaFile::for_filename(path);
-        media.set_loop(false);
+    fn play_via_service(&self, path: String) {
+        let Some(message) = self.imp().message.upgrade() else {
+            return;
+        };
+        self.ensure_subscribed();
 
-        media.connect_playing_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |_| {
-                obj.update_controls_state();
-            }
-        ));
+        let chat = message.chat_();
+        let sender = strings::message_sender(&message.sender(), true);
+        let track = MediaTrack {
+            kind: MediaKind::VoiceNote,
+            chat_id: chat.id(),
+            message_id: message.id(),
+            title: sender,
+            subtitle: gettext("Voice Message"),
+            local_path: path,
+            duration_secs: self.imp().duration_secs.get(),
+        };
 
-        media.connect_timestamp_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |media| {
-                let dur = media.duration();
-                let pos = media.timestamp();
-                let frac = if dur > 0 {
-                    (pos as f64 / dur as f64).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                obj.imp().progress.set(frac);
-                let dur_secs = if dur > 0 {
-                    dur / 1_000_000
-                } else {
-                    obj.imp().duration_secs.get()
-                };
-                obj.update_time_label(pos / 1_000_000, dur_secs);
-                if let Some(area) = obj.imp().waveform_area.borrow().as_ref() {
-                    area.queue_draw();
-                }
-            }
-        ));
-
-        media.connect_ended_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |media| {
-                if media.is_ended() {
-                    obj.imp().progress.set(0.0);
-                    let dur_secs = obj.imp().duration_secs.get();
-                    obj.update_time_label(0, dur_secs);
-                    obj.update_controls_state();
-                    if let Some(area) = obj.imp().waveform_area.borrow().as_ref() {
-                        area.queue_draw();
-                    }
-                }
-            }
-        ));
-
-        imp.media_file.replace(Some(media.clone()));
-        media.play();
-        self.update_controls_state();
+        MediaPlaybackService::global().play_audio_track(track, Some(&chat));
     }
 
     fn seek_to_fraction(&self, fraction: f64) {
-        let imp = self.imp();
-        let media = imp.media_file.borrow().clone();
-        if let Some(media) = media {
-            let dur = media.duration();
-            if dur > 0 {
-                let target = (fraction * dur as f64) as i64;
-                media.seek(target);
-                imp.progress.set(fraction);
-                if let Some(area) = imp.waveform_area.borrow().as_ref() {
-                    area.queue_draw();
-                }
+        let service = MediaPlaybackService::global();
+        if let Some((chat_id, message_id)) = self.message_ids() {
+            if service.snapshot().is_active_message(chat_id, message_id) {
+                service.seek_fraction(fraction);
+                return;
             }
-        } else {
-            self.toggle_play_pause();
         }
+        self.toggle_play_pause();
     }
 
-    fn update_controls_state(&self) {
+    fn apply_snapshot(&self, snapshot: &PlaybackSnapshot) {
         let imp = self.imp();
-        let is_downloading = imp.is_downloading.get();
-        let is_playing = imp
-            .media_file
-            .borrow()
-            .as_ref()
-            .map(|m| m.is_playing())
+        let is_active = self
+            .message_ids()
+            .map(|(cid, mid)| snapshot.is_active_message(cid, mid))
             .unwrap_or(false);
+        let is_playing = is_active && snapshot.is_playing;
+        let is_downloading = imp.is_downloading.get();
+
+        let prev_progress = imp.progress.get();
+        let next_progress = if is_active { snapshot.progress() } else { 0.0 };
+        imp.progress.set(next_progress);
+
+        if is_active {
+            self.update_time_label(snapshot.position_secs(), snapshot.duration_secs());
+        } else {
+            self.update_time_label(0, imp.duration_secs.get());
+        }
 
         if let Some(spinner) = imp.spinner.borrow().as_ref() {
             spinner.set_visible(is_downloading);
@@ -475,13 +495,27 @@ impl MessageVoiceNote {
                 "media-playback-start-symbolic"
             });
         }
+        if let Some(speed_btn) = imp.speed_button.borrow().as_ref() {
+            speed_btn.set_visible(is_active);
+            speed_btn.set_label(media_playback::format_playback_rate(snapshot.playback_rate));
+        }
+
+        if (prev_progress - next_progress).abs() > 1e-4 {
+            if let Some(area) = imp.waveform_area.borrow().as_ref() {
+                area.queue_draw();
+            }
+        }
     }
 
     fn update_time_label(&self, pos_secs: i64, total_secs: i64) {
         let label_text = if pos_secs > 0 {
-            format!("{} / {}", format_mm_ss(pos_secs), format_mm_ss(total_secs))
+            format!(
+                "{} / {}",
+                media_playback::format_mm_ss(pos_secs),
+                media_playback::format_mm_ss(total_secs)
+            )
         } else {
-            format_mm_ss(total_secs)
+            media_playback::format_mm_ss(total_secs)
         };
         if let Some(label) = self.imp().duration_label.borrow().as_ref() {
             label.set_label(&label_text);
@@ -551,7 +585,7 @@ fn rounded_rect(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64
 }
 
 /// Unpacks TDLib's base64-encoded 5-bit packed waveform into normalized `[0.0, 1.0]` bars.
-fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
+pub(crate) fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
     if target_bars == 0 {
         return Vec::new();
     }
@@ -580,7 +614,9 @@ fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
     let mut resampled = Vec::with_capacity(target_bars);
     for b in 0..target_bars {
         let start = (b * samples.len()) / target_bars;
-        let end = (((b + 1) * samples.len()) / target_bars).max(start + 1).min(samples.len());
+        let end = (((b + 1) * samples.len()) / target_bars)
+            .max(start + 1)
+            .min(samples.len());
         let peak = samples[start..end]
             .iter()
             .copied()
@@ -588,13 +624,6 @@ fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
         resampled.push(peak.max(0.12));
     }
     resampled
-}
-
-fn format_mm_ss(seconds: i64) -> String {
-    let seconds = seconds.max(0);
-    let mins = seconds / 60;
-    let secs = seconds % 60;
-    format!("{mins}:{secs:02}")
 }
 
 #[cfg(test)]

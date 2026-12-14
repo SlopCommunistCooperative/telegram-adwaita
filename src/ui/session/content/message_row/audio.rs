@@ -9,7 +9,14 @@ use gtk::glib;
 use gtk::pango;
 use gtk::subclass::prelude::*;
 
+use crate::media_playback;
+use crate::media_playback::MediaKind;
+use crate::media_playback::MediaPlaybackService;
+use crate::media_playback::MediaTrack;
+use crate::media_playback::PlaybackSnapshot;
+use crate::media_playback::PlaybackSubscription;
 use crate::model;
+use crate::strings;
 use crate::texture_cache;
 use crate::ui;
 use crate::ui::MessageBaseExt;
@@ -23,6 +30,7 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct MessageAudio {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) playback_sub: RefCell<Option<PlaybackSubscription>>,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) displayed_file_id: Cell<i32>,
         pub(super) audio_generation: Cell<u64>,
@@ -31,8 +39,9 @@ mod imp {
         pub(super) updating_scale: Cell<bool>,
         pub(super) duration_secs: Cell<i64>,
         pub(super) file_size: Cell<i64>,
+        pub(super) track_title: RefCell<String>,
+        pub(super) track_subtitle: RefCell<String>,
         pub(super) local_path: RefCell<Option<String>>,
-        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
 
         pub(super) message_bubble: RefCell<Option<ui::MessageBubble>>,
         pub(super) cover_picture: RefCell<Option<gtk::Picture>>,
@@ -87,10 +96,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some(media) = self.media_file.take() {
-                media.pause();
-                media.clear();
-            }
+            self.playback_sub.replace(None);
             if let (Some(message), Some(handler_id)) =
                 (self.message.upgrade(), self.handler_id.take())
             {
@@ -100,10 +106,15 @@ mod imp {
     }
 
     impl WidgetImpl for MessageAudio {
+        fn map(&self) {
+            self.parent_map();
+            self.obj().ensure_subscribed();
+            self.obj().sync_from_service();
+        }
+
         fn unmap(&self) {
             self.parent_unmap();
-            self.obj().clear_media();
-            self.obj().update_controls_state();
+            self.playback_sub.replace(None);
         }
     }
 
@@ -151,19 +162,35 @@ impl ui::MessageBaseExt for MessageAudio {
 }
 
 impl MessageAudio {
+    /// Detaches widget playback listeners when recycled/unbound.
+    /// Audio playback itself continues in `MediaPlaybackService` so the top mini-player stays active.
     pub(crate) fn pause_media(&self) {
-        let media = self.imp().media_file.borrow().clone();
-        if let Some(media) = media {
-            media.pause();
-        }
-        self.update_controls_state();
+        self.imp().playback_sub.replace(None);
     }
 
-    fn clear_media(&self) {
-        if let Some(media) = self.imp().media_file.take() {
-            media.pause();
-            media.clear();
+    fn ensure_subscribed(&self) {
+        let imp = self.imp();
+        if imp.playback_sub.borrow().is_some() {
+            return;
         }
+        let sub = MediaPlaybackService::global().subscribe(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |snapshot| {
+                obj.apply_snapshot(snapshot);
+            }
+        ));
+        imp.playback_sub.replace(Some(sub));
+    }
+
+    fn sync_from_service(&self) {
+        let snapshot = MediaPlaybackService::global().snapshot();
+        self.apply_snapshot(&snapshot);
+    }
+
+    fn message_ids(&self) -> Option<(i64, i64)> {
+        let message = self.imp().message.upgrade()?;
+        Some((message.chat_().id(), message.id()))
     }
 
     fn build_ui(&self) {
@@ -279,12 +306,10 @@ impl MessageAudio {
                 if imp.updating_scale.get() {
                     return;
                 }
-                let media = imp.media_file.borrow().clone();
-                if let Some(media) = media {
-                    let duration = media.duration();
-                    if duration > 0 {
-                        let target = ((scale.value().clamp(0.0, 1.0)) * duration as f64) as i64;
-                        media.seek(target);
+                let service = MediaPlaybackService::global();
+                if let Some((chat_id, message_id)) = obj.message_ids() {
+                    if service.snapshot().is_active_message(chat_id, message_id) {
+                        service.seek_fraction(scale.value().clamp(0.0, 1.0));
                     }
                 }
             }
@@ -325,9 +350,17 @@ impl MessageAudio {
         } else {
             gettext("Audio")
         };
+        imp.track_title.replace(title.clone());
         if let Some(label) = imp.title_label.borrow().as_ref() {
             label.set_label(&title);
         }
+
+        let subtitle = if !audio.performer.is_empty() {
+            audio.performer.clone()
+        } else {
+            strings::message_sender(&message.sender(), true)
+        };
+        imp.track_subtitle.replace(subtitle);
 
         if let Some(label) = imp.performer_label.borrow().as_ref() {
             if audio.performer.is_empty() {
@@ -356,22 +389,24 @@ impl MessageAudio {
             None
         };
 
-        if file_id != 0 && imp.displayed_file_id.get() == file_id && imp.media_file.borrow().is_some()
-        {
-            self.update_controls_state();
+        if file_id != 0 && imp.displayed_file_id.get() == file_id {
+            if ready_path.is_some() {
+                imp.local_path.replace(ready_path);
+            }
+            self.sync_from_service();
             return;
         }
 
-        self.clear_media();
         imp.displayed_file_id.set(file_id);
         imp.is_downloading.set(false);
         imp.local_path.replace(ready_path);
         imp.audio_generation
             .set(imp.audio_generation.get().wrapping_add(1));
 
-        self.set_scale_value(0.0, false);
-        self.update_idle_duration_label();
-        self.update_controls_state();
+        if self.is_mapped() {
+            self.ensure_subscribed();
+        }
+        self.sync_from_service();
     }
 
     fn load_album_cover(
@@ -477,15 +512,13 @@ impl MessageAudio {
 
     fn toggle_play_pause(&self) {
         let imp = self.imp();
-        let media = imp.media_file.borrow().clone();
-        if let Some(media) = media {
-            if media.is_playing() {
-                media.pause();
-            } else {
-                media.play();
+        let service = MediaPlaybackService::global();
+
+        if let Some((chat_id, message_id)) = self.message_ids() {
+            if service.snapshot().is_active_message(chat_id, message_id) {
+                service.toggle_play_pause();
+                return;
             }
-            self.update_controls_state();
-            return;
         }
 
         if imp.is_downloading.get() {
@@ -494,7 +527,7 @@ impl MessageAudio {
 
         let local_path = imp.local_path.borrow().clone();
         if let Some(path) = local_path {
-            self.load_and_play(&path);
+            self.play_via_service(path);
             return;
         }
 
@@ -509,7 +542,7 @@ impl MessageAudio {
         let session = message.chat_().session_();
         let gen = imp.audio_generation.get();
         imp.is_downloading.set(true);
-        self.update_controls_state();
+        self.sync_from_service();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -523,7 +556,7 @@ impl MessageAudio {
                         if imp.audio_generation.get() == gen {
                             imp.is_downloading.set(false);
                             imp.local_path.replace(Some(file.local.path.clone()));
-                            obj.load_and_play(&file.local.path);
+                            obj.play_via_service(file.local.path);
                         }
                     }
                     Err(e) => {
@@ -531,7 +564,7 @@ impl MessageAudio {
                         let imp = obj.imp();
                         if imp.audio_generation.get() == gen {
                             imp.is_downloading.set(false);
-                            obj.update_controls_state();
+                            obj.sync_from_service();
                         }
                     }
                 }
@@ -539,62 +572,61 @@ impl MessageAudio {
         ));
     }
 
-    fn load_and_play(&self, path: &str) {
+    fn play_via_service(&self, path: String) {
         let imp = self.imp();
-        let media = gtk::MediaFile::for_filename(path);
-        media.set_loop(false);
+        let Some(message) = imp.message.upgrade() else {
+            return;
+        };
+        self.ensure_subscribed();
 
-        media.connect_playing_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |_| {
-                obj.update_controls_state();
+        let chat = message.chat_();
+        let track = MediaTrack {
+            kind: MediaKind::Audio,
+            chat_id: chat.id(),
+            message_id: message.id(),
+            title: imp.track_title.borrow().clone(),
+            subtitle: imp.track_subtitle.borrow().clone(),
+            local_path: path,
+            duration_secs: imp.duration_secs.get(),
+        };
+
+        MediaPlaybackService::global().play_audio_track(track, Some(&chat));
+    }
+
+    fn apply_snapshot(&self, snapshot: &PlaybackSnapshot) {
+        let imp = self.imp();
+        let is_active = self
+            .message_ids()
+            .map(|(cid, mid)| snapshot.is_active_message(cid, mid))
+            .unwrap_or(false);
+        let is_playing = is_active && snapshot.is_playing;
+        let is_downloading = imp.is_downloading.get();
+
+        if is_active {
+            self.set_scale_value(snapshot.progress(), true);
+            if let Some(label) = imp.duration_label.borrow().as_ref() {
+                label.set_label(&format!(
+                    "{} / {}",
+                    media_playback::format_mm_ss(snapshot.position_secs()),
+                    media_playback::format_mm_ss(snapshot.duration_secs())
+                ));
             }
-        ));
+        } else {
+            self.set_scale_value(0.0, false);
+            self.update_idle_duration_label();
+        }
 
-        media.connect_timestamp_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |media| {
-                let dur = media.duration();
-                let pos = media.timestamp();
-                let frac = if dur > 0 {
-                    (pos as f64 / dur as f64).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                obj.set_scale_value(frac, true);
-                let dur_secs = if dur > 0 {
-                    dur / 1_000_000
-                } else {
-                    obj.imp().duration_secs.get()
-                };
-                if let Some(label) = obj.imp().duration_label.borrow().as_ref() {
-                    label.set_label(&format!(
-                        "{} / {}",
-                        format_mm_ss(pos / 1_000_000),
-                        format_mm_ss(dur_secs)
-                    ));
-                }
-            }
-        ));
-
-        media.connect_ended_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |media| {
-                if media.is_ended() {
-                    obj.set_scale_value(0.0, true);
-                    obj.update_idle_duration_label();
-                    obj.update_controls_state();
-                }
-            }
-        ));
-
-        imp.media_file.replace(Some(media.clone()));
-        self.set_scale_value(0.0, true);
-        media.play();
-        self.update_controls_state();
+        if let Some(spinner) = imp.spinner.borrow().as_ref() {
+            spinner.set_visible(is_downloading);
+        }
+        if let Some(btn) = imp.play_button.borrow().as_ref() {
+            btn.set_sensitive(!is_downloading);
+            btn.set_icon_name(if is_playing {
+                "media-playback-pause-symbolic"
+            } else {
+                "media-playback-start-symbolic"
+            });
+        }
     }
 
     fn set_scale_value(&self, value: f64, sensitive: bool) {
@@ -609,7 +641,7 @@ impl MessageAudio {
 
     fn update_idle_duration_label(&self) {
         let imp = self.imp();
-        let dur_str = format_mm_ss(imp.duration_secs.get());
+        let dur_str = media_playback::format_mm_ss(imp.duration_secs.get());
         let size = imp.file_size.get();
         let text = if size > 0 {
             format!("{dur_str} • {}", glib::format_size(size as u64))
@@ -620,34 +652,4 @@ impl MessageAudio {
             label.set_label(&text);
         }
     }
-
-    fn update_controls_state(&self) {
-        let imp = self.imp();
-        let is_downloading = imp.is_downloading.get();
-        let is_playing = imp
-            .media_file
-            .borrow()
-            .as_ref()
-            .map(|m| m.is_playing())
-            .unwrap_or(false);
-
-        if let Some(spinner) = imp.spinner.borrow().as_ref() {
-            spinner.set_visible(is_downloading);
-        }
-        if let Some(btn) = imp.play_button.borrow().as_ref() {
-            btn.set_sensitive(!is_downloading);
-            btn.set_icon_name(if is_playing {
-                "media-playback-pause-symbolic"
-            } else {
-                "media-playback-start-symbolic"
-            });
-        }
-    }
-}
-
-fn format_mm_ss(seconds: i64) -> String {
-    let seconds = seconds.max(0);
-    let mins = seconds / 60;
-    let secs = seconds % 60;
-    format!("{mins}:{secs:02}")
 }
