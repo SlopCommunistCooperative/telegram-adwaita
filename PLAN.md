@@ -2,7 +2,7 @@
 
 Цель — превратить форк **Paper Plane** в быстрый, полноценный и нативный Telegram-клиент для Linux на **Rust + GTK 4 (`0.11`) / Libadwaita (`0.9`) + TDLib (`1.8.61+`, Layer 222)** с функциональным паритетом с **Telegram Desktop** (настройки, стикеры/эмодзи, боты/Mini Apps, истории, подарки, звёзды/Premium, звонки) и стабильной прокруткой **90–120 FPS**.
 
-> **Текущий приоритет:** визуальный редизайн (macOS / floating chrome) **отложен на этап M7**. Этапы **M0–M3.5 завершены** (с опорой на референс **Unigram `v13.4.1`** в `../_tg-refs/Unigram`), далее — скорректированный порядок **M4 → M5 → M6**.
+> **Текущий приоритет:** визуальный редизайн (macOS / floating chrome) **отложен на этап M7**. Этапы **M0–M4 завершены** (с опорой на референс **Unigram `v13.4.1`** в `../_tg-refs/Unigram`), далее — **M5 (Stars, Premium, Подарки, Истории) → M6 (Звонки)**.
 
 Референсная кодовая база:
 - `../_tg-refs/Unigram` (`v13.4.1`, прямой TDLib-клиент Layer 222+) — эталон TDLib-интеграции, сервисов (`ClientService.*`, `StoryService`, `TranslateService`, `Services/Calls/*`), `DialogViewModel.*`, `WebAppWindow` (~40 событий JS Bridge), `GiftHelper` и `Telegram.Rust` (`tlottie`, `libprisma`).
@@ -26,8 +26,8 @@
 | **M2** | ✅ Готово | Привычные настройки Telegram Desktop | Многостраничный `Adw.PreferencesDialog` (`Ctrl+,`, поиск): Профиль, Уведомления, Приватность/2FA/Сессии, Данные/Хранилище/Автозагрузка/Прокси, Папки чатов, Внешний вид/Масштаб/24ч/Анимации/Enter-Ctrl+Enter/Язык |
 | **M3** | ✅ Готово | Полноценный контент, медиа, стикеры и emoji | Видео, голосовые + видеокружки, аудиокарточки, полноэкранный просмотрщик медиа, реакции + пикер, пины, поиск (`Ctrl+F`), пересылка/ссылки, форумы/топики, опросы/чек-листы/контакты/кости, спойлеры/цитаты/код, WebP/WebM стикеры, кэш Custom Emoji, единый Emoji/Sticker/GIF пикер, отправка любых файлов |
 | **M3.5** | ✅ Готово | Доводка M3 и ядро TDLib (по Unigram) | `openChat`/`closeChat` + фоновая батч-верификация файлов (`file_verifier`), медиа-альбомы (`media_album_id` + `MessageAlbum`), анимированные TGS-стикеры и Custom Emoji (`tlottie` + `flate2`), глобальный `MediaPlaybackService` + `MediaPlayerBar` + запись голосовых (`gst-launch-1.0`/PipeWire), мультивыбор сообщений + массовая пересылка/удаление, полный `ChatInfoWindow` с ленивыми вкладками (59/59 unit-тестов) |
-| **M4** | 🔜 Далее | Боты, Deep Links, клавиатуры и Mini Apps | **M4.1** Единый `LinkHandler` (`getInternalLinkType`) → **M4.2** Команды `/start`, Inline- и Reply-клавиатуры + `ChooseChatsDialog` → **M4.3** `@bot` inline-запросы → **M4.4** Telegram Mini Apps на **WebKitGTK 6.0 (`webkit6`)** с JS Bridge по `WebAppWindow.xaml.cs` |
-| **M5** | 📋 План | Stars, Premium, Подарки и Истории | **M5.1** Общий `PaymentFormDialog`, Stars, `MessagePaidMedia`, платные реакции/ЛС, розыгрыши → **M5.2** Premium (перевод, `recognizeSpeech`, `EmojiStatus`, бусты, суммаризация) → **M5.3** Gifts & Collectibles → **M5.4** Stories (лента, `StoryViewer` + `StoryArea`, публикация/альбомы/Live) |
+| **M4** | ✅ Готово | Боты, Deep Links, клавиатуры и Mini Apps | **M4.1** Единый `LinkHandler` (`getInternalLinkType` + `MessageLabel`), **M4.2** Команды `/start`, Inline- и Reply-клавиатуры + `ChooseChatsDialog`, **M4.3** `@bot` inline-запросы (`InlineResultsBar`), **M4.4** Telegram Mini Apps на **WebKitGTK 6.0 (`webkit6`)** с `WebAppWindow` + JS Bridge + `WebAppStorage` (149/149 unit-тестов) |
+| **M5** | 🔜 Далее | Stars, Premium, Подарки и Истории | **M5.1** Общий `PaymentFormDialog`, Stars, `MessagePaidMedia`, платные реакции/ЛС, розыгрыши → **M5.2** Premium (перевод, `recognizeSpeech`, `EmojiStatus`, бусты, суммаризация) → **M5.3** Gifts & Collectibles → **M5.4** Stories (лента, `StoryViewer` + `StoryArea`, публикация/альбомы/Live) |
 | **M6** | 📋 План | Звонки и видеочаты (VoIP / WebRTC) | Чёткое разделение как в Unigram (`Services/Calls/*`): Rust TDLib-сигналинг (`Call` / `GroupCall`) + медиа-движок `ntgcalls`/`tgcalls` (Cargo feature `calls`) + PipeWire + `xdg-desktop-portal` (`ashpd`) |
 | **M7** | 🧊 Отложено | Визуальный редизайн (macOS / Adwaita) | Плавающие pill-шапка и композер (`extend-content-to-top/bottom-edge`), скруглённые строки, перевод оставшихся `.ui` в `.blp`, полировка тем |
 | **M8** | 📋 План | Упаковка и дистрибуция | `install-system.sh`, `.desktop` + иконка, RPM / Flatpak манифест, инструкция по `api_id`/`api_hash` |
@@ -138,7 +138,7 @@
 
 ---
 
-## M4 — Взаимодействие с ботами, Deep Links и Mini Apps
+## M4 — Взаимодействие с ботами, Deep Links и Mini Apps (✅ Завершено)
 
 Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §4](docs/TELEGRAM_DESKTOP_FEATURES.md#4-взаимодействие-с-ботами-и-mini-apps-m4). Порядок скорректирован по зависимостям Unigram:
 

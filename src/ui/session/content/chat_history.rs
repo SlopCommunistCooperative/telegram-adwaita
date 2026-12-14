@@ -169,12 +169,15 @@ mod imp {
         pub(super) search_bar: OnceCell<ui::ChatSearchBar>,
         pub(super) pinned_bar: OnceCell<ui::PinnedMessageBar>,
         pub(super) forum_topics_bar: OnceCell<ui::ForumTopicsBar>,
+        pub(super) inline_results_bar: OnceCell<ui::InlineResultsBar>,
         #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
         pub(super) search_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
         pub(super) top_bars_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) bottom_bars_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) background: TemplateChild<ui::Background>,
         #[template_child]
@@ -221,6 +224,9 @@ mod imp {
                 move |widget, _, variant| {
                     let message_id = variant.and_then(|v| v.get()).unwrap();
                     widget.imp().chat_action_bar.reply_to_message_id(message_id);
+                    if let Some(bar) = widget.imp().inline_results_bar.get() {
+                        bar.set_reply_to_message_id(Some(message_id));
+                    }
                 },
             );
             klass.install_action(
@@ -575,9 +581,17 @@ impl ChatHistory {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, _| {
-                if key == gdk::Key::Escape && obj.is_selection_mode() {
-                    obj.clear_selection();
-                    return glib::Propagation::Stop;
+                if key == gdk::Key::Escape {
+                    if let Some(bar) = obj.imp().inline_results_bar.get() {
+                        if bar.is_revealed() {
+                            bar.dismiss();
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    if obj.is_selection_mode() {
+                        obj.clear_selection();
+                        return glib::Propagation::Stop;
+                    }
                 }
                 glib::Propagation::Proceed
             }
@@ -1016,6 +1030,69 @@ impl ChatHistory {
         ));
         imp.top_bars_box.append(&forum_topics_bar);
         let _ = imp.forum_topics_bar.set(forum_topics_bar);
+
+        let inline_bar = ui::InlineResultsBar::new();
+        let inline_clamp = adw::Clamp::builder()
+            .maximum_size(800)
+            .tightening_threshold(600)
+            .child(&inline_bar)
+            .build();
+        imp.bottom_bars_box.prepend(&inline_clamp);
+
+        imp.chat_action_bar
+            .set_inline_query_callback(Some(Box::new(clone!(
+                #[weak]
+                inline_bar,
+                move |_, text| {
+                    inline_bar.on_input_text_changed(text);
+                }
+            ))));
+
+        inline_bar.connect_result_sent(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.imp().chat_action_bar.clear_entry_and_reply();
+                if let Some(bar) = obj.imp().inline_results_bar.get() {
+                    bar.set_reply_to_message_id(None);
+                }
+            }
+        ));
+
+        inline_bar.connect_open_bot_chat(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, chat_id| {
+                if let Some(chat) = obj.chat() {
+                    let client_id = chat.session_().client_().id();
+                    let _ = obj.activate_action(
+                        "app.select-chat",
+                        Some(&(client_id, chat_id).to_variant()),
+                    );
+                }
+            }
+        ));
+
+        inline_bar.connect_web_app_requested(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, bot_user_id, url| {
+                if let Some(chat) = obj.chat() {
+                    ui::bot_hooks::open_web_app(
+                        &obj,
+                        ui::bot_hooks::BotWebAppRequest {
+                            chat,
+                            bot_user_id,
+                            url,
+                            button_text: String::new(),
+                            source: ui::bot_hooks::BotWebAppSource::MenuButton,
+                        },
+                    );
+                }
+            }
+        ));
+
+        let _ = imp.inline_results_bar.set(inline_bar);
     }
 
     fn toggle_search(&self) {
@@ -1036,6 +1113,9 @@ impl ChatHistory {
             bar.set_topic_id(message_topic.clone());
         }
         if let Some(bar) = imp.search_bar.get() {
+            bar.set_topic_id(message_topic.clone());
+        }
+        if let Some(bar) = imp.inline_results_bar.get() {
             bar.set_topic_id(message_topic.clone());
         }
         imp.chat_action_bar.set_topic_id(message_topic);
@@ -1311,6 +1391,12 @@ impl ChatHistory {
             bar.set_chat(chat);
         }
         if let Some(bar) = imp.forum_topics_bar.get() {
+            bar.set_chat(chat);
+        }
+        if let Some(bar) = imp.inline_results_bar.get() {
+            bar.dismiss();
+            bar.set_topic_id(None);
+            bar.set_reply_to_message_id(None);
             bar.set_chat(chat);
         }
 

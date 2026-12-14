@@ -120,7 +120,7 @@
           </object>
         </property>
         <child type="bottom">
-          <object class="GtkBox">
+          <object class="GtkBox" id="bottom_bars_box">
             <property name="orientation">vertical</property>
             <child>
               <object class="GtkRevealer" id="selection_bar_revealer">

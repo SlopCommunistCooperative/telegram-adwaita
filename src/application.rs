@@ -131,6 +131,7 @@ mod imp {
             obj.setup_gactions();
             obj.setup_accels();
             obj.setup_settings();
+            super::Application::setup_m4_hooks();
         }
 
         fn shutdown(&self) {
@@ -287,6 +288,122 @@ impl Application {
 
         let _ = imp.font_scale_provider.set(provider);
         let _ = imp.settings.set(settings);
+    }
+
+    /// Connects the M4 cross-module hooks (Deep Links ↔ Bot Keyboards ↔ Mini Apps)
+    /// once at application startup.
+    fn setup_m4_hooks() {
+        use crate::link_handler;
+        use crate::ui::bot_hooks::{self, BotWebAppSource};
+        use crate::ui::web_app_window;
+
+        fn resolve_session(widget: &gtk::Widget) -> Option<crate::model::ClientStateSession> {
+            widget
+                .ancestor(ui::Session::static_type())
+                .and_downcast::<ui::Session>()
+                .and_then(|s| s.model())
+        }
+
+        fn make_web_app_request(
+            widget: &gtk::Widget,
+            session: &crate::model::ClientStateSession,
+            bot_user_id: i64,
+            bot_name: String,
+            chat_id: i64,
+        ) -> web_app_window::WebAppRequest {
+            let client = session.client_();
+            let client_id = client.id();
+            let session_key = client.database_info().0.directory_base_name.clone();
+            let weak_widget = widget.downgrade();
+            let weak_session = session.downgrade();
+            web_app_window::WebAppRequest::new(client_id, session_key, bot_user_id, bot_name)
+                .chat_id(chat_id)
+                .on_open_telegram_link(move |url| {
+                    if let (Some(w), Some(s)) = (weak_widget.upgrade(), weak_session.upgrade()) {
+                        link_handler::open_url(&w, &s, url.to_owned());
+                    }
+                })
+        }
+
+        // Route URLs clicked on bot inline buttons through `link_handler::open_url`.
+        bot_hooks::set_url_opener(|widget, url| {
+            if let Some(session) = resolve_session(widget) {
+                link_handler::open_url(widget, &session, url.to_owned());
+            } else {
+                let parent = widget.root().and_downcast::<gtk::Window>();
+                link_handler::open_external_url(parent.as_ref(), url);
+            }
+        });
+
+        // Route Mini App launches from bot inline/reply/menu buttons to `WebAppWindow`.
+        bot_hooks::set_web_app_launcher(|widget, req| {
+            let session = req.chat.session_();
+            let bot_name = session
+                .try_user(req.bot_user_id)
+                .map(|u| {
+                    let full = format!("{} {}", u.first_name(), u.last_name());
+                    let trimmed = full.trim();
+                    if trimmed.is_empty() {
+                        req.chat.title()
+                    } else {
+                        trimmed.to_owned()
+                    }
+                })
+                .unwrap_or_else(|| req.chat.title());
+            let web_req = make_web_app_request(
+                widget,
+                &session,
+                req.bot_user_id,
+                bot_name,
+                req.chat.id(),
+            );
+            match req.source {
+                BotWebAppSource::KeyboardButton => {
+                    web_app_window::launch_simple_web_app(widget, web_req, req.url, req.button_text);
+                }
+                BotWebAppSource::InlineButton { .. } | BotWebAppSource::MenuButton => {
+                    web_app_window::launch_chat_web_app(widget, web_req, req.url, None, None);
+                }
+            }
+        });
+
+        // Route Mini App deep links (`t.me/bot/app?startapp=...`, `t.me/bot?startapp=...`, etc.).
+        link_handler::set_web_app_launcher(|widget, session, req| match req {
+            link_handler::WebAppRequest::Named {
+                bot_user_id,
+                bot_username,
+                web_app_short_name,
+                start_parameter,
+                ..
+            } => {
+                let web_req = make_web_app_request(widget, session, bot_user_id, bot_username, 0);
+                web_app_window::launch_web_app_link(
+                    widget,
+                    web_req,
+                    web_app_short_name,
+                    start_parameter,
+                    false,
+                );
+            }
+            link_handler::WebAppRequest::Main {
+                bot_user_id,
+                bot_username,
+                start_parameter,
+                ..
+            } => {
+                let web_req = make_web_app_request(widget, session, bot_user_id, bot_username, 0);
+                web_app_window::launch_main_web_app(widget, web_req, start_parameter);
+            }
+            link_handler::WebAppRequest::Attachment {
+                bot_user_id,
+                bot_username,
+                url,
+                ..
+            } => {
+                let web_req = make_web_app_request(widget, session, bot_user_id, bot_username, 0);
+                web_app_window::launch_chat_web_app(widget, web_req, url, None, None);
+            }
+        });
     }
 
     fn apply_color_scheme(scheme: &str) {
