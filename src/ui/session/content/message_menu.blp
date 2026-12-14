@@ -21,6 +21,12 @@ menu model {
     }
 
     item {
+      label: _("_Select");
+      action: "message-row.select";
+      hidden-when: "action-disabled";
+    }
+
+    item {
       label: _("_Copy Text");
       action: "message-row.copy-text";
       hidden-when: "action-disabled";
