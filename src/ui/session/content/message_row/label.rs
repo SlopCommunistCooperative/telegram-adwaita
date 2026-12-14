@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -20,7 +21,8 @@ mod imp {
     pub(crate) struct MessageLabel {
         pub(super) text: RefCell<String>,
         pub(super) indicators: RefCell<Option<ui::MessageIndicators>>,
-        pub(super) indicators_size: RefCell<Option<(i32, i32)>>,
+        pub(super) indicators_size: Cell<Option<(i32, i32)>>,
+        pub(super) is_opposite_dir: Cell<bool>,
         #[template_child]
         pub(super) label: TemplateChild<gtk::Label>,
     }
@@ -86,24 +88,9 @@ mod imp {
 
     impl WidgetImpl for MessageLabel {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            let obj = self.obj();
-
+            // Pure, side-effect-free measurement: never scan text with `pango::find_base_dir`
+            // and never mutate `PangoAttrList` inside `measure()`.
             if let Some(indicators) = self.indicators.borrow().as_ref() {
-                let (_, indicators_size) = indicators.preferred_size();
-                let old = self
-                    .indicators_size
-                    .replace(Some((indicators_size.width(), indicators_size.height())));
-
-                if let Some(old_indicators_size) = old {
-                    if indicators_size.width() != old_indicators_size.0
-                        || indicators_size.height() != old_indicators_size.1
-                    {
-                        obj.update_label_attributes(&indicators_size);
-                    }
-                } else {
-                    obj.update_label_attributes(&indicators_size);
-                }
-
                 let (mut minimum, mut natural, minimum_baseline, natural_baseline) =
                     self.label.measure(orientation, for_size);
                 let (indicators_min, indicators_nat, _, _) =
@@ -112,7 +99,7 @@ mod imp {
                 minimum = minimum.max(indicators_min);
                 natural = natural.max(indicators_nat);
 
-                if orientation == gtk::Orientation::Vertical && obj.is_opposite_text_direction() {
+                if orientation == gtk::Orientation::Vertical && self.is_opposite_dir.get() {
                     minimum += indicators_min;
                     natural += indicators_nat;
                 }
@@ -147,12 +134,27 @@ glib::wrapper! {
 }
 
 impl MessageLabel {
-    fn update_label_attributes(&self, indicators_size: &gtk::Requisition) {
+    /// Recomputes the Pango shape placeholder attribute only when the indicator
+    /// dimensions actually changed (called outside `measure()`).
+    pub(crate) fn refresh_indicators_size(&self) {
+        let imp = self.imp();
+        let Some(indicators) = imp.indicators.borrow().clone() else {
+            return;
+        };
+
+        let (_, indicators_size) = indicators.preferred_size();
+        let new_size = (indicators_size.width(), indicators_size.height());
+        if imp.indicators_size.replace(Some(new_size)) != Some(new_size) {
+            self.update_label_attributes(new_size.0, new_size.1);
+        }
+    }
+
+    fn update_label_attributes(&self, indicators_width: i32, indicators_height: i32) {
         let imp = self.imp();
         if let Some(start_index) = imp.label.text().find(OBJECT_REPLACEMENT_CHARACTER) {
             let attrs = pango::AttrList::new();
-            let width = indicators_size.width() + INDICATORS_SPACING;
-            let height = indicators_size.height();
+            let width = indicators_width + INDICATORS_SPACING;
+            let height = indicators_height;
             let logical_rect = pango::Rectangle::new(
                 0,
                 -(height - (height / 4)) * pango::SCALE,
@@ -171,21 +173,23 @@ impl MessageLabel {
         }
     }
 
-    fn is_opposite_text_direction(&self) -> bool {
-        let text = self.imp().text.borrow();
-        let text_direction = pango::find_base_dir(&text);
+    fn compute_opposite_text_direction(&self, text: &str) -> bool {
+        let text_direction = pango::find_base_dir(text);
         let widget_direction = self.direction();
 
         (text_direction == pango::Direction::Rtl && widget_direction == gtk::TextDirection::Ltr)
-            || text_direction == pango::Direction::Ltr
-                && widget_direction == gtk::TextDirection::Rtl
+            || (text_direction == pango::Direction::Ltr
+                && widget_direction == gtk::TextDirection::Rtl)
     }
 
     fn update_label(&self) {
         let imp = self.imp();
         let text = imp.text.borrow();
+        let is_opposite = self.compute_opposite_text_direction(&text);
+        imp.is_opposite_dir.set(is_opposite);
+
         if let Some(indicators) = imp.indicators.borrow().as_ref() {
-            if !self.is_opposite_text_direction() {
+            if !is_opposite {
                 imp.label
                     .set_label(&format!("{text}{OBJECT_REPLACEMENT_CHARACTER}"));
             } else {
@@ -193,9 +197,13 @@ impl MessageLabel {
             }
 
             let (_, indicators_size) = indicators.preferred_size();
-            self.update_label_attributes(&indicators_size);
+            let size = (indicators_size.width(), indicators_size.height());
+            imp.indicators_size.set(Some(size));
+            self.update_label_attributes(size.0, size.1);
         } else {
             imp.label.set_label(&text);
+            imp.label.set_attributes(None);
+            imp.indicators_size.set(None);
         }
     }
 

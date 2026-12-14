@@ -189,29 +189,35 @@ pub(crate) fn spawn<F: Future<Output = ()> + 'static>(fut: F) {
     ctx.spawn_local(fut);
 }
 
-/// Run a future on the default `MainContext` and block until finished
-pub(crate) fn block_on<F: Future>(fut: F) -> F::Output {
-    let ctx = glib::MainContext::default();
-    ctx.block_on(fut)
-}
-
 #[derive(Error, Debug)]
 pub(crate) enum DecodeError {
     #[error("I/O error: {0:?}")]
     IoError(std::io::Error),
     #[error("Image decoding error: {0:?}")]
     ImageError(image::error::ImageError),
-    #[error("Decoding for this image format is not currently implemented")]
-    Unimplemented,
 }
 
-pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, DecodeError> {
+pub(crate) fn decode_image_from_path_scaled(
+    path: &str,
+    max_size: u32,
+) -> Result<gdk::MemoryTexture, DecodeError> {
     use image::DynamicImage::*;
 
-    let dynamic_image = ImageReader::open(path)
+    let mut dynamic_image = ImageReader::open(path)
+        .map_err(DecodeError::IoError)?
+        .with_guessed_format()
         .map_err(DecodeError::IoError)?
         .decode()
         .map_err(DecodeError::ImageError)?;
+
+    if max_size > 0 && (dynamic_image.width() > max_size || dynamic_image.height() > max_size) {
+        dynamic_image = dynamic_image.resize(
+            max_size,
+            max_size,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+
     let (memory_format, layout, data) = match dynamic_image {
         ImageLuma8(_) => {
             let buffer = dynamic_image.to_rgb8();
@@ -239,7 +245,14 @@ pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, D
             buffer.sample_layout(),
             buffer.into_raw(),
         ),
-        _ => return Err(DecodeError::Unimplemented),
+        other => {
+            let buffer = other.to_rgba8();
+            (
+                gdk::MemoryFormat::R8g8b8a8,
+                buffer.sample_layout(),
+                buffer.into_raw(),
+            )
+        }
     };
 
     let bytes = glib::Bytes::from_owned(data);

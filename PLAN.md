@@ -2,11 +2,11 @@
 
 Цель — превратить форк **Paper Plane** в быстрый, полноценный и нативный Telegram-клиент для Linux на **Rust + GTK 4 (`0.11`) / Libadwaita (`0.9`) + TDLib (`1.8.61+`, Layer 222)** с функциональным паритетом с **Telegram Desktop** (настройки, стикеры/эмодзи, боты/Mini Apps, истории, подарки, звёзды/Premium, звонки) и стабильной прокруткой **90–120 FPS**.
 
-> **Текущий приоритет:** визуальный редизайн (macOS / floating chrome) **отложен на этап M7**. Сейчас главный фокус — **стабильность и оптимизация каркаса (M1)**, а затем **полноценный функционал Telegram Desktop (M2–M6)**.
+> **Текущий приоритет:** визуальный редизайн (macOS / floating chrome) **отложен на этап M7**. Этап стабильности и производительности **M1 завершён**, далее — **полноценный функционал Telegram Desktop (M2–M6)**.
 
 Документация проекта:
 - [docs/MIGRATION_PLAN.md](docs/MIGRATION_PLAN.md) — отчёт по завершённой миграции форка M0 на Fedora 45
-- [docs/PERFORMANCE_OPTIMIZATION.md](docs/PERFORMANCE_OPTIMIZATION.md) — аудит падений и просадки FPS (~40 → 90–120 FPS) и план оптимизации каркаса (**следующий этап**)
+- [docs/PERFORMANCE_OPTIMIZATION.md](docs/PERFORMANCE_OPTIMIZATION.md) — аудит падений и просадки FPS (~40 → 90–120 FPS) и отчёт/план оптимизации каркаса (**M1 — выполнено**)
 - [docs/TELEGRAM_DESKTOP_FEATURES.md](docs/TELEGRAM_DESKTOP_FEATURES.md) — полная спецификация фич Telegram Desktop и маппинг на TDLib 1.8.61 / Linux-стек
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — архитектура слоёв, потоков, кэшей, GObject-моделей и сервисов
 - [docs/UX_DESIGN.md](docs/UX_DESIGN.md) — UX/UI-спецификация редизайна *(отложено до M7)*
@@ -19,8 +19,8 @@
 | Веха | Статус | Фокус | Результат |
 |---|---|---|---|
 | **M0** | ✅ Готово | Оживление форка и миграция стека | Ребрендинг в `telegram-adwaita`, переезд на `tdlib-rs 1.4` (`TDLib 1.8.61`), `gtk4 0.11`, `libadwaita 0.9`, замена `GtkListView.reversed` на `ReversedListModel`; проект собирается и авторизуется в живом аккаунте на Fedora 45 |
-| **M1** | 🔜 Далее | Стабильность и оптимизация каркаса | Фикс крашей (`selection.rs`, `tdlib-rs` `missing field background`), `TextureCache` + асинхронные аватары/фото, удаление `GLShader`, `SignalListItemFactory` + пулинг виджетов, debounce `view_messages`, ленивый `get_message_properties`; плавные **90–120 FPS** |
-| **M2** | 📋 План | Привычные настройки Telegram Desktop | Многостраничный `Adw.PreferencesDialog`: Профиль, Уведомления, Приватность/2FA/Сессии, Данные/Хранилище/Автозагрузка/Прокси, Папки чатов, Внешний вид/Масштаб, Язык, Устройства |
+| **M1** | ✅ Готово | Стабильность и оптимизация каркаса | Фикс крашей (`selection.rs`, `tdlib-rs` `missing field background`), `TextureCache` + асинхронные аватары/фото, удаление `GLShader`, `SignalListItemFactory` + пулинг виджетов, debounce `view_messages`, ленивый `get_message_properties`; плавные **90–120 FPS** |
+| **M2** | 🔜 Далее | Привычные настройки Telegram Desktop | Многостраничный `Adw.PreferencesDialog`: Профиль, Уведомления, Приватность/2FA/Сессии, Данные/Хранилище/Автозагрузка/Прокси, Папки чатов, Внешний вид/Масштаб, Язык, Устройства |
 | **M3** | 📋 План | Полноценный контент, медиа, стикеры и emoji | Видео, голосовые + видеокружки, аудиоплеер, альбомы, просмотрщик медиа, реакции, пины, форумы/топики, опросы/чек-листы, спойлеры/цитаты/код, TGS (`rlottie`/`thorvg`) + WebM стикеры, Custom Emoji в тексте/реакциях, единый Emoji/Sticker/GIF пикер |
 | **M4** | 📋 План | Боты, клавиатуры и Mini Apps | Команды ботов (`/start`, меню), Inline- и Reply-клавиатуры, `@bot` inline-запросы, Deep Links (`tg://`/`t.me`), Telegram Mini Apps на **WebKitGTK 6.0 (`webkit6-rs`)**, Attach Menu Bots |
 | **M5** | 📋 План | Истории, Подарки, Telegram Stars и Premium | Лента и просмотрщик Stories (+ публикация/альбомы/Live), `MessagePaidMedia` и оплата Stars, платные реакции/сообщения, баланс/транзакции Stars, Gifts & Collectible Gifts, Premium-фичи (расшифровка речи, перевод, бусты, статусы) |
@@ -41,7 +41,7 @@
 
 ---
 
-## M1 — Стабильность и оптимизация каркаса (90–120 FPS)
+## M1 — Стабильность и оптимизация каркаса (90–120 FPS) (✅ Завершено)
 
 Подробный построчный разбор — в [docs/PERFORMANCE_OPTIMIZATION.md](docs/PERFORMANCE_OPTIMIZATION.md).
 

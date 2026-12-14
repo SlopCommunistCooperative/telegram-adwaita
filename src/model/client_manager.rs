@@ -275,9 +275,9 @@ impl ClientManager {
 
         thread::spawn(move || loop {
             if let Some((update, client_id)) = tdlib::receive() {
-                glib::spawn_future(clone!(#[strong] sender, async move {
-                    _ = sender.send((update, client_id)).await;
-                }));
+                if sender.send_blocking((update, client_id)).is_err() {
+                    break;
+                }
             }
         });
     }

@@ -3,6 +3,7 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -34,6 +35,7 @@ mod imp {
         pub(super) sticky: Cell<bool>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
+        pub(super) view_messages_timer: RefCell<Option<glib::SourceId>>,
         #[template_child]
         pub(super) window_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
@@ -135,10 +137,11 @@ mod imp {
             let obj = self.obj();
 
             obj.setup_expressions();
+            obj.setup_list_factory();
 
             let adj = self.list_view.vadjustment().unwrap();
             adj.connect_value_changed(clone!(#[weak] obj, move |adj| {
-                obj.view_messages();
+                obj.schedule_view_messages();
 
                 let imp = obj.imp();
 
@@ -156,7 +159,7 @@ mod imp {
                 } else {
                     obj.set_sticky(at_bottom);
 
-                    if adj.value() >= adj.page_size() * 2.0 && adj.upper() > adj.page_size() * 2.0 {
+                    if adj.value() >= adj.page_size() * 2.5 && adj.upper() > adj.page_size() * 2.5 {
                         return;
                     }
 
@@ -165,7 +168,7 @@ mod imp {
 
                         utils::spawn(clone!(#[weak] obj, #[weak] model, async move {
                             if let Err(model::ChatHistoryError::Tdlib(e)) =
-                                model.load_older_messages(20).await
+                                model.load_older_messages(40).await
                             {
                                 log::warn!("Couldn't load more chat messages: {:?}", e);
                             }
@@ -190,6 +193,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().flush_view_messages();
             if let Some(chat) = self.obj().chat() {
                 perform_chat_action(&chat, tdlib::functions::close_chat);
             }
@@ -243,6 +247,45 @@ impl ChatHistory {
             "title",
             Some(self),
         );
+    }
+
+    fn setup_list_factory(&self) {
+        let factory = gtk::SignalListItemFactory::new();
+
+        factory.connect_setup(|_, list_item| {
+            let list_item = list_item
+                .downcast_ref::<gtk::ListItem>()
+                .expect("Needs to be a GtkListItem");
+            list_item.set_activatable(false);
+            let row = ui::ChatHistoryRow::new();
+            list_item.set_child(Some(&row));
+        });
+
+        factory.connect_bind(|_, list_item| {
+            let list_item = list_item
+                .downcast_ref::<gtk::ListItem>()
+                .expect("Needs to be a GtkListItem");
+            if let Some(row) = list_item
+                .child()
+                .and_downcast::<ui::ChatHistoryRow>()
+            {
+                row.set_item(list_item.item());
+            }
+        });
+
+        factory.connect_unbind(|_, list_item| {
+            let list_item = list_item
+                .downcast_ref::<gtk::ListItem>()
+                .expect("Needs to be a GtkListItem");
+            if let Some(row) = list_item
+                .child()
+                .and_downcast::<ui::ChatHistoryRow>()
+            {
+                row.unbind();
+            }
+        });
+
+        self.imp().list_view.set_factory(Some(&factory));
     }
 
     fn open_info_dialog(&self) {
@@ -302,6 +345,7 @@ impl ChatHistory {
         let imp = self.imp();
         if imp.viewed_message_ids.borrow_mut().insert(message_id) {
             imp.viewed_message_ids_changed.set(true);
+            self.schedule_view_messages();
         }
     }
 
@@ -347,9 +391,18 @@ impl ChatHistory {
         let imp = self.imp();
 
         if let Some(chat) = old_chat {
-            chat.disconnect(imp.chat_handler.replace(None).unwrap());
+            self.flush_view_messages();
+            if let Some(handler) = imp.chat_handler.replace(None) {
+                chat.disconnect(handler);
+            }
             perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
         }
+
+        if let Some(source_id) = imp.view_messages_timer.take() {
+            source_id.remove();
+        }
+        imp.viewed_message_ids.borrow_mut().clear();
+        imp.viewed_message_ids_changed.set(false);
 
         if let Some(chat) = chat {
             self.action_set_enabled(
@@ -397,13 +450,13 @@ impl ChatHistory {
                 scrollbar.set_visible(false);
 
                 for _ in 0..3 {
-                    match model.load_older_messages(20).await {
+                    match model.load_older_messages(40).await {
                         Ok(can_load_more) => {
                             if !can_load_more {
                                 break;
                             }
                             let adj = imp.list_view.vadjustment().unwrap();
-                            if adj.upper() > adj.page_size() * 1.5 && model.n_items() >= 20 {
+                            if adj.upper() > adj.page_size() * 1.5 && model.n_items() >= 30 {
                                 break;
                             }
                         }
@@ -426,15 +479,8 @@ impl ChatHistory {
                     }
                 }));
 
-                obj.view_messages();
+                obj.flush_view_messages();
             }));
-
-            let handler = chat.connect_new_message(clone!(#[weak(rename_to = obj)] self, move |_, msg| {
-                if msg.is_outgoing() {
-                    obj.imp().background.animate();
-                }
-            }));
-            imp.chat_handler.replace(Some(handler));
 
             let reversed_model = reversed_list_model::ReversedListModel::new(&list_view_model);
             let selection = gtk::NoSelection::new(Some(reversed_model));
@@ -485,19 +531,44 @@ impl ChatHistory {
         }
     }
 
-    pub(crate) fn view_messages(&self) {
+    pub(crate) fn schedule_view_messages(&self) {
         let imp = self.imp();
+        if !imp.viewed_message_ids_changed.get() || imp.view_messages_timer.borrow().is_some() {
+            return;
+        }
 
-        if imp.viewed_message_ids_changed.get() {
-            imp.viewed_message_ids_changed.set(false);
+        let source_id = glib::timeout_add_local_once(
+            Duration::from_millis(400),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    obj.imp().view_messages_timer.replace(None);
+                    obj.flush_view_messages();
+                }
+            ),
+        );
+        imp.view_messages_timer.replace(Some(source_id));
+    }
 
+    pub(crate) fn flush_view_messages(&self) {
+        let imp = self.imp();
+        if let Some(source_id) = imp.view_messages_timer.take() {
+            source_id.remove();
+        }
+
+        if imp.viewed_message_ids_changed.replace(false) {
             let Some(chat) = self.chat() else {
                 return;
             };
+            let viewed_message_ids: Vec<i64> =
+                imp.viewed_message_ids.borrow().iter().copied().collect();
+            if viewed_message_ids.is_empty() {
+                return;
+            }
+
             let chat_id = chat.id();
             let client_id = chat.session_().client_().id();
-            let viewed_message_ids =
-                Vec::from_iter(imp.viewed_message_ids.borrow().iter().copied());
 
             utils::spawn(async move {
                 if let Err(e) = tdlib::functions::view_messages(
@@ -614,6 +685,71 @@ mod reversed_list_model {
             imp.signal_id.replace(Some(handler_id));
 
             obj
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        #[test]
+        fn reversed_list_model_reverses_items_and_changes() {
+            let store = gio::ListStore::new::<gio::SimpleAction>();
+            store.append(&gio::SimpleAction::new("newest", None));
+            store.append(&gio::SimpleAction::new("middle", None));
+            store.append(&gio::SimpleAction::new("oldest", None));
+
+            let reversed = ReversedListModel::new(&store);
+            assert_eq!(reversed.n_items(), 3);
+            assert_eq!(
+                reversed
+                    .item(0)
+                    .and_downcast::<gio::SimpleAction>()
+                    .unwrap()
+                    .name(),
+                "oldest"
+            );
+            assert_eq!(
+                reversed
+                    .item(2)
+                    .and_downcast::<gio::SimpleAction>()
+                    .unwrap()
+                    .name(),
+                "newest"
+            );
+            assert!(reversed.item(3).is_none());
+
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let events_clone = events.clone();
+            reversed.connect_items_changed(move |_, pos, rem, add| {
+                events_clone.borrow_mut().push((pos, rem, add));
+            });
+
+            // Appending older items at the end of `store` prepends them at position 0 of `reversed`
+            store.append(&gio::SimpleAction::new("even_older", None));
+            assert_eq!(*events.borrow(), vec![(0, 0, 1)]);
+            assert_eq!(
+                reversed
+                    .item(0)
+                    .and_downcast::<gio::SimpleAction>()
+                    .unwrap()
+                    .name(),
+                "even_older"
+            );
+
+            // Inserting a brand-new message at position 0 of `store` appends at the end of `reversed`
+            store.insert(0, &gio::SimpleAction::new("brand_new", None));
+            assert_eq!(*events.borrow(), vec![(0, 0, 1), (4, 0, 1)]);
+            assert_eq!(
+                reversed
+                    .item(4)
+                    .and_downcast::<gio::SimpleAction>()
+                    .unwrap()
+                    .name(),
+                "brand_new"
+            );
         }
     }
 }

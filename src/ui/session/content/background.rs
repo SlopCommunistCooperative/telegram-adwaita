@@ -6,68 +6,31 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use glib::clone;
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::graphene;
-use gtk::gsk;
 
-const GRADIENT_SHADER: &[u8] = r#"
-// That shader was taken from Telegram for android source
-// https://github.com/DrKLO/Telegram/commit/2112affb2e4941334f8fbc3944385806b3c4e3d6#diff-dfdd1e8c4691747fd30199b7a2f5041a126b23e1450b29afe441eb0ebed01c68
+const GRADIENT_TEX_SIZE: usize = 128;
 
-precision highp float;
-
-uniform vec3 color1;
-uniform vec3 color2;
-uniform vec3 color3;
-uniform vec3 color4;
-uniform vec2 p1;
-uniform vec2 p2;
-uniform vec2 p3;
-uniform vec2 p4;
-
-void mainImage(out vec4 fragColor,
-               in vec2 fragCoord,
-               in vec2 resolution,
-               in vec2 uv) {
-    uv.y = 1.0 - uv.y;
-
-    float dp1 = distance(uv, p1);
-    float dp2 = distance(uv, p2);
-    float dp3 = distance(uv, p3);
-    float dp4 = distance(uv, p4);
-    float minD = min(dp1, min(dp2, min(dp3, dp4)));
-    float p = 5.0;
-    dp1 = pow(1.0 - (dp1 - minD), p);
-    dp2 = pow(1.0 - (dp2 - minD), p);
-    dp3 = pow(1.0 - (dp3 - minD), p);
-    dp4 = pow(1.0 - (dp4 - minD), p);
-    float sumDp = dp1 + dp2 + dp3 + dp4;
-
-    vec3 color = (color1 * dp1 + color2 * dp2 + color3 * dp3 + color4 * dp4) / sumDp;
-    fragColor = vec4(color, 1.0);
-}
-"#
-.as_bytes();
+const GRADIENT_POSITIONS: [(f32, f32); 4] = [
+    (0.80, 0.10),
+    (0.35, 0.25),
+    (0.20, 0.90),
+    (0.65, 0.75),
+];
 
 mod imp {
     use super::*;
 
     #[derive(Default)]
     pub(crate) struct Background {
+        /// Small CPU-rendered 128x128 smooth 4-point gradient texture (regenerated only on theme change).
         pub(super) gradient_texture: RefCell<Option<gdk::Texture>>,
-        pub(super) last_size: Cell<(f32, f32)>,
-
-        pub(super) shader: RefCell<Option<gsk::GLShader>>,
+        /// Single pre-composited (gradient + doodle pattern) texture cached for the current widget size.
+        pub(super) baked_texture: RefCell<Option<gdk::Texture>>,
+        pub(super) last_size: Cell<(i32, i32)>,
         pub(super) pattern: OnceCell<gdk::Texture>,
-
-        pub(super) animation: OnceCell<adw::Animation>,
-        pub(super) progress: Cell<f32>,
-        pub(super) phase: Cell<u32>,
-
         pub(super) dark: Cell<bool>,
-
-        pub(super) colors: RefCell<Vec<graphene::Vec3>>,
+        pub(super) colors: RefCell<[[f32; 3]; 4]>,
     }
 
     #[glib::object_subclass]
@@ -84,207 +47,125 @@ mod imp {
             let obj = self.obj();
 
             let pattern = gdk::Texture::from_resource("/app/drey/paper-plane/images/pattern.svg");
-
-            self.pattern.set(pattern).unwrap();
+            let _ = self.pattern.set(pattern);
 
             let style_manager = adw::StyleManager::default();
             obj.set_theme(hard_coded_themes(style_manager.is_dark()));
 
-            style_manager.connect_dark_notify(clone!(#[weak] obj, move |style_manager| {
-                obj.set_theme(hard_coded_themes(style_manager.is_dark()))
-            }));
+            style_manager.connect_dark_notify(clone!(
+                #[weak]
+                obj,
+                move |style_manager| {
+                    obj.set_theme(hard_coded_themes(style_manager.is_dark()));
+                }
+            ));
 
             if style_manager.is_high_contrast() {
                 obj.add_css_class("fallback");
             }
 
-            style_manager.connect_high_contrast_notify(clone!(#[weak] obj, move |style_manager| {
-                if style_manager.is_high_contrast() {
-                    obj.add_css_class("fallback");
-                } else if obj.imp().shader.borrow().is_some() {
-                    obj.remove_css_class("fallback");
+            style_manager.connect_high_contrast_notify(clone!(
+                #[weak]
+                obj,
+                move |style_manager| {
+                    if style_manager.is_high_contrast() {
+                        obj.add_css_class("fallback");
+                    } else {
+                        obj.remove_css_class("fallback");
+                    }
+                    obj.queue_draw();
                 }
-            }));
-
-            let target = adw::CallbackAnimationTarget::new(clone!(#[weak] obj, move |progress| {
-                let imp = obj.imp();
-                imp.gradient_texture.take();
-                let progress = progress as f32;
-                if progress >= 1.0 {
-                    imp.progress.set(0.0);
-                    imp.phase.set((imp.phase.get() + 1) % 8);
-                } else {
-                    imp.progress.set(progress)
-                }
-                obj.queue_draw();
-            }));
-
-            let animation = adw::TimedAnimation::builder()
-                .widget(&*obj)
-                .value_from(0.0)
-                .value_to(1.0)
-                .duration(200)
-                .target(&target)
-                .easing(adw::Easing::EaseInOutQuad)
-                .build()
-                .upcast();
-
-            self.animation.set(animation).unwrap();
+            ));
         }
     }
 
     impl WidgetImpl for Background {
-        fn realize(&self) {
-            self.parent_realize();
-            self.obj().ensure_shader();
-        }
-
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let widget = self.obj();
 
             if widget.has_css_class("fallback") {
-                // fallback code
                 if let Some(child) = widget.child() {
                     widget.snapshot_child(&child, snapshot);
                 }
                 return;
-            };
+            }
 
-            let width = widget.width() as f32;
-            let height = widget.height() as f32;
+            let width = widget.width();
+            let height = widget.height();
 
-            if width == 0.0 || height == 0.0 {
+            if width <= 0 || height <= 0 {
                 return;
             }
 
-            let bounds = graphene::Rect::new(0.0, 0.0, width, height);
-
+            let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
             let size_changed = self.last_size.replace((width, height)) != (width, height);
 
-            self.snapshot_gradient(snapshot, &bounds, size_changed);
+            if size_changed || self.baked_texture.borrow().is_none() {
+                let baked = self.bake_background_texture(&bounds);
+                self.baked_texture.replace(baked);
+            }
 
-            self.snapshot_pattern(snapshot, &bounds);
+            if let Some(texture) = self.baked_texture.borrow().as_ref() {
+                snapshot.append_texture(texture, &bounds);
+            } else if let Some(gradient) = self.ensure_gradient_texture() {
+                snapshot.append_texture(&gradient, &bounds);
+            }
+
+            if let Some(child) = widget.child() {
+                widget.snapshot_child(&child, snapshot);
+            }
         }
     }
 
     impl BinImpl for Background {}
 
     impl Background {
-        fn snapshot_gradient(
-            &self,
-            snapshot: &gtk::Snapshot,
-            bounds: &graphene::Rect,
-            size_changed: bool,
-        ) {
-            if self.progress.get() == 0.0 {
-                let texture = match self.gradient_texture.take() {
-                    Some(texture) if !size_changed => texture,
-                    _ => {
-                        let renderer = self.obj().native().unwrap().renderer().unwrap();
-                        renderer.render_texture(self.gradient_shader_node(bounds), Some(bounds))
-                    }
-                };
-
-                snapshot.append_texture(&texture, bounds);
-                self.gradient_texture.replace(Some(texture));
-            } else {
-                snapshot.append_node(self.gradient_shader_node(bounds));
+        fn ensure_gradient_texture(&self) -> Option<gdk::Texture> {
+            if let Some(tex) = self.gradient_texture.borrow().as_ref() {
+                return Some(tex.clone());
             }
+
+            let colors = *self.colors.borrow();
+            let tex = render_freeform_gradient_texture(colors);
+            self.gradient_texture.replace(Some(tex.clone()));
+            Some(tex)
         }
 
-        fn snapshot_pattern(&self, snapshot: &gtk::Snapshot, bounds: &graphene::Rect) {
-            let widget = self.obj();
-            let pattern = self.pattern.get().unwrap();
+        fn bake_background_texture(&self, bounds: &graphene::Rect) -> Option<gdk::Texture> {
+            let renderer = self.obj().native()?.renderer()?;
+            let gradient = self.ensure_gradient_texture()?;
 
-            let pattern_bounds = graphene::Rect::new(
-                0.0,
-                0.0,
-                pattern.width() as f32 * 0.3,
-                pattern.height() as f32 * 0.3,
-            );
+            let sub = gtk::Snapshot::new();
+            sub.append_texture(&gradient, bounds);
 
-            let mut matrix = [0.0; 16];
-            let mut offset = [0.0; 4];
-            if self.dark.get() {
-                matrix[15] = -0.3;
-                offset = [0.08; 4];
-                offset[3] = 1.0;
-            } else {
-                matrix[15] = 0.1;
-            }
-            let color_matrix = graphene::Matrix::from_float(matrix);
-            let color_offset = graphene::Vec4::from_float(offset);
+            if let Some(pattern) = self.pattern.get() {
+                let pattern_bounds = graphene::Rect::new(
+                    0.0,
+                    0.0,
+                    pattern.width() as f32 * 0.3,
+                    pattern.height() as f32 * 0.3,
+                );
 
-            snapshot.push_color_matrix(&color_matrix, &color_offset);
-            snapshot.push_repeat(bounds, Some(&pattern_bounds));
-            snapshot.append_texture(pattern, &pattern_bounds);
-            snapshot.pop();
-            snapshot.pop();
-
-            if let Some(child) = widget.child() {
-                widget.snapshot_child(&child, snapshot);
-            }
-        }
-
-        fn gradient_shader_node(&self, bounds: &graphene::Rect) -> gsk::GLShaderNode {
-            let Some(gradient_shader) = &*self.shader.borrow() else {
-                unreachable!()
-            };
-
-            let args_builder = gsk::ShaderArgsBuilder::new(gradient_shader, None);
-
-            let progress = self.progress.get();
-            let phase = self.phase.get() as usize;
-
-            let colors = self.colors.borrow();
-
-            let &[c1, c2, c3, c4] = &colors[..] else {
-                unimplemented!("Unexpected color count");
-            };
-
-            args_builder.set_vec3(0, &c1);
-            args_builder.set_vec3(1, &c2);
-            args_builder.set_vec3(2, &c3);
-            args_builder.set_vec3(3, &c4);
-
-            let [p1, p2, p3, p4] = Self::calculate_positions(progress, phase);
-            args_builder.set_vec2(4, &p1);
-            args_builder.set_vec2(5, &p2);
-            args_builder.set_vec2(6, &p3);
-            args_builder.set_vec2(7, &p4);
-
-            gsk::GLShaderNode::new(gradient_shader, bounds, &args_builder.to_args(), &[])
-        }
-
-        fn calculate_positions(progress: f32, phase: usize) -> [graphene::Vec2; 4] {
-            static POSITIONS: [(f32, f32); 8] = [
-                (0.80, 0.10),
-                (0.60, 0.20),
-                (0.35, 0.25),
-                (0.25, 0.60),
-                (0.20, 0.90),
-                (0.40, 0.80),
-                (0.65, 0.75),
-                (0.75, 0.40),
-            ];
-
-            let mut points = [graphene::Vec2::new(0.0, 0.0); 4];
-
-            for i in 0..4 {
-                let start = POSITIONS[(i * 2 + phase) % 8];
-                let end = POSITIONS[(i * 2 + phase + 1) % 8];
-
-                fn interpolate(start: f32, end: f32, value: f32) -> f32 {
-                    start + ((end - start) * value)
+                let mut matrix = [0.0f32; 16];
+                let mut offset = [0.0f32; 4];
+                if self.dark.get() {
+                    matrix[15] = -0.3;
+                    offset = [0.08, 0.08, 0.08, 1.0];
+                } else {
+                    matrix[15] = 0.1;
                 }
+                let color_matrix = graphene::Matrix::from_float(matrix);
+                let color_offset = graphene::Vec4::from_float(offset);
 
-                let x = interpolate(start.0, end.0, progress);
-                let y = interpolate(start.1, end.1, progress);
-
-                points[i] = graphene::Vec2::new(x, y);
+                sub.push_color_matrix(&color_matrix, &color_offset);
+                sub.push_repeat(bounds, Some(&pattern_bounds));
+                sub.append_texture(pattern, &pattern_bounds);
+                sub.pop();
+                sub.pop();
             }
 
-            points
+            let node = sub.to_node()?;
+            Some(renderer.render_texture(&node, Some(bounds)))
         }
     }
 }
@@ -308,71 +189,21 @@ impl Background {
 
         imp.dark.set(background.is_dark);
 
-        let fill = match background.r#type {
-            tdlib::enums::BackgroundType::Pattern(pattern) => pattern.fill,
-            tdlib::enums::BackgroundType::Fill(fill) => fill.fill,
-            tdlib::enums::BackgroundType::Wallpaper(_) => {
-                unimplemented!("Wallpaper chat background")
+        let colors = match background.r#type {
+            tdlib::enums::BackgroundType::Pattern(pattern) => {
+                colors_from_fill(&pattern.fill, background.is_dark)
             }
-            tdlib::enums::BackgroundType::ChatTheme(_) => {
-                unimplemented!("ChatTheme chat background")
+            tdlib::enums::BackgroundType::Fill(fill) => {
+                colors_from_fill(&fill.fill, background.is_dark)
             }
+            tdlib::enums::BackgroundType::Wallpaper(_)
+            | tdlib::enums::BackgroundType::ChatTheme(_) => default_colors(background.is_dark),
         };
 
-        match fill {
-            tdlib::enums::BackgroundFill::FreeformGradient(gradient) => {
-                if gradient.colors.len() != 4 {
-                    unimplemented!("Unsupported gradient colors count");
-                }
-
-                let colors = gradient
-                    .colors
-                    .into_iter()
-                    .map(|int_color| {
-                        let r = (int_color >> 16) & 0xFF;
-                        let g = (int_color >> 8) & 0xFF;
-                        let b = int_color & 0xFF;
-
-                        graphene::Vec3::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
-                    })
-                    .collect();
-
-                imp.colors.replace(colors);
-            }
-            _ => unimplemented!("Background fill"),
-        }
-
+        imp.colors.replace(colors);
         imp.gradient_texture.take();
+        imp.baked_texture.take();
         self.queue_draw();
-    }
-
-    pub(crate) fn animate(&self) {
-        let animation = self.imp().animation.get().unwrap();
-
-        let val = animation.value();
-        if val == 0.0 || val == 1.0 {
-            animation.play()
-        }
-    }
-
-    fn ensure_shader(&self) {
-        let imp = self.imp();
-        if imp.shader.borrow().is_none() {
-            let renderer = self.native().unwrap().renderer().unwrap();
-
-            let shader = gsk::GLShader::from_bytes(&GRADIENT_SHADER.into());
-            match shader.compile(&renderer) {
-                Err(e) => {
-                    if !e.matches(gio::IOErrorEnum::NotSupported) {
-                        log::error!("can't compile shader for gradient background {e}");
-                    }
-                    self.add_css_class("fallback");
-                }
-                Ok(_) => {
-                    imp.shader.replace(Some(shader));
-                }
-            }
-        };
     }
 }
 
@@ -380,6 +211,108 @@ impl Default for Background {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn unpack_rgb(int_color: i32) -> [f32; 3] {
+    let r = ((int_color >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((int_color >> 8) & 0xFF) as f32 / 255.0;
+    let b = (int_color & 0xFF) as f32 / 255.0;
+    [r, g, b]
+}
+
+fn default_colors(dark: bool) -> [[f32; 3]; 4] {
+    let hex = if dark {
+        [0xd6932e, 0xbc40db, 0x4280d7, 0x614ed5]
+    } else {
+        [0x94dae9, 0x9aeddb, 0x94c3f6, 0xac96f7]
+    };
+    hex.map(unpack_rgb)
+}
+
+fn colors_from_fill(fill: &tdlib::enums::BackgroundFill, dark: bool) -> [[f32; 3]; 4] {
+    match fill {
+        tdlib::enums::BackgroundFill::Solid(solid) => {
+            let c = unpack_rgb(solid.color);
+            [c, c, c, c]
+        }
+        tdlib::enums::BackgroundFill::Gradient(grad) => {
+            let top = unpack_rgb(grad.top_color);
+            let bottom = unpack_rgb(grad.bottom_color);
+            [top, top, bottom, bottom]
+        }
+        tdlib::enums::BackgroundFill::FreeformGradient(grad) => {
+            if grad.colors.is_empty() {
+                default_colors(dark)
+            } else {
+                let mut out = [[0.0f32; 3]; 4];
+                for (i, slot) in out.iter_mut().enumerate() {
+                    let color = grad.colors[i.min(grad.colors.len() - 1)];
+                    *slot = unpack_rgb(color);
+                }
+                out
+            }
+        }
+    }
+}
+
+/// Renders Telegram's 4-point freeform gradient onto a compact 128x128 RGBA texture.
+/// GPU bilinear upscaling produces an identical smooth gradient at virtually zero cost.
+fn render_freeform_gradient_texture(colors: [[f32; 3]; 4]) -> gdk::Texture {
+    let size = GRADIENT_TEX_SIZE;
+    let mut pixels = vec![0u8; size * size * 4];
+    let inv = 1.0 / (size - 1) as f32;
+
+    for y in 0..size {
+        let uv_y = 1.0 - (y as f32 * inv);
+        let row_offset = y * size * 4;
+        for x in 0..size {
+            let uv_x = x as f32 * inv;
+
+            let mut d = [0.0f32; 4];
+            let mut min_d = f32::MAX;
+            for i in 0..4 {
+                let dx = uv_x - GRADIENT_POSITIONS[i].0;
+                let dy = uv_y - GRADIENT_POSITIONS[i].1;
+                let dist = (dx * dx + dy * dy).sqrt();
+                d[i] = dist;
+                if dist < min_d {
+                    min_d = dist;
+                }
+            }
+
+            let mut sum_w = 0.0f32;
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+
+            for i in 0..4 {
+                let t = (1.0 - (d[i] - min_d)).max(0.0);
+                let t2 = t * t;
+                let w = t2 * t2 * t; // t^5
+                sum_w += w;
+                r += colors[i][0] * w;
+                g += colors[i][1] * w;
+                b += colors[i][2] * w;
+            }
+
+            let inv_sum = if sum_w > 0.0 { 1.0 / sum_w } else { 0.0 };
+            let idx = row_offset + x * 4;
+            pixels[idx] = ((r * inv_sum).clamp(0.0, 1.0) * 255.0) as u8;
+            pixels[idx + 1] = ((g * inv_sum).clamp(0.0, 1.0) * 255.0) as u8;
+            pixels[idx + 2] = ((b * inv_sum).clamp(0.0, 1.0) * 255.0) as u8;
+            pixels[idx + 3] = 255;
+        }
+    }
+
+    let bytes = glib::Bytes::from_owned(pixels);
+    gdk::MemoryTexture::new(
+        size as i32,
+        size as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        size * 4,
+    )
+    .upcast()
 }
 
 fn hard_coded_themes(dark: bool) -> tdlib::types::ThemeSettings {

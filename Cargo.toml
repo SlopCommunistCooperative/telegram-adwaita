@@ -23,6 +23,22 @@ tdlib = { package = "tdlib-rs", version = "1.4", features = ["download-tdlib"] }
 temp-dir = "0.1"
 thiserror = "1"
 
+[dev-dependencies]
+serde_json = "1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.build-override]
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
-lto = true
+lto = "thin"
 codegen-units = 1
+
+[patch.crates-io]
+tdlib-rs = { path = "third_party/tdlib-rs" }
+tdlib-rs-gen = { path = "third_party/tdlib-rs-gen" }

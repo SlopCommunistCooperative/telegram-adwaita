@@ -9,15 +9,17 @@ use gtk::glib;
 use crate::model;
 use crate::strings;
 use crate::ui;
-use crate::utils;
 
 mod imp {
     use super::*;
 
     #[derive(Debug, Default)]
     pub(crate) struct ChatHistoryRow {
-        /// An `ChatHistoryItem` or `SponsoredMessage`
+        /// A `ChatHistoryItem` or `SponsoredMessage`
         pub(super) item: RefCell<Option<glib::Object>>,
+        /// Cached child rows reused across recycling instead of destroyed on DayDivider swaps
+        pub(super) message_row: RefCell<Option<ui::MessageRow>>,
+        pub(super) event_row: RefCell<Option<ui::EventRow>>,
     }
 
     #[glib::object_subclass]
@@ -54,6 +56,12 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            self.obj().set_child(gtk::Widget::NONE);
+            self.message_row.replace(None);
+            self.event_row.replace(None);
+        }
     }
 
     impl WidgetImpl for ChatHistoryRow {
@@ -71,7 +79,13 @@ mod imp {
 
     impl ChatHistoryRow {
         fn perform_history_action<F: Fn(&ui::ChatHistory, i64)>(&self, op: F) {
-            let chat_history = utils::ancestor::<_, ui::ChatHistory>(&*self.obj());
+            let Some(chat_history) = self
+                .obj()
+                .ancestor(ui::ChatHistory::static_type())
+                .and_downcast::<ui::ChatHistory>()
+            else {
+                return;
+            };
 
             if let Some(item) = &*self.item.borrow() {
                 if let Some(item) = item.downcast_ref::<model::ChatHistoryItem>() {
@@ -105,6 +119,17 @@ impl ChatHistoryRow {
 
     pub(crate) fn item(&self) -> Option<glib::Object> {
         self.imp().item.borrow().to_owned()
+    }
+
+    /// Called by `SignalListItemFactory::unbind` when a row leaves the viewport/pool.
+    pub(crate) fn unbind(&self) {
+        if let Some(row) = self.imp().message_row.borrow().as_ref() {
+            row.pause_media();
+        }
+        if self.imp().item.borrow().is_some() {
+            self.imp().item.replace(None);
+            self.notify("item");
+        }
     }
 
     pub(crate) fn set_item(&self, item: Option<glib::Object>) {
@@ -142,14 +167,20 @@ impl ChatHistoryRow {
                         }
                     }
                     model::ChatHistoryItemType::DayDivider(date) => {
-                        let fmt = if date.year() == glib::DateTime::now_local().unwrap().year() {
+                        let current_year = glib::DateTime::now_local()
+                            .map(|d| d.year())
+                            .unwrap_or_default();
+                        let fmt = if date.year() == current_year {
                             // Translators: This is a date format in the day divider without the year
                             gettext("%B %e")
                         } else {
                             // Translators: This is a date format in the day divider with the year
                             gettext("%B %e, %Y")
                         };
-                        let date = date.format(&fmt).unwrap().to_string();
+                        let date = date
+                            .format(&fmt)
+                            .map(|s| s.to_string())
+                            .unwrap_or_default();
 
                         let child = self.get_or_create_event_row();
                         child.set_label(&date);
@@ -172,25 +203,44 @@ impl ChatHistoryRow {
     }
 
     fn update_or_create_message_row(&self, message: glib::Object) {
-        match self
-            .child()
-            .and_then(|w| w.downcast::<ui::MessageRow>().ok())
-        {
-            Some(child) => child.set_message(message),
-            None => {
-                let child = ui::MessageRow::new(&message);
-                self.set_child(Some(&child));
+        let imp = self.imp();
+        let row = {
+            let mut cached = imp.message_row.borrow_mut();
+            if let Some(row) = cached.clone() {
+                row.set_message(message);
+                row
+            } else {
+                let row = ui::MessageRow::new(&message);
+                *cached = Some(row.clone());
+                row
             }
+        };
+
+        if self.child().as_ref() != Some(row.upcast_ref::<gtk::Widget>()) {
+            self.set_child(Some(&row));
         }
     }
 
     fn get_or_create_event_row(&self) -> ui::EventRow {
-        if let Some(Ok(child)) = self.child().map(|w| w.downcast::<ui::EventRow>()) {
-            child
-        } else {
-            let child = ui::EventRow::new();
-            self.set_child(Some(&child));
-            child
+        let imp = self.imp();
+        if let Some(row) = imp.message_row.borrow().as_ref() {
+            row.pause_media();
         }
+        let row = {
+            let mut cached = imp.event_row.borrow_mut();
+            if let Some(row) = cached.clone() {
+                row
+            } else {
+                let row = ui::EventRow::new();
+                *cached = Some(row.clone());
+                row
+            }
+        };
+
+        if self.child().as_ref() != Some(row.upcast_ref::<gtk::Widget>()) {
+            self.set_child(Some(&row));
+        }
+
+        row
     }
 }

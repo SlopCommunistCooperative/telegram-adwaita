@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
@@ -21,6 +23,8 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/sticker.ui")]
     pub(crate) struct MessageSticker {
         pub(super) message: glib::WeakRef<model::Message>,
+        pub(super) reply_widget: RefCell<Option<ui::MessageReply>>,
+        pub(super) reply_before_overlay: Cell<bool>,
         #[template_child]
         pub(super) overlay: TemplateChild<gtk::Overlay>,
         #[template_child]
@@ -82,8 +86,6 @@ mod imp {
     impl MessageSticker {
         #[template_callback]
         fn on_pressed(&self, _n_press: i32, _x: f64, _y: f64) {
-            // TODO: animated emoji needs to play
-            // effect when someone clicks on it
             self.sticker.play_animation();
         }
     }
@@ -109,42 +111,56 @@ impl ui::MessageBaseExt for MessageSticker {
 
         imp.indicators.set_message(message.upcast_ref());
 
-        if matches!(
-            message.reply_to(),
-            Some(model::BoxedMessageReplyTo(
-                tdlib::enums::MessageReplyTo::Message(_)
-            ))
-        ) {
-            let reply = ui::MessageReply::new(message);
-            reply.set_valign(gtk::Align::Start);
-            reply.set_max_char_width(MAX_REPLY_CHAR_WIDTH);
-
-            // FIXME: Do not show message reply when message is being deleted
-            // Sticker and the reply should be at the opposite sides of the box
-            if message.is_outgoing() {
-                reply.insert_before(self, Some(&imp.overlay.get()));
-            } else {
-                reply.insert_after(self, Some(&imp.overlay.get()));
-            }
+        if message.reply_to().is_some() {
+            let is_outgoing = message.is_outgoing();
+            let reply = {
+                let mut cached = imp.reply_widget.borrow_mut();
+                if let Some(reply) = cached.clone() {
+                    if imp.reply_before_overlay.get() != is_outgoing {
+                        if is_outgoing {
+                            reply.insert_before(self, Some(&imp.overlay.get()));
+                        } else {
+                            reply.insert_after(self, Some(&imp.overlay.get()));
+                        }
+                        imp.reply_before_overlay.set(is_outgoing);
+                    }
+                    reply
+                } else {
+                    let reply = ui::MessageReply::new_empty();
+                    reply.set_valign(gtk::Align::Start);
+                    reply.set_max_char_width(MAX_REPLY_CHAR_WIDTH);
+                    if is_outgoing {
+                        reply.insert_before(self, Some(&imp.overlay.get()));
+                    } else {
+                        reply.insert_after(self, Some(&imp.overlay.get()));
+                    }
+                    imp.reply_before_overlay.set(is_outgoing);
+                    *cached = Some(reply.clone());
+                    reply
+                }
+            };
+            reply.bind_message(Some(message));
+            reply.set_visible(true);
+        } else if let Some(reply) = imp.reply_widget.borrow().as_ref() {
+            reply.bind_message(None);
+            reply.set_visible(false);
         }
 
         let (sticker, looped, is_emoji) = match message.content().0 {
-            tdlib::enums::MessageContent::MessageSticker(data) => {
-                let sticker = data.sticker;
-                (sticker, true, false)
-            }
+            tdlib::enums::MessageContent::MessageSticker(data) => (data.sticker, true, false),
             tdlib::enums::MessageContent::MessageAnimatedEmoji(data) => {
-                let sticker = data.animated_emoji.sticker.unwrap();
+                let Some(sticker) = data.animated_emoji.sticker else {
+                    return;
+                };
                 let looped = matches!(
                     sticker.full_type,
                     tdlib::enums::StickerFullType::CustomEmoji(_)
                 );
                 (sticker, looped, true)
             }
-            _ => unreachable!(),
+            _ => return,
         };
 
-        // TODO: that should be handled a bit better in the future
         match &sticker.full_type {
             tdlib::enums::StickerFullType::CustomEmoji(data) if data.needs_repainting => {
                 self.add_css_class("needs-repainting")

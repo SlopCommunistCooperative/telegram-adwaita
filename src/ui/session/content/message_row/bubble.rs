@@ -32,6 +32,7 @@ mod imp {
     pub(crate) struct MessageBubble {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) sender_binding: RefCell<Option<gtk::ExpressionWatch>>,
+        pub(super) reply_widget: RefCell<Option<ui::MessageReply>>,
         #[template_child]
         pub(super) box_: TemplateChild<gtk::Box>,
         #[template_child]
@@ -161,7 +162,7 @@ impl MessageBubble {
             if message.is_outgoing() {
                 None
             } else {
-                Some(message.forward_info().unwrap().origin().id())
+                message.forward_info().map(|info| info.origin().id())
             }
         } else if message.is_outgoing() {
             if matches!(message.sender(), model::MessageSender::Chat(_)) {
@@ -178,21 +179,30 @@ impl MessageBubble {
             None
         };
 
-        // Handle MessageReply
-        if matches!(
-            message.reply_to(),
-            Some(model::BoxedMessageReplyTo(
-                tdlib::enums::MessageReplyTo::Message(_)
-            ))
-        ) {
-            let reply = ui::MessageReply::new(message);
-
-            // FIXME: Do not show message reply when message is being deleted
-            imp.message_reply_bin.set_child(Some(&reply));
+        // Handle reusable MessageReply (supports both Message and Story replies)
+        if message.reply_to().is_some() {
+            let reply = {
+                let mut cached = imp.reply_widget.borrow_mut();
+                if let Some(reply) = cached.clone() {
+                    reply
+                } else {
+                    let reply = ui::MessageReply::new_empty();
+                    imp.message_reply_bin.set_child(Some(&reply));
+                    *cached = Some(reply.clone());
+                    reply
+                }
+            };
+            reply.bind_message(Some(message));
+            reply.set_visible(true);
+            imp.message_reply_bin.set_visible(true);
 
             self.add_css_class("with-reply");
         } else {
-            imp.message_reply_bin.set_child(gtk::Widget::NONE);
+            if let Some(reply) = imp.reply_widget.borrow().as_ref() {
+                reply.bind_message(None);
+                reply.set_visible(false);
+            }
+            imp.message_reply_bin.set_visible(false);
 
             self.remove_css_class("with-reply");
         }
@@ -231,6 +241,13 @@ impl MessageBubble {
             binding.unwatch();
         }
 
+        if let Some(reply) = imp.reply_widget.borrow().as_ref() {
+            reply.bind_message(None);
+            reply.set_visible(false);
+        }
+        imp.message_reply_bin.set_visible(false);
+        self.remove_css_class("with-reply");
+
         imp.sender_label
             .set_label(&sponsored_message.sponsor_label());
 
@@ -247,8 +264,9 @@ impl MessageBubble {
 
     pub(crate) fn set_label(&self, label: String) {
         let imp = self.imp();
+        let is_empty = label.is_empty();
 
-        if label.is_empty() {
+        if is_empty {
             imp.message_label.set_label(String::new());
             imp.message_label.set_visible(false);
 
@@ -260,7 +278,7 @@ impl MessageBubble {
             self.add_css_class("with-label");
         }
 
-        self.update_indicators_position();
+        self.update_indicators_position(is_empty);
     }
 
     pub(crate) fn add_message_label_class(&self, class: &str) {
@@ -287,14 +305,13 @@ impl MessageBubble {
         imp.sender_color_class.replace(Some(color_class.into()));
     }
 
-    fn update_indicators_position(&self) {
+    fn update_indicators_position(&self, label_is_empty: bool) {
         let imp = self.imp();
 
-        if imp.message_label.label().is_empty() && imp.message_label.indicators().is_some() {
+        if label_is_empty && imp.message_label.indicators().is_some() {
             imp.message_label.set_indicators(None);
             imp.overlay.add_overlay(&*imp.indicators);
-        } else if !imp.message_label.label().is_empty() && imp.message_label.indicators().is_none()
-        {
+        } else if !label_is_empty && imp.message_label.indicators().is_none() {
             imp.overlay.remove_overlay(&*imp.indicators);
             imp.message_label
                 .set_indicators(Some(imp.indicators.clone()));

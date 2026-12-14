@@ -1,6 +1,7 @@
 mod file_status;
 mod status_indicator;
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
@@ -15,9 +16,12 @@ use gtk::CompositeTemplate;
 
 pub(crate) use self::status_indicator::StatusIndicator;
 use crate::model;
+use crate::texture_cache;
 use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;
+
+const DOCUMENT_THUMB_MAX_SIZE: u32 = 160;
 
 mod imp {
     use super::*;
@@ -29,6 +33,7 @@ mod imp {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) status_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
+        pub(super) thumb_generation: Cell<u64>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -132,8 +137,7 @@ impl MessageDocument {
         if let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 {
             let imp = self.imp();
 
-            let message_text = utils::parse_formatted_text(data.caption);
-            imp.message_bubble.set_label(message_text);
+            imp.message_bubble.set_label(message.formatted_markup());
 
             imp.file_name_label.set_label(&data.document.file_name);
 
@@ -235,36 +239,85 @@ impl MessageDocument {
     fn try_load_thumbnail(&self, message: &model::Message) {
         if let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 {
             let imp = self.imp();
+            let gen = imp.thumb_generation.get().wrapping_add(1);
+            imp.thumb_generation.set(gen);
+
             if let Some(thumbnail) = data.document.thumbnail {
                 imp.status_indicator.set_masked(false);
                 imp.file_thumbnail_picture.set_visible(true);
                 imp.file_box.add_css_class("with-thumbnail");
-                if thumbnail.file.local.is_downloading_completed {
-                    imp.file_thumbnail_picture
-                        .set_filename(Some(&thumbnail.file.local.path));
-                } else {
-                    if let Some(minithumbnail) = data.document.minithumbnail {
-                        let minithumbnail = gdk::Texture::from_bytes(&glib::Bytes::from_owned(
-                            glib::base64_decode(&minithumbnail.data),
-                        ))
-                        .unwrap();
-                        imp.file_thumbnail_picture
-                            .set_paintable(Some(&minithumbnail));
-                    }
 
-                    let session = message.chat_().session_();
-                    utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-                        if let Ok(file) = session.download_file(thumbnail.file.id).await
-                        {
-                            obj.imp()
-                                .file_thumbnail_picture
-                                .set_filename(Some(&file.local.path));
+                let file_id = thumbnail.file.id;
+                if let Some(texture) =
+                    texture_cache::get_cached_file(file_id, DOCUMENT_THUMB_MAX_SIZE)
+                {
+                    imp.file_thumbnail_picture.set_paintable(Some(&texture));
+                    return;
+                }
+
+                let minithumb = data
+                    .document
+                    .minithumbnail
+                    .as_ref()
+                    .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
+                imp.file_thumbnail_picture.set_paintable(minithumb.as_ref());
+
+                if thumbnail.file.local.is_downloading_completed
+                    && !thumbnail.file.local.path.is_empty()
+                {
+                    let path = thumbnail.file.local.path;
+                    utils::spawn(clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        async move {
+                            if let Some(texture) = texture_cache::load_file_texture(
+                                file_id,
+                                path,
+                                DOCUMENT_THUMB_MAX_SIZE,
+                            )
+                            .await
+                            {
+                                if obj.imp().thumb_generation.get() == gen {
+                                    obj.imp()
+                                        .file_thumbnail_picture
+                                        .set_paintable(Some(&texture));
+                                }
+                            }
                         }
-                    }));
+                    ));
+                } else {
+                    let session = message.chat_().session_();
+                    utils::spawn(clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        #[weak]
+                        session,
+                        async move {
+                            if let Ok(file) = session.download_file(file_id).await {
+                                if obj.imp().thumb_generation.get() != gen {
+                                    return;
+                                }
+                                if let Some(texture) = texture_cache::load_file_texture(
+                                    file_id,
+                                    file.local.path,
+                                    DOCUMENT_THUMB_MAX_SIZE,
+                                )
+                                .await
+                                {
+                                    if obj.imp().thumb_generation.get() == gen {
+                                        obj.imp()
+                                            .file_thumbnail_picture
+                                            .set_paintable(Some(&texture));
+                                    }
+                                }
+                            }
+                        }
+                    ));
                 }
             } else {
                 imp.status_indicator.set_masked(true);
                 imp.file_thumbnail_picture.set_visible(false);
+                imp.file_box.remove_css_class("with-thumbnail");
                 imp.file_thumbnail_picture
                     .set_paintable(gdk::Paintable::NONE);
             }

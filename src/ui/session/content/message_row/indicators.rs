@@ -105,9 +105,14 @@ impl MessageIndicators {
         let message_signal_group = glib::SignalGroup::new::<model::Message>();
         message_signal_group.connect_notify_local(
             Some("is-edited"),
-            clone!(#[weak(rename_to = obj)] self, move |_, _| {
-                obj.update_message_info();
-            }),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_message_info();
+                    obj.notify_parent_label();
+                }
+            ),
         );
         imp.message_signal_group.set(message_signal_group).unwrap();
 
@@ -115,9 +120,14 @@ impl MessageIndicators {
             glib::SignalGroup::new::<model::MessageInteractionInfo>();
         interaction_info_signal_group.connect_notify_local(
             Some("reply-count"),
-            clone!(#[weak(rename_to = obj)] self, move |_, _| {
-                obj.update_reply_count();
-            }),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_reply_count();
+                    obj.notify_parent_label();
+                }
+            ),
         );
         imp.interaction_info_signal_group
             .set(interaction_info_signal_group)
@@ -126,9 +136,14 @@ impl MessageIndicators {
         let chat_signal_group = glib::SignalGroup::new::<model::Chat>();
         chat_signal_group.connect_notify_local(
             Some("last-read-outbox-message-id"),
-            clone!(#[weak(rename_to = obj)] self, move |_, _| {
-                obj.update_sending_state();
-            }),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_sending_state();
+                    obj.notify_parent_label();
+                }
+            ),
         );
         imp.chat_signal_group.set(chat_signal_group).unwrap();
     }
@@ -161,8 +176,15 @@ impl MessageIndicators {
         self.update_reply_count();
         self.update_sending_state();
         self.update_message_info();
+        self.notify_parent_label();
 
         self.notify("message");
+    }
+
+    fn notify_parent_label(&self) {
+        if let Some(parent_label) = self.parent().and_downcast::<crate::ui::MessageLabel>() {
+            parent_label.refresh_indicators_size();
+        }
     }
 
     fn update_reply_count(&self) {
@@ -232,13 +254,7 @@ impl MessageIndicators {
         let message = self.message();
 
         let label = if let Some(message) = message.and_downcast_ref::<model::Message>() {
-            let datetime = glib::DateTime::from_unix_utc(message.date() as i64)
-                .and_then(|t| t.to_local())
-                // Translators: This is a time representation, without seconds.
-                // Here you may want to change to a 24-hours representation, based on your locale.
-                // You can use this site to learn more: https://www.strfti.me/
-                .and_then(|t| t.format(&gettext("%l:%M %p")))
-                .unwrap();
+            let datetime = message.formatted_time();
 
             if message.is_edited()
                 && !matches!(
@@ -248,7 +264,7 @@ impl MessageIndicators {
             {
                 format!("{} {}", gettext("edited"), datetime)
             } else {
-                datetime.into()
+                datetime.to_owned()
             }
         } else if message
             .and_downcast_ref::<model::SponsoredMessage>()
@@ -256,7 +272,7 @@ impl MessageIndicators {
         {
             gettext("sponsored")
         } else {
-            unreachable!()
+            return;
         };
 
         self.imp().message_info_label.set_label(&label);

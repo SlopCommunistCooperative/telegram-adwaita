@@ -45,6 +45,13 @@ mod imp {
 
         fn show_message_menu(&self, x: i32, y: i32) {
             let obj = &*self.obj();
+            if let Some(row) = obj
+                .ancestor(ui::MessageRow::static_type())
+                .and_downcast::<ui::MessageRow>()
+            {
+                row.prepare_context_menu();
+            }
+
             let chat_history = utils::ancestor::<_, ui::ChatHistory>(obj);
             let menu = chat_history.message_menu();
 

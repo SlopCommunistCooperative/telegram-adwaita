@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -11,7 +12,10 @@ use gtk::CompositeTemplate;
 
 use crate::model;
 use crate::strings;
+use crate::texture_cache;
 use crate::utils;
+
+const AVATAR_MAX_TEXTURE_SIZE: u32 = 160;
 
 mod imp {
     use super::*;
@@ -21,6 +25,8 @@ mod imp {
     pub(crate) struct Avatar {
         /// A `Chat` or `User`
         pub(super) item: RefCell<Option<glib::Object>>,
+        pub(super) displayed_file_id: Cell<i32>,
+        pub(super) load_generation: Cell<u64>,
         pub(super) user_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         #[template_child]
@@ -182,53 +188,101 @@ impl Avatar {
         imp.chat_signal_group.set(chat_signal_group).unwrap();
     }
 
-    fn load_image(&self, avatar: Option<model::Avatar>, session: model::ClientStateSession) {
-        if let Some(avatar) = avatar {
-            let file = avatar.0;
-            if file.local.is_downloading_completed {
-                let texture = gdk::Texture::from_filename(&file.local.path).unwrap();
-                self.imp().avatar.set_custom_image(Some(&texture));
-            } else {
-                let file_id = file.id;
+    fn clear_image(&self) {
+        let imp = self.imp();
+        imp.displayed_file_id.set(0);
+        imp.load_generation.set(imp.load_generation.get().wrapping_add(1));
+        imp.avatar.set_custom_image(gdk::Paintable::NONE);
+    }
 
-                utils::spawn(clone!(
-                    #[weak(rename_to = obj)]
-                    self,
-                    #[weak]
-                    session,
-                    async move {
-                        obj.download_avatar(file_id, &session).await;
+    fn load_image(&self, avatar: Option<model::Avatar>, session: model::ClientStateSession) {
+        let imp = self.imp();
+
+        let Some(avatar) = avatar else {
+            self.clear_image();
+            return;
+        };
+
+        let file = avatar.0;
+        let file_id = file.id;
+
+        if file_id != 0 && imp.displayed_file_id.get() == file_id {
+            return;
+        }
+
+        // Fast path: O(1) hit in memory-bounded TextureCache (no disk I/O, no blank frame)
+        if let Some(texture) = texture_cache::get_cached_file(file_id, AVATAR_MAX_TEXTURE_SIZE) {
+            imp.displayed_file_id.set(file_id);
+            imp.load_generation
+                .set(imp.load_generation.get().wrapping_add(1));
+            imp.avatar.set_custom_image(Some(&texture));
+            return;
+        }
+
+        // Cache miss: show initials while decoding/downloading asynchronously
+        imp.displayed_file_id.set(file_id);
+        let gen = imp.load_generation.get().wrapping_add(1);
+        imp.load_generation.set(gen);
+        imp.avatar.set_custom_image(gdk::Paintable::NONE);
+
+        if file.local.is_downloading_completed && !file.local.path.is_empty() {
+            let path = file.local.path;
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                async move {
+                    if let Some(texture) =
+                        texture_cache::load_file_texture(file_id, path, AVATAR_MAX_TEXTURE_SIZE)
+                            .await
+                    {
+                        if obj.imp().load_generation.get() == gen {
+                            obj.imp().avatar.set_custom_image(Some(&texture));
+                        }
                     }
-                ));
-            }
+                }
+            ));
         } else {
-            self.imp().avatar.set_custom_image(gdk::Paintable::NONE);
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[weak]
+                session,
+                async move {
+                    obj.download_and_decode_avatar(file_id, gen, &session).await;
+                }
+            ));
         }
     }
 
     fn update_avatar(&self) {
         let imp = self.imp();
 
-        imp.avatar.set_custom_image(gdk::Paintable::NONE);
-        imp.avatar.set_icon_name(None);
-        imp.avatar.set_show_initials(true);
-
         if let Some(item) = self.item() {
             if let Some(user) = item.downcast_ref::<model::User>() {
                 if user.user_type().0 == tdlib::enums::UserType::Deleted {
+                    self.clear_image();
                     imp.avatar.set_icon_name(Some("ghost-symbolic"));
                     imp.avatar.set_show_initials(false);
                 } else {
+                    imp.avatar.set_icon_name(None);
+                    imp.avatar.set_show_initials(true);
                     self.load_image(user.avatar(), user.session_());
                 }
             } else if let Some(chat) = item.downcast_ref::<model::Chat>() {
                 if chat.is_own_chat() {
+                    self.clear_image();
                     imp.avatar.set_icon_name(Some("user-bookmarks-symbolic"));
                     imp.avatar.set_show_initials(false);
                 } else {
+                    imp.avatar.set_icon_name(None);
+                    imp.avatar.set_show_initials(true);
                     self.load_image(chat.avatar(), chat.session_());
                 }
             }
+        } else {
+            self.clear_image();
+            imp.avatar.set_icon_name(None);
+            imp.avatar.set_show_initials(true);
         }
     }
 
@@ -249,11 +303,28 @@ impl Avatar {
         }
     }
 
-    async fn download_avatar(&self, file_id: i32, session: &model::ClientStateSession) {
+    async fn download_and_decode_avatar(
+        &self,
+        file_id: i32,
+        gen: u64,
+        session: &model::ClientStateSession,
+    ) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                let texture = gdk::Texture::from_filename(file.local.path).unwrap();
-                self.imp().avatar.set_custom_image(Some(&texture));
+                if self.imp().load_generation.get() != gen {
+                    return;
+                }
+                if let Some(texture) = texture_cache::load_file_texture(
+                    file_id,
+                    file.local.path,
+                    AVATAR_MAX_TEXTURE_SIZE,
+                )
+                .await
+                {
+                    if self.imp().load_generation.get() == gen {
+                        self.imp().avatar.set_custom_image(Some(&texture));
+                    }
+                }
             }
             Err(e) => {
                 log::warn!("Failed to download an avatar: {e:?}");
@@ -267,6 +338,9 @@ impl Avatar {
 
     pub(crate) fn set_item(&self, item: Option<glib::Object>) {
         let imp = self.imp();
+        if *imp.item.borrow() == item {
+            return;
+        }
 
         imp.chat_signal_group.get().unwrap().set_target(
             item.as_ref()

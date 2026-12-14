@@ -11,6 +11,7 @@ mod expressions;
 mod i18n;
 mod model;
 mod strings;
+mod texture_cache;
 mod types;
 mod utils;
 
@@ -273,4 +274,69 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
     );
 
     app
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tdlib_gift_deserializes_without_background_field() {
+        let json = serde_json::json!({
+            "@type": "gift",
+            "id": "1234567890",
+            "publisher_chat_id": 0,
+            "sticker": {
+                "@type": "sticker",
+                "id": "1",
+                "set_id": "2",
+                "width": 512,
+                "height": 512,
+                "emoji": "🎁",
+                "format": { "@type": "stickerFormatWebp" },
+                "full_type": { "@type": "stickerFullTypeRegular" },
+                "sticker": {
+                    "@type": "file",
+                    "id": 10,
+                    "size": 100,
+                    "expected_size": 100,
+                    "local": { "@type": "localFile" },
+                    "remote": { "@type": "remoteFile" }
+                }
+            },
+            "star_count": 25,
+            "default_sell_star_count": 21,
+            "upgrade_star_count": 0,
+            "upgrade_variant_count": 0,
+            "has_colors": false,
+            "is_for_birthday": false,
+            "is_premium": false,
+            "next_send_date": 0,
+            "first_send_date": 0,
+            "last_send_date": 0
+        });
+
+        let gift: tdlib::types::Gift =
+            serde_json::from_value(json).expect("Gift without `background` must deserialize");
+        assert_eq!(gift.id, 1234567890);
+        assert!(gift.background.is_none());
+    }
+
+    #[test]
+    fn tdlib_gift_deserializes_with_null_and_missing_defaultable_fields() {
+        let json = serde_json::json!({
+            "@type": "gift",
+            "id": "42",
+            "sticker": {
+                "@type": "sticker",
+                "format": { "@type": "stickerFormatWebp" },
+                "full_type": { "@type": "stickerFullTypeRegular" },
+                "sticker": { "@type": "file" }
+            },
+            "background": null
+        });
+
+        let gift: tdlib::types::Gift = serde_json::from_value(json)
+            .expect("Gift with null background and omitted defaultable fields must deserialize");
+        assert_eq!(gift.id, 42);
+        assert!(gift.background.is_none());
+    }
 }

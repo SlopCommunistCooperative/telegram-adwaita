@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 
 use gettextrs::gettext;
@@ -23,8 +24,9 @@ mod imp {
     pub(crate) struct MessageReply {
         pub(super) sender_color_class: RefCell<Option<String>>,
         pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
+        pub(super) generation: Cell<u64>,
 
-        #[property(get, set, construct_only)]
+        #[property(get, set = Self::set_message, explicit_notify, nullable)]
         pub(super) message: glib::WeakRef<model::Message>,
 
         #[template_child]
@@ -66,21 +68,33 @@ mod imp {
             self.derived_property(id, pspec)
         }
 
-        fn constructed(&self) {
-            self.message_label.set_label(&gettext("Loading…"));
-
-            let obj = self.obj();
-            utils::spawn(clone!(#[weak] obj, async move {
-                obj.load_replied_message().await;
-            }));
-        }
-
         fn dispose(&self) {
+            self.clear_bindings();
             utils::unparent_children(&*self.obj());
         }
     }
 
     impl WidgetImpl for MessageReply {}
+
+    impl MessageReply {
+        pub(super) fn clear_bindings(&self) {
+            let mut bindings = self.bindings.borrow_mut();
+            while let Some(binding) = bindings.pop() {
+                binding.unwatch();
+            }
+        }
+
+        pub(super) fn set_message(&self, message: Option<model::Message>) {
+            let obj = self.obj();
+            if self.message.upgrade() == message {
+                return;
+            }
+
+            self.message.set(message.as_ref());
+            obj.reload_reply(message.as_ref());
+            obj.notify_message();
+        }
+    }
 }
 
 glib::wrapper! {
@@ -89,35 +103,19 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+impl Default for MessageReply {
+    fn default() -> Self {
+        Self::new_empty()
+    }
+}
+
 impl MessageReply {
-    pub(crate) fn new(message: &model::Message) -> Self {
-        glib::Object::builder().property("message", message).build()
+    pub(crate) fn new_empty() -> Self {
+        glib::Object::new()
     }
 
-    async fn load_replied_message(&self) {
-        let imp = self.imp();
-
-        let message = self.message().unwrap();
-        let is_outgoing = message.is_outgoing();
-
-        match message.reply_to().unwrap().0 {
-            tdlib::enums::MessageReplyTo::Message(reply_to) => {
-                let chat = if reply_to.chat_id != 0 {
-                    message.chat_().session_().chat(reply_to.chat_id)
-                } else {
-                    message.chat_()
-                };
-
-                match chat.fetch_message(reply_to.message_id).await {
-                    Ok(message) => self.update_from_message(&message, is_outgoing),
-                    Err(_) => imp.message_label.set_label("Deleted message"),
-                };
-            }
-            tdlib::enums::MessageReplyTo::Story(_) => {
-                // TODO: Implement story replies
-                unimplemented!()
-            }
-        };
+    pub(crate) fn bind_message(&self, message: Option<&model::Message>) {
+        self.set_message(message);
     }
 
     pub(crate) fn set_max_char_width(&self, n_chars: i32) {
@@ -125,29 +123,121 @@ impl MessageReply {
         self.imp().sender_label.set_max_width_chars(n_chars);
     }
 
+    fn reset_visuals(&self) {
+        let imp = self.imp();
+        imp.clear_bindings();
+
+        if let Some(class) = imp.sender_color_class.take() {
+            self.remove_css_class(&class);
+        }
+
+        imp.sender_label.set_label("");
+        imp.sender_label.set_visible(false);
+        imp.message_label.set_label("");
+    }
+
+    fn reload_reply(&self, message: Option<&model::Message>) {
+        let imp = self.imp();
+        let gen = imp.generation.get().wrapping_add(1);
+        imp.generation.set(gen);
+
+        self.reset_visuals();
+
+        let Some(message) = message else {
+            return;
+        };
+        let Some(reply_to) = message.reply_to() else {
+            return;
+        };
+
+        let is_outgoing = message.is_outgoing();
+
+        match reply_to.0 {
+            tdlib::enums::MessageReplyTo::Message(reply_to) => {
+                let Some(own_chat) = message.chat() else {
+                    return;
+                };
+                let target_chat = if reply_to.chat_id != 0 && reply_to.chat_id != own_chat.id() {
+                    own_chat.session_().try_chat(reply_to.chat_id)
+                } else {
+                    Some(own_chat)
+                };
+
+                let Some(chat) = target_chat else {
+                    imp.message_label.set_label(&gettext("Deleted message"));
+                    return;
+                };
+
+                // Fast path: message is already cached in memory
+                if let Some(replied_message) = chat.message(reply_to.message_id) {
+                    self.update_from_message(&replied_message, is_outgoing);
+                    return;
+                }
+
+                imp.message_label.set_label(&gettext("Loading…"));
+                let message_id = reply_to.message_id;
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    #[weak]
+                    chat,
+                    async move {
+                        let result = chat.fetch_message(message_id).await;
+                        if obj.imp().generation.get() != gen {
+                            return;
+                        }
+                        match result {
+                            Ok(replied_message) => {
+                                obj.update_from_message(&replied_message, is_outgoing);
+                            }
+                            Err(_) => {
+                                obj.imp()
+                                    .message_label
+                                    .set_label(&gettext("Deleted message"));
+                            }
+                        }
+                    }
+                ));
+            }
+            tdlib::enums::MessageReplyTo::Story(story) => {
+                if let Some(poster_chat) = message
+                    .chat()
+                    .and_then(|c| c.session_().try_chat(story.story_poster_chat_id))
+                {
+                    imp.sender_label.set_label(&poster_chat.title());
+                    imp.sender_label.set_visible(true);
+                }
+                imp.message_label.set_label(&gettext("Story"));
+            }
+        }
+    }
+
     fn update_from_message(&self, replied_message: &model::Message, is_outgoing: bool) {
         let imp = self.imp();
-        let mut bindings = imp.bindings.borrow_mut();
-        while let Some(binding) = bindings.pop() {
-            binding.unwatch();
-        }
+        imp.clear_bindings();
 
         // Remove the previous color css class
         let mut sender_color_class = imp.sender_color_class.borrow_mut();
-        if let Some(class) = sender_color_class.as_ref() {
-            self.remove_css_class(class);
+        if let Some(class) = sender_color_class.take() {
+            self.remove_css_class(&class);
         }
+
         // Show sender label, if needed
-        let show_sender = !matches!(
-            replied_message.chat_().chat_type(),
-            model::ChatType::Supergroup(data) if data.is_channel()
-        );
+        let show_sender = replied_message
+            .chat()
+            .map(|chat| {
+                !matches!(
+                    chat.chat_type(),
+                    model::ChatType::Supergroup(data) if data.is_channel()
+                )
+            })
+            .unwrap_or(false);
         if show_sender {
             let sender_name_expression = replied_message.sender_name_expression();
             let sender_binding =
                 sender_name_expression.bind(&*imp.sender_label, "label", glib::Object::NONE);
 
-            bindings.push(sender_binding);
+            imp.bindings.borrow_mut().push(sender_binding);
 
             if !is_outgoing {
                 // Color sender label
@@ -169,11 +259,12 @@ impl MessageReply {
                 }
             }
             imp.sender_label.set_visible(true);
+        } else {
+            imp.sender_label.set_label("");
+            imp.sender_label.set_visible(false);
         }
 
-        // Set content label expression
-
-        let caption = strings::message_content(replied_message.clone().as_ref());
+        let caption = strings::message_content(replied_message);
         imp.message_label.set_label(&caption);
     }
 }

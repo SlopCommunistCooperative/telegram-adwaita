@@ -50,7 +50,7 @@ custom_target(
     'cp', 'src' / rust_target / meson.project_name(), '@OUTPUT@',
     '&&',
     'sh', '-c',
-    'cp -fP src/@0@/build/tdlib-rs-*/out/tdlib/lib/libtdjson.so* src/'.format(rust_target),
+    'for d in src/@0@/build/tdlib-rs-*/out/tdlib/lib; do if [ -e "$d/libtdjson.so" ]; then cp -fP "$d"/libtdjson.so* src/ && break; fi; done'.format(rust_target),
   ]
 )
 

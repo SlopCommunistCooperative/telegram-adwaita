@@ -163,7 +163,7 @@ impl Selection {
                 ));
             } else {
                 imp.item_position
-                    .set((item_position as i64 + (added as i64 - removed as i64)) as u32);
+                    .set((item_position as i64 + (added as i64 - removed as i64)).max(0) as u32);
             }
         }
 
@@ -172,8 +172,9 @@ impl Selection {
 
     fn disconnect_model_signal(&self) {
         if let Some(model) = self.model() {
-            let handler = self.imp().signal_handler.take().unwrap();
-            model.disconnect(handler);
+            if let Some(handler) = self.imp().signal_handler.take() {
+                model.disconnect(handler);
+            }
         }
     }
 
@@ -224,21 +225,11 @@ impl Selection {
         let old_position = imp.item_position.get();
         imp.item_position.set(position);
 
-        if !self.hide_selection()
-            && (old_position != gtk::INVALID_LIST_POSITION
-                || position != gtk::INVALID_LIST_POSITION)
-        {
-            if old_position == gtk::INVALID_LIST_POSITION {
-                self.selection_changed(position, 1);
-            } else if position == gtk::INVALID_LIST_POSITION {
-                self.selection_changed(old_position.min(self.n_items() - 1), 1);
-            } else if position < old_position {
-                self.selection_changed(
-                    position,
-                    (old_position - position + 1).min(self.n_items() - position),
-                );
-            } else {
-                self.selection_changed(old_position, position - old_position + 1);
+        if !self.hide_selection() {
+            if let Some((start, count)) =
+                compute_selection_changed_range(old_position, position, self.n_items())
+            {
+                self.selection_changed(start, count);
             }
         }
 
@@ -277,8 +268,72 @@ impl Selection {
         self.notify("hide-selection");
 
         let item_position = imp.item_position.get();
-        if item_position != gtk::INVALID_LIST_POSITION {
+        let n_items = self.n_items();
+        if item_position != gtk::INVALID_LIST_POSITION && item_position < n_items {
             self.selection_changed(item_position, 1);
         }
+    }
+}
+
+fn compute_selection_changed_range(
+    old_position: u32,
+    position: u32,
+    n_items: u32,
+) -> Option<(u32, u32)> {
+    if n_items == 0
+        || (old_position == gtk::INVALID_LIST_POSITION && position == gtk::INVALID_LIST_POSITION)
+    {
+        return None;
+    }
+
+    if old_position == gtk::INVALID_LIST_POSITION {
+        (position < n_items).then_some((position, 1))
+    } else if position == gtk::INVALID_LIST_POSITION {
+        Some((old_position.min(n_items - 1), 1))
+    } else if position < old_position {
+        (position < n_items).then(|| {
+            let count = (old_position - position + 1).min(n_items - position);
+            (position, count)
+        })
+    } else {
+        (old_position < n_items).then(|| {
+            let count = (position - old_position + 1).min(n_items - old_position);
+            (old_position, count)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_model_does_not_underflow() {
+        assert_eq!(
+            compute_selection_changed_range(0, gtk::INVALID_LIST_POSITION, 0),
+            None
+        );
+        assert_eq!(
+            compute_selection_changed_range(gtk::INVALID_LIST_POSITION, 0, 0),
+            None
+        );
+        assert_eq!(
+            compute_selection_changed_range(3, 1, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn valid_transitions_clamp_to_model_bounds() {
+        assert_eq!(
+            compute_selection_changed_range(gtk::INVALID_LIST_POSITION, 2, 5),
+            Some((2, 1))
+        );
+        assert_eq!(
+            compute_selection_changed_range(10, gtk::INVALID_LIST_POSITION, 3),
+            Some((2, 1))
+        );
+        assert_eq!(compute_selection_changed_range(5, 2, 4), Some((2, 2)));
+        assert_eq!(compute_selection_changed_range(1, 3, 5), Some((1, 3)));
     }
 }

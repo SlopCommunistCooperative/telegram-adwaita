@@ -12,7 +12,9 @@ mod text;
 mod venue;
 mod video;
 
+use std::any::TypeId;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
@@ -54,7 +56,11 @@ mod imp {
     pub(crate) struct Row {
         /// A `model::Message` or `SponsoredMessage`
         pub(super) message: RefCell<Option<glib::Object>>,
+        /// Currently visible content widget
         pub(super) content: RefCell<Option<gtk::Widget>>,
+        /// Pool of per-type content widgets kept alive across ListView recycling
+        pub(super) content_pool: RefCell<HashMap<TypeId, gtk::Widget>>,
+        /// Reusable avatar widget (toggled via visibility instead of destroyed/recreated)
         pub(super) avatar: RefCell<Option<ui::Avatar>>,
     }
 
@@ -114,12 +120,13 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let Some(avatar) = self.avatar.borrow().as_ref() {
+            if let Some(avatar) = self.avatar.take() {
                 avatar.unparent();
             }
 
-            if let Some(content) = self.content.borrow().as_ref() {
-                content.unparent();
+            self.content.replace(None);
+            for (_, widget) in self.content_pool.borrow_mut().drain() {
+                widget.unparent();
             }
         }
     }
@@ -143,6 +150,61 @@ impl Row {
             .build()
     }
 
+    pub(crate) fn pause_media(&self) {
+        if let Some(video) = self
+            .imp()
+            .content
+            .borrow()
+            .as_ref()
+            .and_then(|w| w.downcast_ref::<ui::MessageVideo>())
+        {
+            video.pause_media();
+        }
+    }
+
+    /// Lazily fetches TDLib message properties only when the user actually opens
+    /// the context menu, instead of spamming RPCs during ListView scrolling.
+    pub(crate) fn prepare_context_menu(&self) {
+        self.update_actions_from_cached();
+
+        let Some(message) = self
+            .imp()
+            .message
+            .borrow()
+            .as_ref()
+            .and_then(|o| o.downcast_ref::<model::Message>())
+            .cloned()
+        else {
+            return;
+        };
+
+        if message.properties_fetched() {
+            return;
+        }
+
+        let target_id = message.id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            message,
+            async move {
+                message.fetch_properties().await;
+                if obj
+                    .imp()
+                    .message
+                    .borrow()
+                    .as_ref()
+                    .and_then(|o| o.downcast_ref::<model::Message>())
+                    .map(|m| m.id())
+                    == Some(target_id)
+                {
+                    obj.update_actions_from_cached();
+                }
+            }
+        ));
+    }
+
     #[template_callback]
     fn on_released(&self, n_press: i32, _x: f64, _y: f64) {
         if n_press == 2 && self.can_reply_to_message() {
@@ -152,20 +214,20 @@ impl Row {
 
     fn reply(&self) {
         if let Ok(message) = self.message().downcast::<model::Message>() {
-            self.activate_action("chat-history.reply", Some(&message.id().to_variant()))
-                .unwrap();
+            let _ = self.activate_action("chat-history.reply", Some(&message.id().to_variant()));
         }
     }
 
     fn edit(&self) {
         if let Ok(message) = self.message().downcast::<model::Message>() {
-            self.activate_action("chat-history.edit", Some(&message.id().to_variant()))
-                .unwrap();
+            let _ = self.activate_action("chat-history.edit", Some(&message.id().to_variant()));
         }
     }
 
     fn show_delete_dialog(&self, revoke: bool) {
-        let window: gtk::Window = self.root().and_then(|root| root.downcast().ok()).unwrap();
+        let Some(window) = self.root().and_then(|root| root.downcast::<gtk::Window>().ok()) else {
+            return;
+        };
 
         let message = if revoke {
             gettext("Do you want to delete this message for <b>everyone</b>?")
@@ -186,17 +248,26 @@ impl Row {
 
         dialog.choose(
             gio::Cancellable::NONE,
-            clone!(#[weak(rename_to = obj)] self, move |response| {
-                if response == "yes" {
-                    if let Ok(message) = obj.message().downcast::<model::Message>() {
-                        utils::spawn(async move {
-                            if let Err(e) = message.delete(revoke).await {
-                                log::warn!("Error deleting a message (revoke = {}): {:?}", revoke, e);
-                            }
-                        });
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |response| {
+                    if response == "yes" {
+                        if let Ok(message) = obj.message().downcast::<model::Message>() {
+                            utils::spawn(async move {
+                                if let Err(e) = message.delete(revoke).await {
+                                    log::warn!(
+                                        "Error deleting a message (revoke = {}): {:?}",
+                                        revoke,
+                                        e
+                                    );
+                                }
+                            });
+                        }
                     }
                 }
-            }));
+            ),
+        );
     }
 
     pub(crate) fn message(&self) -> glib::Object {
@@ -241,21 +312,25 @@ impl Row {
                     }
                 };
 
+                avatar.set_visible(true);
+
                 if message.chat_().is_own_chat() {
-                    match message.forward_info().unwrap().origin() {
-                        model::MessageForwardOrigin::User(user) => {
-                            avatar.set_custom_text(None);
-                            avatar.set_item(Some(user.upcast()));
-                        }
-                        model::MessageForwardOrigin::Chat { chat, .. }
-                        | model::MessageForwardOrigin::Channel { chat, .. } => {
-                            avatar.set_custom_text(None);
-                            avatar.set_item(Some(chat.upcast()));
-                        }
-                        model::MessageForwardOrigin::HiddenUser { sender_name }
-                        | model::MessageForwardOrigin::MessageImport { sender_name } => {
-                            avatar.set_item(None);
-                            avatar.set_custom_text(Some(&sender_name));
+                    if let Some(forward_info) = message.forward_info() {
+                        match forward_info.origin() {
+                            model::MessageForwardOrigin::User(user) => {
+                                avatar.set_custom_text(None);
+                                avatar.set_item(Some(user.upcast()));
+                            }
+                            model::MessageForwardOrigin::Chat { chat, .. }
+                            | model::MessageForwardOrigin::Channel { chat, .. } => {
+                                avatar.set_custom_text(None);
+                                avatar.set_item(Some(chat.upcast()));
+                            }
+                            model::MessageForwardOrigin::HiddenUser { sender_name }
+                            | model::MessageForwardOrigin::MessageImport { sender_name } => {
+                                avatar.set_item(None);
+                                avatar.set_custom_text(Some(&sender_name));
+                            }
                         }
                     }
                 } else {
@@ -266,57 +341,76 @@ impl Row {
                     avatar.set_custom_text(None);
                     avatar.set_item(Some(avatar_item));
                 }
-            } else {
-                if let Some(avatar) = imp.avatar.borrow().as_ref() {
-                    avatar.unparent();
-                }
-                imp.avatar.replace(None);
+            } else if let Some(avatar) = imp.avatar.borrow().as_ref() {
+                avatar.set_visible(false);
             }
+        } else if let Some(avatar) = imp.avatar.borrow().as_ref() {
+            avatar.set_visible(false);
         }
 
         self.update_content(message.clone());
 
         imp.message.replace(Some(message));
 
-        // TODO: Update actions when needed (e.g. chat permissions change)
-        self.update_actions();
+        // Update actions from local/cached state ONLY — never fire TDLib RPCs on scroll!
+        self.update_actions_from_cached();
 
         self.notify("message");
     }
 
     fn can_reply_to_message(&self) -> bool {
-        if let Some(message) = self.message().downcast_ref::<model::Message>() {
+        if let Some(message) = self
+            .imp()
+            .message
+            .borrow()
+            .as_ref()
+            .and_then(|m| m.downcast_ref::<model::Message>())
+        {
             can_send_messages_in_chat(&message.chat_())
         } else {
             false
         }
     }
 
-    fn can_edit_message(&self) -> bool {
-        if let Some(message) = self.message().downcast_ref::<model::Message>() {
+    fn can_edit_message_cached(&self) -> bool {
+        if let Some(message) = self
+            .imp()
+            .message
+            .borrow()
+            .as_ref()
+            .and_then(|m| m.downcast_ref::<model::Message>())
+        {
             let is_text_message = matches!(
                 message.content().0,
                 tdlib::enums::MessageContent::MessageText(_)
             );
 
-            // TODO: Support more message types in the future
             is_text_message
-                && message.can_be_edited()
+                && message.can_be_edited_cached()
                 && can_send_messages_in_chat(&message.chat_())
         } else {
             false
         }
     }
 
-    fn update_actions(&self) {
+    fn update_actions_from_cached(&self) {
         self.action_set_enabled("message-row.reply", self.can_reply_to_message());
-        self.action_set_enabled("message-row.edit", self.can_edit_message());
+        self.action_set_enabled("message-row.edit", self.can_edit_message_cached());
 
-        if let Some(message) = self.message().downcast_ref::<model::Message>() {
-            self.action_set_enabled("message-row.delete", message.can_be_deleted_only_for_self());
+        if let Some(message) = self
+            .imp()
+            .message
+            .borrow()
+            .as_ref()
+            .and_then(|m| m.downcast_ref::<model::Message>())
+        {
+            self.action_set_enabled(
+                "message-row.delete",
+                message.can_be_deleted_only_for_self_cached(),
+            );
             self.action_set_enabled(
                 "message-row.revoke-delete",
-                message.can_be_deleted_for_all_users(),
+                message.can_be_deleted_for_all_users_cached(),
             );
         } else {
             self.action_set_enabled("message-row.delete", false);
@@ -335,15 +429,23 @@ impl Row {
             };
 
             match message_.content().0 {
-                // FIXME: Re-enable MessageVideo when
-                // https://github.com/paper-plane-developers/paper-plane/issues/410 is fixed
-                MessageAnimation(_) /*| MessageContent::MessageVideo(_)*/ => {
+                MessageAnimation(_) => {
                     self.update_specific_content::<_, ui::MessageVideo>(message_);
                 }
                 MessageAnimatedEmoji(data)
-                    if data.animated_emoji.sticker.clone().map(
-                        |s| matches!(s.format, tdlib::enums::StickerFormat::Webp | tdlib::enums::StickerFormat::Tgs)
-                    ).unwrap_or_default() => {
+                    if data
+                        .animated_emoji
+                        .sticker
+                        .as_ref()
+                        .map(|s| {
+                            matches!(
+                                s.format,
+                                tdlib::enums::StickerFormat::Webp
+                                    | tdlib::enums::StickerFormat::Tgs
+                            )
+                        })
+                        .unwrap_or_default() =>
+                {
                     self.update_specific_content::<_, ui::MessageSticker>(message_);
                 }
                 MessageLocation(_) => {
@@ -353,7 +455,10 @@ impl Row {
                     self.update_specific_content::<_, ui::MessagePhoto>(message_);
                 }
                 MessageSticker(data)
-                    if matches!(data.sticker.format, tdlib::enums::StickerFormat::Webp | tdlib::enums::StickerFormat::Tgs) =>
+                    if matches!(
+                        data.sticker.format,
+                        tdlib::enums::StickerFormat::Webp | tdlib::enums::StickerFormat::Tgs
+                    ) =>
                 {
                     self.update_specific_content::<_, ui::MessageSticker>(message_);
                 }
@@ -374,40 +479,56 @@ impl Row {
             false
         };
 
-        let content_ref = self.imp().content.borrow();
-        let content = content_ref.as_ref().unwrap();
-
-        if is_outgoing {
-            content.set_halign(gtk::Align::End);
-        } else {
-            content.set_halign(gtk::Align::Start);
+        if let Some(content) = self.imp().content.borrow().as_ref() {
+            if is_outgoing {
+                content.set_halign(gtk::Align::End);
+            } else {
+                content.set_halign(gtk::Align::Start);
+            }
         }
     }
 
     fn update_specific_content<M, B>(&self, message: &M)
     where
-        B: MessageBaseExt<Message = M>,
+        B: MessageBaseExt<Message = M> + 'static,
     {
-        let mut content_ref = self.imp().content.borrow_mut();
-        match content_ref.as_ref().and_then(|c| c.downcast_ref::<B>()) {
-            Some(content) => {
-                content.set_message(message);
-            }
-            None => {
-                if let Some(old_content) = &*content_ref {
-                    old_content.unparent();
-                }
+        let imp = self.imp();
+        let mut content_ref = imp.content.borrow_mut();
 
+        if let Some(existing) = content_ref.as_ref().and_then(|c| c.downcast_ref::<B>()) {
+            existing.set_message(message);
+            existing.set_visible(true);
+            return;
+        }
+
+        if let Some(old_content) = content_ref.as_ref() {
+            if let Some(video) = old_content.downcast_ref::<ui::MessageVideo>() {
+                video.pause_media();
+            }
+            old_content.set_visible(false);
+        }
+
+        let type_id = TypeId::of::<B>();
+        let widget = {
+            let mut pool = imp.content_pool.borrow_mut();
+            if let Some(pooled) = pool.get(&type_id) {
+                if let Some(typed) = pooled.downcast_ref::<B>() {
+                    typed.set_message(message);
+                }
+                pooled.set_visible(true);
+                pooled.clone()
+            } else {
                 let content = B::new(message);
                 content.set_hexpand(true);
                 content.set_valign(gtk::Align::Start);
-
-                // Insert at the end
                 content.insert_before(self, gtk::Widget::NONE);
-
-                *content_ref = Some(content.upcast());
+                let upcasted: gtk::Widget = content.upcast();
+                pool.insert(type_id, upcasted.clone());
+                upcasted
             }
-        }
+        };
+
+        *content_ref = Some(widget);
     }
 }
 

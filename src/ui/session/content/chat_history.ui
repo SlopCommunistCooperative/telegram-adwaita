@@ -93,25 +93,6 @@
                             <style>
                               <class name="chat-history"/>
                             </style>
-                            <property name="factory">
-                              <object class="GtkBuilderListItemFactory">
-                                <property name="bytes"><![CDATA[
-<?xml version="1.0" encoding="UTF-8"?>
-<interface>
-  <template class="GtkListItem">
-    <property name="activatable">False</property>
-    <property name="child">
-      <object class="PaplChatHistoryRow">
-        <binding name="item">
-          <lookup name="item">GtkListItem</lookup>
-        </binding>
-      </object>
-    </property>
-  </template>
-</interface>
-                        ]]></property>
-                              </object>
-                            </property>
                           </object>
                         </property>
                       </object>

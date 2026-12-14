@@ -196,14 +196,21 @@ impl Window {
                             async move {
                                 match session.download_file(file_id).await {
                                     Ok(file) => {
-                                        let texture = gdk::Texture::from_filename(file.local.path)
-                                            .unwrap();
-                                        notification.set_icon(&texture);
-
-                                        app.send_notification(
-                                            Some(&notification_id.to_string()),
-                                            &notification
-                                        );
+                                        match gdk::Texture::from_filename(&file.local.path) {
+                                            Ok(texture) => {
+                                                notification.set_icon(&texture);
+                                                app.send_notification(
+                                                    Some(&notification_id.to_string()),
+                                                    &notification,
+                                                );
+                                            }
+                                            Err(e) => {
+                                                log::warn!(
+                                                    "Failed to load notification avatar texture {}: {e:?}",
+                                                    file.local.path
+                                                );
+                                            }
+                                        }
                                     }
                                     Err(e) => {
                                         log::warn!("Failed to download an avatar: {e:?}");

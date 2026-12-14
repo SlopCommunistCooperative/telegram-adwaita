@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
-use glib::clone;
+use gettextrs::gettext;
 use glib::Properties;
 use gtk::glib;
 use gtk::prelude::*;
@@ -61,13 +61,14 @@ mod imp {
         #[property(get, set, construct_only)]
         pub(super) sender: OnceCell<MessageSender>,
         pub(super) properties_fetched: Cell<bool>,
+        pub(super) properties_fetching: Cell<bool>,
         #[property(get, set, construct_only)]
         pub(super) is_outgoing: OnceCell<bool>,
-        #[property(get = Self::can_be_edited)]
+        #[property(get)]
         pub(super) can_be_edited: Cell<bool>,
-        #[property(get = Self::can_be_deleted_only_for_self)]
+        #[property(get)]
         pub(super) can_be_deleted_only_for_self: Cell<bool>,
-        #[property(get = Self::can_be_deleted_for_all_users)]
+        #[property(get)]
         pub(super) can_be_deleted_for_all_users: Cell<bool>,
         #[property(get, set, construct_only)]
         pub(super) sending_state: OnceCell<Option<model::BoxedMessageSendingState>>,
@@ -83,6 +84,10 @@ mod imp {
         pub(super) content: RefCell<model::BoxedMessageContent>,
         #[property(get)]
         pub(super) is_edited: Cell<bool>,
+        /// Cached Pango markup for the message text / caption (invalidated on `Update::MessageContent`)
+        pub(super) cached_markup: RefCell<Option<String>>,
+        /// Cached localized timestamp string (`HH:MM` / `%l:%M %p`)
+        pub(super) cached_time: OnceCell<String>,
     }
 
     #[glib::object_subclass]
@@ -102,50 +107,6 @@ mod imp {
 
         fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value {
             self.derived_property(id, pspec)
-        }
-    }
-
-    impl Message {
-        fn ensure_properties_fetched(&self) {
-            if self.properties_fetched.replace(true) {
-                return;
-            }
-            let obj = self.obj();
-            let Some(chat) = obj.chat() else {
-                return;
-            };
-            let Some(&message_id) = self.id.get() else {
-                return;
-            };
-            if message_id == 0 {
-                return;
-            }
-            let chat_id = chat.id();
-            let client_id = chat.session_().client_().id();
-            utils::spawn(clone!(#[weak] obj, async move {
-                if let Ok(tdlib::enums::MessageProperties::MessageProperties(props)) =
-                    tdlib::functions::get_message_properties(chat_id, message_id, client_id).await
-                {
-                    obj.set_can_be_edited(props.can_be_edited);
-                    obj.set_can_be_deleted_only_for_self(props.can_be_deleted_only_for_self);
-                    obj.set_can_be_deleted_for_all_users(props.can_be_deleted_for_all_users);
-                }
-            }));
-        }
-
-        pub(crate) fn can_be_edited(&self) -> bool {
-            self.ensure_properties_fetched();
-            self.can_be_edited.get()
-        }
-
-        pub(crate) fn can_be_deleted_only_for_self(&self) -> bool {
-            self.ensure_properties_fetched();
-            self.can_be_deleted_only_for_self.get()
-        }
-
-        pub(crate) fn can_be_deleted_for_all_users(&self) -> bool {
-            self.ensure_properties_fetched();
-            self.can_be_deleted_for_all_users.get()
         }
     }
 }
@@ -200,6 +161,106 @@ impl Message {
         self.chat().unwrap()
     }
 
+    pub(crate) fn properties_fetched(&self) -> bool {
+        self.imp().properties_fetched.get()
+    }
+
+    pub(crate) fn can_be_edited_cached(&self) -> bool {
+        self.imp().can_be_edited.get()
+    }
+
+    pub(crate) fn can_be_deleted_only_for_self_cached(&self) -> bool {
+        self.imp().can_be_deleted_only_for_self.get()
+    }
+
+    pub(crate) fn can_be_deleted_for_all_users_cached(&self) -> bool {
+        self.imp().can_be_deleted_for_all_users.get()
+    }
+
+    /// Lazily fetches TDLib message properties (edit/delete permissions) on demand
+    /// (e.g. when opening the context menu), caching the result on this message.
+    pub(crate) async fn fetch_properties(&self) {
+        let imp = self.imp();
+        if imp.properties_fetched.get() || imp.properties_fetching.replace(true) {
+            return;
+        }
+
+        let Some(chat) = self.chat() else {
+            imp.properties_fetching.set(false);
+            return;
+        };
+        let message_id = self.id();
+        if message_id == 0 {
+            imp.properties_fetched.set(true);
+            imp.properties_fetching.set(false);
+            return;
+        }
+
+        let chat_id = chat.id();
+        let client_id = chat.session_().client_().id();
+
+        match tdlib::functions::get_message_properties(chat_id, message_id, client_id).await {
+            Ok(tdlib::enums::MessageProperties::MessageProperties(props)) => {
+                self.set_can_be_edited(props.can_be_edited);
+                self.set_can_be_deleted_only_for_self(props.can_be_deleted_only_for_self);
+                self.set_can_be_deleted_for_all_users(props.can_be_deleted_for_all_users);
+                imp.properties_fetched.set(true);
+            }
+            Err(e) => {
+                log::warn!("Failed to fetch message properties (msg={message_id}): {e:?}");
+            }
+        }
+        imp.properties_fetching.set(false);
+    }
+
+    /// Lazily parses and caches Pango markup for message text or media caption.
+    /// Automatically invalidated when `Update::MessageContent` updates the message.
+    pub(crate) fn formatted_markup(&self) -> String {
+        let imp = self.imp();
+        if let Some(cached) = imp.cached_markup.borrow().as_ref() {
+            return cached.clone();
+        }
+
+        let markup = match &imp.content.borrow().0 {
+            tdlib::enums::MessageContent::MessageText(content) => {
+                utils::parse_formatted_text(content.text.clone())
+            }
+            tdlib::enums::MessageContent::MessagePhoto(content) => {
+                utils::parse_formatted_text(content.caption.clone())
+            }
+            tdlib::enums::MessageContent::MessageVideo(content) => {
+                utils::parse_formatted_text(content.caption.clone())
+            }
+            tdlib::enums::MessageContent::MessageAnimation(content) => {
+                utils::parse_formatted_text(content.caption.clone())
+            }
+            tdlib::enums::MessageContent::MessageDocument(content) => {
+                utils::parse_formatted_text(content.caption.clone())
+            }
+            tdlib::enums::MessageContent::MessageAudio(content) => {
+                utils::parse_formatted_text(content.caption.clone())
+            }
+            _ => format!("<i>{}</i>", gettext("This message is unsupported")),
+        };
+
+        imp.cached_markup.replace(Some(markup.clone()));
+        markup
+    }
+
+    /// Lazily formats and caches the localized message time string.
+    pub(crate) fn formatted_time(&self) -> &str {
+        self.imp().cached_time.get_or_init(|| {
+            glib::DateTime::from_unix_utc(self.date() as i64)
+                .and_then(|t| t.to_local())
+                // Translators: This is a time representation, without seconds.
+                // Here you may want to change to a 24-hours representation, based on your locale.
+                // You can use this site to learn more: https://www.strfti.me/
+                .and_then(|t| t.format(&gettext("%l:%M %p")))
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        })
+    }
+
     pub(crate) fn handle_update(&self, update: tdlib::enums::Update) {
         use tdlib::enums::Update::*;
 
@@ -229,7 +290,9 @@ impl Message {
         if self.content() == content {
             return;
         }
-        self.imp().content.replace(content);
+        let imp = self.imp();
+        imp.content.replace(content);
+        imp.cached_markup.replace(None);
         self.notify_content();
     }
 
@@ -301,7 +364,7 @@ impl Message {
                         gtk::ConstantExpression::new(sender_name).upcast()
                     }
                 })
-                .unwrap_or_else(|| self.sender_display_name_expression())
+                .unwrap_or_else(|| self.sender_name_expression())
         } else {
             self.sender_name_expression()
         }
