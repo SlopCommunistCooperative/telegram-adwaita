@@ -19,6 +19,7 @@ mod tgs_renderer;
 mod types;
 mod utils;
 mod voice_recorder;
+mod web_app_storage;
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
