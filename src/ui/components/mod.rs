@@ -13,6 +13,7 @@ mod message_entry;
 mod phone_number_input;
 mod sticker;
 mod webm_animation;
+mod webm_demux;
 
 pub(crate) use self::animated_bin::AnimatedBin;
 pub(crate) use self::avatar::Avatar;
