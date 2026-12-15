@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use adw::subclass::prelude::*;
 use glib::clone;
+use glib::closure;
 use glib::subclass::Signal;
 use gtk::gio;
 use gtk::glib;
@@ -48,6 +49,16 @@ mod imp {
     }
 
     impl ObjectImpl for ContactsWindow {
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            let sorter = gtk::StringSorter::new(Some(gtk::ClosureExpression::new::<String>(
+                &[] as &[gtk::Expression],
+                closure!(|user: model::User| strings::user_display_name(&user, true)),
+            )));
+            self.sort_model.set_sorter(Some(&sorter));
+        }
+
         fn signals() -> &'static [Signal] {
             static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
             SIGNALS.get_or_init(|| {
@@ -79,8 +90,25 @@ mod imp {
         }
 
         #[template_callback]
-        fn user_display_name(user: &model::User) -> String {
-            strings::user_display_name(user, true)
+        fn on_signal_list_item_factory_setup(&self, list_item: &glib::Object) {
+            let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            list_item.set_child(Some(&glib::Object::new::<Row>()));
+        }
+
+        #[template_callback]
+        fn on_signal_list_item_factory_bind(&self, list_item: &glib::Object) {
+            let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            let user = list_item.item().and_downcast::<model::User>();
+            let row = list_item.child().and_downcast::<Row>().unwrap();
+            row.set_user(user.as_ref());
+        }
+
+        #[template_callback]
+        fn on_signal_list_item_factory_unbind(&self, list_item: &glib::Object) {
+            let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            if let Some(row) = list_item.child().and_downcast::<Row>() {
+                row.set_user(None::<&model::User>);
+            }
         }
     }
 }

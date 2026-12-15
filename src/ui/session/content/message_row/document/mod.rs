@@ -108,8 +108,13 @@ impl ui::MessageBaseExt for MessageDocument {
     fn set_message(&self, message: &Self::Message) {
         let imp = self.imp();
 
-        if imp.message.upgrade().as_ref() == Some(message) {
+        let old_message = imp.message.upgrade();
+        if old_message.as_ref() == Some(message) {
             return;
+        }
+
+        if let (Some(old), Some(handler_id)) = (old_message, imp.handler_id.take()) {
+            old.disconnect(handler_id);
         }
 
         let mut bindings = imp.bindings.borrow_mut();
@@ -133,6 +138,20 @@ impl ui::MessageBaseExt for MessageDocument {
 }
 
 impl MessageDocument {
+    /// Disconnects signal handlers, watches, and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
+            old.disconnect(handler_id);
+        }
+        let mut bindings = imp.bindings.borrow_mut();
+        while let Some(binding) = bindings.pop() {
+            binding.unwatch();
+        }
+        imp.message.set(None);
+        imp.message_bubble.unbind();
+    }
+
     fn update_document(&self, message: &model::Message) {
         if let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 {
             let imp = self.imp();

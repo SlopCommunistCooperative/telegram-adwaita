@@ -460,6 +460,9 @@ impl MessageAlbum {
         if let Some(grid) = imp.grid.borrow().as_ref() {
             clear_grid_children(grid);
         }
+        if let Some(bubble) = imp.message_bubble.borrow().as_ref() {
+            bubble.unbind();
+        }
     }
 
     fn disconnect_handlers(&self) {

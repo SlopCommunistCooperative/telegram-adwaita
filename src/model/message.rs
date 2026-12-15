@@ -102,8 +102,23 @@ mod imp {
         pub(super) is_archived: Cell<bool>,
         /// Cached Pango markup for the message text / caption (invalidated on `Update::MessageContent`)
         pub(super) cached_markup: RefCell<Option<String>>,
+        /// Cached Pango markups for structured message types (poll / checklist), invalidated on `set_content`
+        pub(super) cached_extra_markup: RefCell<Option<CachedExtraMarkup>>,
         /// Cached localized timestamp strings indexed by time-format mode (`0=system`, `1=24h`, `2=12h`)
         pub(super) cached_times: [OnceCell<String>; 3],
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) enum CachedExtraMarkup {
+        Poll {
+            question: String,
+            explanation: String,
+            options: Vec<String>,
+        },
+        Checklist {
+            title: String,
+            tasks: Vec<String>,
+        },
     }
 
     #[glib::object_subclass]
@@ -390,6 +405,74 @@ impl Message {
         markup
     }
 
+    /// Lazily parses and caches Pango markups for a poll (`question`, `explanation`, `options`).
+    /// Invalidated when `set_content` updates the message.
+    pub(crate) fn poll_markups(&self) -> Option<(String, String, Vec<String>)> {
+        let imp = self.imp();
+        if let Some(imp::CachedExtraMarkup::Poll {
+            question,
+            explanation,
+            options,
+        }) = imp.cached_extra_markup.borrow().as_ref()
+        {
+            return Some((question.clone(), explanation.clone(), options.clone()));
+        }
+
+        let tdlib::enums::MessageContent::MessagePoll(data) = &imp.content.borrow().0 else {
+            return None;
+        };
+        let poll = &data.poll;
+        let question = utils::parse_formatted_text(poll.question.clone());
+        let explanation = match &poll.r#type {
+            tdlib::enums::PollType::Quiz(quiz) => {
+                utils::parse_formatted_text(quiz.explanation.clone())
+            }
+            tdlib::enums::PollType::Regular(_) => String::new(),
+        };
+        let options: Vec<String> = poll
+            .options
+            .iter()
+            .map(|opt| utils::parse_formatted_text(opt.text.clone()))
+            .collect();
+
+        imp.cached_extra_markup
+            .replace(Some(imp::CachedExtraMarkup::Poll {
+                question: question.clone(),
+                explanation: explanation.clone(),
+                options: options.clone(),
+            }));
+        Some((question, explanation, options))
+    }
+
+    /// Lazily parses and caches Pango markups for a checklist (`title`, `tasks`).
+    /// Invalidated when `set_content` updates the message.
+    pub(crate) fn checklist_markups(&self) -> Option<(String, Vec<String>)> {
+        let imp = self.imp();
+        if let Some(imp::CachedExtraMarkup::Checklist { title, tasks }) =
+            imp.cached_extra_markup.borrow().as_ref()
+        {
+            return Some((title.clone(), tasks.clone()));
+        }
+
+        let tdlib::enums::MessageContent::MessageChecklist(data) = &imp.content.borrow().0 else {
+            return None;
+        };
+        let title = utils::parse_formatted_text(data.list.title.clone());
+        let tasks: Vec<String> = data
+            .list
+            .tasks
+            .iter()
+            .map(|task| utils::parse_formatted_text(task.text.clone()))
+            .collect();
+
+        imp.cached_extra_markup
+            .replace(Some(imp::CachedExtraMarkup::Checklist {
+                title: title.clone(),
+                tasks: tasks.clone(),
+            }));
+        Some((title, tasks))
+    }
+
     /// Lazily formats and caches the localized message time string.
     pub(crate) fn formatted_time(&self) -> &str {
         let mode = crate::application::time_format_mode();
@@ -462,6 +545,7 @@ impl Message {
         let imp = self.imp();
         imp.content.replace(content);
         imp.cached_markup.replace(None);
+        imp.cached_extra_markup.replace(None);
         self.notify_content();
     }
 

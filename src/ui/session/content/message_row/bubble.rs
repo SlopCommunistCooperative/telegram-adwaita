@@ -43,6 +43,8 @@ mod imp {
         pub(super) keyboard: RefCell<Option<gtk::Box>>,
         pub(super) keyboard_message: glib::WeakRef<model::Message>,
         pub(super) keyboard_handler: RefCell<Option<glib::SignalHandlerId>>,
+        /// Cached `(message_id, reply_markup)` currently rendered in `keyboard`
+        pub(super) rendered_keyboard: RefCell<Option<(i64, Option<tdlib::enums::ReplyMarkup>)>>,
         #[template_child]
         pub(super) box_: TemplateChild<gtk::Box>,
         #[template_child]
@@ -297,7 +299,11 @@ impl MessageBubble {
         imp.keyboard_message.set(message);
 
         let Some(message) = message else {
-            self.refresh_inline_keyboard(None);
+            // Keep rendered buttons cached across unbind so rebinding the same message is a no-op.
+            if let Some(container) = imp.keyboard.borrow().as_ref() {
+                container.set_visible(false);
+            }
+            self.remove_css_class("with-keyboard");
             return;
         };
 
@@ -333,13 +339,21 @@ impl MessageBubble {
                         })
                         .clone()
                 };
-                inline_keyboard::populate(&container, message);
+                let key = (message.id(), message.reply_markup());
+                if imp.rendered_keyboard.borrow().as_ref() != Some(&key) {
+                    inline_keyboard::populate(&container, message);
+                    imp.rendered_keyboard.replace(Some(key));
+                }
                 container.set_visible(true);
                 self.add_css_class("with-keyboard");
             }
             None => {
+                if imp.rendered_keyboard.take().is_some() {
+                    if let Some(container) = imp.keyboard.borrow().as_ref() {
+                        inline_keyboard::clear(container);
+                    }
+                }
                 if let Some(container) = imp.keyboard.borrow().as_ref() {
-                    inline_keyboard::clear(container);
                     container.set_visible(false);
                 }
                 self.remove_css_class("with-keyboard");
@@ -414,6 +428,26 @@ impl MessageBubble {
 
         let bar = imp.reactions_bar.borrow().clone();
         if let Some(bar) = bar {
+            bar.set_message(None);
+        }
+    }
+
+    /// Disconnects per-message signal handlers and clears `WeakRef`s when unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old_msg), Some(hid)) = (
+            imp.current_message.upgrade(),
+            imp.reactions_handler.take(),
+        ) {
+            old_msg.interaction_info().disconnect(hid);
+        }
+        imp.current_message.set(None);
+        self.update_inline_keyboard(None);
+
+        if let Some(reply) = imp.reply_widget.borrow().as_ref() {
+            reply.bind_message(None);
+        }
+        if let Some(bar) = imp.reactions_bar.borrow().as_ref() {
             bar.set_message(None);
         }
     }

@@ -151,7 +151,6 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_history.ui")]
     pub(crate) struct ChatHistory {
         pub(super) chat: glib::WeakRef<model::Chat>,
-        pub(super) chat_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) model: RefCell<Option<model::ChatHistoryModel>>,
         pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
         pub(super) is_auto_scrolling: Cell<bool>,
@@ -628,7 +627,7 @@ impl ChatHistory {
 
     pub(crate) fn toggle_message_selection(&self, message_id: i64) {
         self.imp().selection_state.borrow_mut().toggle(message_id);
-        self.sync_selection_ui();
+        self.sync_selection_ui_for_message(Some(message_id));
     }
 
     pub(crate) fn clear_selection(&self) {
@@ -642,6 +641,10 @@ impl ChatHistory {
     }
 
     fn sync_selection_ui(&self) {
+        self.sync_selection_ui_for_message(None);
+    }
+
+    fn sync_selection_ui_for_message(&self, target_message_id: Option<i64>) {
         let imp = self.imp();
         let (is_active, count) = {
             let state = imp.selection_state.borrow();
@@ -674,7 +677,12 @@ impl ChatHistory {
             has_selection && !imp.is_deleting_selected.get(),
         );
 
-        self.refresh_row_selection_visuals();
+        let target = if mode_changed {
+            None
+        } else {
+            target_message_id
+        };
+        self.refresh_row_selection_visuals(target);
     }
 
     fn sync_list_item_selection(&self, list_item: &gtk::ListItem) {
@@ -705,13 +713,22 @@ impl ChatHistory {
         }
     }
 
-    fn refresh_row_selection_visuals(&self) {
+    fn refresh_row_selection_visuals(&self, target_message_id: Option<i64>) {
         let live_items: Vec<gtk::ListItem> = {
             let mut items = self.imp().list_items.borrow_mut();
-            let mut live = Vec::with_capacity(items.len());
+            let mut live = Vec::with_capacity(if target_message_id.is_some() {
+                1
+            } else {
+                items.len()
+            });
             items.retain(|weak| {
                 if let Some(item) = weak.upgrade() {
-                    live.push(item);
+                    let matches = target_message_id.map_or(true, |target_id| {
+                        extract_selectable_message_id(item.item().as_ref()) == Some(target_id)
+                    });
+                    if matches {
+                        live.push(item);
+                    }
                     true
                 } else {
                     false
@@ -852,7 +869,6 @@ impl ChatHistory {
     async fn delete_selected_inner(&self) -> Option<String> {
         let chat = self.chat()?;
         let chat_id = chat.id();
-        let client_id = chat.session_().client_().id();
         let message_ids = self.selected_message_ids_sorted();
         if message_ids.is_empty() {
             return None;
@@ -959,7 +975,6 @@ impl ChatHistory {
         let Some(chat) = self.chat() else {
             return None;
         };
-        let _ = client_id;
         match chat.delete_messages(message_ids, revoke).await {
             Ok(()) => {
                 self.clear_selection();
@@ -1384,9 +1399,6 @@ impl ChatHistory {
 
         if let Some(chat) = old_chat {
             self.flush_view_messages();
-            if let Some(handler) = imp.chat_handler.replace(None) {
-                chat.disconnect(handler);
-            }
             chat.close_chat();
         }
 

@@ -23,7 +23,7 @@ mod imp {
     pub(crate) struct Row {
         #[property(get, set, construct_only)]
         pub(super) chat_folder_bar: OnceCell<ui::SidebarChatFolderBar>,
-        #[property(get, set)]
+        #[property(get, set, nullable)]
         pub(super) chat_list: glib::WeakRef<model::ChatList>,
         #[template_child]
         pub(super) title_label: TemplateChild<gtk::Label>,
@@ -76,13 +76,16 @@ mod imp {
                     &chat_list_expr.chain_property::<model::ChatList>("title"),
                 ],
                 closure!(
-                    |_: Self::Type, list_type: model::BoxedChatListType, title: String| {
+                    |_: Self::Type,
+                     list_type: Option<model::BoxedChatListType>,
+                     title: Option<String>| {
                         use tdlib::enums::ChatList;
 
-                        match list_type.0 {
-                            ChatList::Main => gettext("All Chats"),
-                            ChatList::Archive => gettext("Archived Chats"),
-                            _ => title,
+                        match list_type.map(|t| t.0) {
+                            Some(ChatList::Main) => gettext("All Chats"),
+                            Some(ChatList::Archive) => gettext("Archived Chats"),
+                            Some(_) => title.unwrap_or_default(),
+                            None => String::new(),
                         }
                     }
                 ),
@@ -147,13 +150,9 @@ glib::wrapper! {
 }
 
 impl Row {
-    pub(crate) fn new(
-        chat_folder_bar: &ui::SidebarChatFolderBar,
-        chat_list: &model::ChatList,
-    ) -> Self {
+    pub(crate) fn new(chat_folder_bar: &ui::SidebarChatFolderBar) -> Self {
         glib::Object::builder()
             .property("chat-folder-bar", chat_folder_bar)
-            .property("chat-list", chat_list)
             .build()
     }
 

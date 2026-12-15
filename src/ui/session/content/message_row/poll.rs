@@ -148,6 +148,20 @@ impl ui::MessageBaseExt for MessagePoll {
 }
 
 impl MessagePoll {
+    /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) =
+            (imp.message.upgrade(), imp.content_handler.take())
+        {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        if let Some(bubble) = imp.bubble.borrow().as_ref() {
+            bubble.unbind();
+        }
+    }
+
     fn build_ui(&self) {
         let imp = self.imp();
 
@@ -245,20 +259,16 @@ impl MessagePoll {
         let poll = data.poll;
         let imp = self.imp();
 
+        let (question_markup, explanation_markup, option_markups) =
+            message.poll_markups().unwrap_or_default();
+
         if let Some(q_label) = imp.question_label.borrow().clone() {
-            q_label.set_markup(&utils::parse_formatted_text(poll.question));
+            q_label.set_markup(&question_markup);
         }
 
-        let (is_quiz, allow_multiple, correct_option_id, explanation_markup) = match poll.r#type {
-            tdlib::enums::PollType::Regular(reg) => {
-                (false, reg.allow_multiple_answers, -1, String::new())
-            }
-            tdlib::enums::PollType::Quiz(quiz) => (
-                true,
-                false,
-                quiz.correct_option_id,
-                utils::parse_formatted_text(quiz.explanation),
-            ),
+        let (is_quiz, allow_multiple, correct_option_id) = match poll.r#type {
+            tdlib::enums::PollType::Regular(reg) => (false, reg.allow_multiple_answers, -1),
+            tdlib::enums::PollType::Quiz(quiz) => (true, false, quiz.correct_option_id),
         };
 
         let mut subtitle_parts = Vec::new();
@@ -310,7 +320,7 @@ impl MessagePoll {
 
             if let Some(opt) = poll.options.get(idx) {
                 row.option_index.set(idx as i32);
-                let opt_markup = utils::parse_formatted_text(opt.text.clone());
+                let opt_markup = option_markups.get(idx).map(String::as_str).unwrap_or("");
                 let opt_pct = opt.vote_percentage.clamp(0, 100);
                 let is_chosen = opt.is_chosen;
                 let is_being_chosen = opt.is_being_chosen;
@@ -319,7 +329,7 @@ impl MessagePoll {
                     is_quiz && show_results && is_chosen && correct_option_id >= 0 && !is_correct;
                 drop(pool);
 
-                text_label.set_markup(&opt_markup);
+                text_label.set_markup(opt_markup);
                 percent_label.set_label(&format!("{opt_pct}%"));
                 percent_label.set_visible(show_results);
 

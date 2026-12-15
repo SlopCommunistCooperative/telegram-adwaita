@@ -1,6 +1,3 @@
-#[path = "chat_info/mod.rs"]
-mod chat_info;
-
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
@@ -15,15 +12,15 @@ use glib::closure;
 use gtk::gdk;
 use gtk::glib;
 
-use self::chat_info::helpers::copyable_link_for_chat;
-use self::chat_info::helpers::format_birthdate;
-use self::chat_info::helpers::format_slow_mode_delay;
-use self::chat_info::helpers::is_chat_muted;
-use self::chat_info::helpers::split_usernames;
-use self::chat_info::list_tabs::SharedListKind;
-use self::chat_info::list_tabs::SharedListTab;
-use self::chat_info::media_tab::MediaTab;
-use self::chat_info::members_tab::MembersTab;
+use super::helpers::copyable_link_for_chat;
+use super::helpers::format_birthdate;
+use super::helpers::format_slow_mode_delay;
+use super::helpers::is_chat_muted;
+use super::helpers::split_usernames;
+use super::list_tabs::SharedListKind;
+use super::list_tabs::SharedListTab;
+use super::media_tab::MediaTab;
+use super::members_tab::MembersTab;
 use crate::expressions;
 use crate::i18n::ngettext_f;
 use crate::model;

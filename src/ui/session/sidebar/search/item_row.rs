@@ -7,6 +7,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
+use crate::strings;
 use crate::ui;
 
 mod imp {
@@ -102,9 +103,9 @@ impl ItemRow {
             }
         } else if let Some(user) = item.as_ref().and_then(|i| i.downcast_ref::<model::User>()) {
             imp.label
-                .set_text(Some(&(user.first_name() + " " + &user.last_name())));
+                .set_text(Some(&strings::user_display_name(user, true)));
         } else {
-            imp.label.set_text(Some(""));
+            imp.label.set_text(None);
 
             if let Some(ref item) = item {
                 log::warn!("Unexpected item type {:?}", item);

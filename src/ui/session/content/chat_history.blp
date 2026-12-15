@@ -1,0 +1,260 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplChatHistory : Adw.Bin {
+  Adw.ToolbarView {
+    [top]
+    Box {
+      orientation: vertical;
+
+      Adw.HeaderBar {
+        [title]
+        Adw.WindowTitle window_title {}
+
+        [end]
+        MenuButton {
+          icon-name: "view-more-symbolic";
+          menu-model: chat-menu-model;
+        }
+
+        [end]
+        ToggleButton search_button {
+          icon-name: "system-search-symbolic";
+          tooltip-text: _("Search in Chat (Ctrl+F)");
+        }
+      }
+
+      Box top_bars_box {
+        orientation: vertical;
+      }
+    }
+
+    content: Box {
+      orientation: horizontal;
+
+      Box side_bars_box {
+        orientation: horizontal;
+      }
+
+      Overlay {
+        hexpand: true;
+
+        [overlay]
+        Box {
+          orientation: vertical;
+          valign: end;
+          halign: end;
+
+          Overlay mention_corner {
+            visible: bind template.chat as <$Chat>.unread-mention-count;
+
+            [overlay]
+            Label {
+              halign: center;
+              valign: start;
+              ellipsize: middle;
+              label: bind template.chat as <$Chat>.unread-mention-count;
+
+              styles [
+                "unread-count",
+              ]
+            }
+
+            Button {
+              halign: center;
+              valign: end;
+              label: "@";
+              action-name: "chat-history.scroll-to-mention";
+              tooltip-text: _("Go to Unread Mention");
+
+              accessibility {
+                label: _("Go to unread mention");
+              }
+
+              styles [
+                "circular",
+                "opaque",
+                "scroll-to-bottom",
+                "scroll-to-mention",
+              ]
+            }
+          }
+
+          Revealer {
+            transition-type: slide_up;
+            reveal-child: bind template.sticky inverted;
+
+            Overlay {
+              [overlay]
+              Label {
+                halign: center;
+                valign: start;
+                ellipsize: middle;
+                label: bind template.chat as <$Chat>.unread-count;
+                visible: bind template.chat as <$Chat>.unread-count;
+
+                styles [
+                  "unread-count",
+                ]
+              }
+
+              Button {
+                halign: center;
+                valign: end;
+                icon-name: "go-down-symbolic";
+                action-name: "chat-history.scroll-down";
+
+                accessibility {
+                  label: _("Scroll to bottom");
+                }
+
+                styles [
+                  "circular",
+                  "opaque",
+                  "scroll-to-bottom",
+                ]
+              }
+            }
+          }
+        }
+
+        $PaplContentBackground background {
+          vexpand: true;
+
+          child: ScrolledWindow scrolled_window {
+            hscrollbar-policy: never;
+
+            child: Adw.ClampScrollable {
+              maximum-size: 800;
+              tightening-threshold: 600;
+              vscroll-policy: natural;
+
+              child: ListView list_view {
+                styles [
+                  "chat-history",
+                ]
+              };
+            };
+          };
+        }
+      }
+    };
+
+    [bottom]
+    Box bottom_bars_box {
+      orientation: vertical;
+
+      Revealer selection_bar_revealer {
+        transition-type: slide_up;
+        reveal-child: bind template.selection-mode;
+
+        Adw.Clamp {
+          maximum-size: 800;
+          tightening-threshold: 600;
+
+          styles [
+            "selection-action-bar",
+          ]
+
+          child: Box selection_action_bar {
+            orientation: horizontal;
+            spacing: 6;
+
+            Button selection_cancel_button {
+              icon-name: "window-close-symbolic";
+              tooltip-text: _("Cancel selection (Escape)");
+              action-name: "chat-history.clear-selection";
+
+              accessibility {
+                label: _("Cancel selection");
+              }
+
+              styles [
+                "flat",
+                "circular",
+              ]
+            }
+
+            Label selection_count_label {
+              xalign: 0;
+              hexpand: true;
+              ellipsize: end;
+
+              styles [
+                "heading",
+              ]
+            }
+
+            Button selection_copy_button {
+              tooltip-text: _("Copy selected messages");
+              action-name: "chat-history.copy-selected";
+
+              child: Adw.ButtonContent {
+                icon-name: "edit-copy-symbolic";
+                label: _("Copy");
+              };
+
+              styles [
+                "flat",
+              ]
+            }
+
+            Button selection_forward_button {
+              tooltip-text: _("Forward selected messages");
+              action-name: "chat-history.forward-selected";
+
+              child: Adw.ButtonContent {
+                icon-name: "mail-forward-symbolic";
+                label: _("Forward");
+              };
+
+              styles [
+                "suggested-action",
+              ]
+            }
+
+            Button selection_delete_button {
+              tooltip-text: _("Delete selected messages");
+              action-name: "chat-history.delete-selected";
+
+              child: Adw.ButtonContent {
+                icon-name: "user-trash-symbolic";
+                label: _("Delete");
+              };
+
+              styles [
+                "destructive-action",
+                "flat",
+              ]
+            }
+          };
+        }
+      }
+
+      Adw.Clamp chat_action_bar_clamp {
+        maximum-size: 800;
+        tightening-threshold: 600;
+        visible: bind template.selection-mode inverted;
+
+        child: $PaplChatActionBar chat_action_bar {
+          chat: bind template.chat;
+        };
+      }
+    }
+  }
+}
+
+menu chat-menu-model {
+  section {
+    item {
+      label: _("View Info");
+      action: "chat-history.view-info";
+    }
+
+    item {
+      label: _("Leave Chat");
+      action: "chat-history.leave-chat";
+      hidden-when: "action-disabled";
+    }
+  }
+}

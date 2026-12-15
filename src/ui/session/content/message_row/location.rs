@@ -126,8 +126,7 @@ impl MessageBaseExt for MessageLocation {
             return;
         }
 
-        if let Some(old_message) = old_message {
-            let handler_id = imp.handler_id.take().unwrap();
+        if let (Some(old_message), Some(handler_id)) = (old_message, imp.handler_id.take()) {
             old_message.disconnect(handler_id);
         }
 
@@ -148,6 +147,16 @@ impl MessageBaseExt for MessageLocation {
 }
 
 impl MessageLocation {
+    /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        imp.message_bubble.unbind();
+    }
+
     pub(crate) fn open(&self) {
         let (lat, lon) = self.imp().map.marker_location();
 

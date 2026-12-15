@@ -28,6 +28,8 @@ mod imp {
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) session_signal_group: OnceCell<glib::SignalGroup>,
         #[template_child]
+        pub(super) avatar: TemplateChild<ui::SidebarAvatar>,
+        #[template_child]
         pub(super) title_label: TemplateChild<gtk::Inscription>,
         #[template_child]
         pub(super) message_status_icon: TemplateChild<gtk::Image>,
@@ -317,9 +319,7 @@ impl Row {
                 move |_, _| {
                     obj.update_message_status_icon();
                     obj.update_timestamp();
-                    obj.update_subtitle_prefix_label();
-                    obj.update_minithumbnail();
-                    obj.update_subtitle_label();
+                    obj.update_message_preview();
                 }
             ),
         );
@@ -330,9 +330,7 @@ impl Row {
                 self,
                 move |_, _| {
                     obj.update_timestamp();
-                    obj.update_subtitle_prefix_label();
-                    obj.update_minithumbnail();
-                    obj.update_subtitle_label();
+                    obj.update_message_preview();
                 }
             ),
         );
@@ -342,9 +340,7 @@ impl Row {
                 #[weak(rename_to = obj)]
                 self,
                 move |_, _| {
-                    obj.update_subtitle_prefix_label();
-                    obj.update_minithumbnail();
-                    obj.update_subtitle_label();
+                    obj.update_message_preview();
                 }
             ),
         );
@@ -398,6 +394,11 @@ impl Row {
         self.imp().item.upgrade()
     }
 
+    pub(crate) fn unbind(&self) {
+        self.set_item(None);
+        self.imp().avatar.set_item(None);
+    }
+
     pub(crate) fn set_item(&self, item: Option<&model::ChatListItem>) {
         if self.item().as_ref() == item {
             return;
@@ -417,13 +418,16 @@ impl Row {
 
         imp.item.set(item);
 
-        self.update_message_status_icon();
-        self.update_timestamp();
-        self.update_subtitle_prefix_label();
-        self.update_minithumbnail();
-        self.update_subtitle_label();
-        self.update_status_stack();
-        self.update_unread_count_style();
+        if item.is_some() {
+            self.update_message_status_icon();
+            self.update_timestamp();
+            self.update_message_preview();
+            self.update_status_stack();
+            self.update_unread_count_style();
+        } else {
+            imp.minithumbnail.set_paintable(None);
+            imp.minithumbnail.set_visible(false);
+        }
         self.update_actions();
 
         self.notify("item");
@@ -457,8 +461,12 @@ impl Row {
                     ),
                 };
 
-                icon.set_icon_name(Some(icon_name));
-                icon.set_css_classes(&[css_class]);
+                if icon.icon_name().as_deref() != Some(icon_name) {
+                    icon.set_icon_name(Some(icon_name));
+                }
+                if !icon.has_css_class(css_class) {
+                    icon.set_css_classes(&[css_class]);
+                }
                 icon.set_visible(true);
             } else {
                 icon.set_visible(false);
@@ -486,70 +494,77 @@ impl Row {
         }
     }
 
-    fn update_subtitle_prefix_label(&self) {
-        if let Some(item) = self.item() {
-            let imp = self.imp();
-            let chat = item.chat_();
-            let label = &imp.subtitle_prefix_label;
+    fn update_message_preview(&self) {
+        let Some(item) = self.item() else {
+            return;
+        };
 
-            if chat.actions().last().is_some() {
-                label.set_visible(false);
-            } else if chat.draft_message().is_some() {
-                label.set_label(&gettext("Draft:"));
-                label.add_css_class("error");
-                label.set_visible(true);
-            } else if let Some(sender) = chat.last_message().and_then(sender_label) {
-                label.set_label(&format!("{sender}:"));
-                label.remove_css_class("error");
-                label.set_visible(true);
-            } else {
-                label.set_visible(false);
+        let imp = self.imp();
+        let chat = item.chat_();
+        let prefix_label = &imp.subtitle_prefix_label;
+        let minithumbnail = &imp.minithumbnail;
+        let subtitle_label = &imp.subtitle_label;
+
+        if let Some(actions) = chat.actions().last().map(|a| strings::chat_action(&a)) {
+            prefix_label.set_visible(false);
+            minithumbnail.set_visible(false);
+
+            subtitle_label.set_text(Some(&actions));
+            if subtitle_label.has_css_class("dim-label") {
+                subtitle_label.remove_css_class("dim-label");
             }
-        }
-    }
+            if !subtitle_label.has_css_class("accent") {
+                subtitle_label.add_css_class("accent");
+            }
+        } else if let Some(draft_message) = chat.draft_message() {
+            prefix_label.set_label(&gettext("Draft:"));
+            if !prefix_label.has_css_class("error") {
+                prefix_label.add_css_class("error");
+            }
+            prefix_label.set_visible(true);
 
-    fn update_minithumbnail(&self) {
-        if let Some(item) = self.item() {
-            let imp = self.imp();
-            let chat = item.chat_();
-            let minithumbnail = &imp.minithumbnail;
+            minithumbnail.set_visible(false);
 
-            if chat.actions().n_items() > 0 || chat.draft_message().is_some() {
-                minithumbnail.set_visible(false);
-            } else if let Some(texture) = chat.last_message().and_then(message_thumbnail_texture) {
+            let draft_text = draft_message_text(draft_message.0);
+            subtitle_label.set_text(Some(&draft_text));
+            if !subtitle_label.has_css_class("dim-label") {
+                subtitle_label.add_css_class("dim-label");
+            }
+            if subtitle_label.has_css_class("accent") {
+                subtitle_label.remove_css_class("accent");
+            }
+        } else if let Some(last_message) = chat.last_message() {
+            let content = last_message.content();
+
+            if let Some(sender) = sender_label(&last_message, &content.0) {
+                prefix_label.set_label(&format!("{sender}:"));
+                if prefix_label.has_css_class("error") {
+                    prefix_label.remove_css_class("error");
+                }
+                prefix_label.set_visible(true);
+            } else {
+                prefix_label.set_visible(false);
+            }
+
+            if let Some(texture) = message_thumbnail_texture(&content.0) {
                 minithumbnail.set_paintable(Some(texture.upcast()));
                 minithumbnail.set_visible(true);
             } else {
                 minithumbnail.set_visible(false);
             }
-        }
-    }
 
-    fn update_subtitle_label(&self) {
-        if let Some(item) = self.item() {
-            let imp = self.imp();
-            let chat = item.chat_();
-            let label = &imp.subtitle_label;
-
-            if let Some(actions) = chat.actions().last().map(|a| strings::chat_action(&a)) {
-                label.set_text(Some(&actions));
-                label.remove_css_class("dim-label");
-                label.add_css_class("accent");
-            } else if let Some(draft_message) =
-                chat.draft_message().map(|d| draft_message_text(d.0))
-            {
-                label.set_text(Some(&draft_message));
-                label.add_css_class("dim-label");
-                label.remove_css_class("accent");
-            } else if let Some(last_message) =
-                chat.last_message().map(|m| strings::message_content(&m))
-            {
-                label.set_text(Some(&last_message));
-                label.add_css_class("dim-label");
-                label.remove_css_class("accent");
-            } else {
-                label.set_text(None);
+            let text = strings::message_content(&last_message);
+            subtitle_label.set_text(Some(&text));
+            if !subtitle_label.has_css_class("dim-label") {
+                subtitle_label.add_css_class("dim-label");
             }
+            if subtitle_label.has_css_class("accent") {
+                subtitle_label.remove_css_class("accent");
+            }
+        } else {
+            prefix_label.set_visible(false);
+            minithumbnail.set_visible(false);
+            subtitle_label.set_text(None);
         }
     }
 
@@ -602,7 +617,9 @@ impl Row {
                 "unread-count-unmuted"
             };
 
-            label.set_css_classes(&["unread-count", css_class]);
+            if !label.has_css_class(css_class) {
+                label.set_css_classes(&["unread-count", css_class]);
+            }
         }
     }
 
@@ -653,11 +670,14 @@ impl Row {
     }
 }
 
-fn sender_label(message: model::Message) -> Option<String> {
+fn sender_label(
+    message: &model::Message,
+    content: &tdlib::enums::MessageContent,
+) -> Option<String> {
     use tdlib::enums::MessageContent::*;
 
     // Just use a sender label for specific messages.
-    match message.content().0 {
+    match content {
         MessageText(_) | MessageLocation(_) | MessageSticker(_) | MessagePhoto(_)
         | MessageAudio(_) | MessageAnimation(_) | MessageVideo(_) | MessageDocument(_)
         | MessageVoiceNote(_) | MessageCall(_) | MessageVenue(_) => {}
@@ -701,16 +721,16 @@ fn sender_label(message: model::Message) -> Option<String> {
     }
 }
 
-fn message_thumbnail_texture(message: model::Message) -> Option<gdk::Texture> {
+fn message_thumbnail_texture(content: &tdlib::enums::MessageContent) -> Option<gdk::Texture> {
     use tdlib::enums::MessageContent::*;
 
-    match message.content().0 {
-        MessageAnimation(data) => data.animation.minithumbnail,
-        MessageAudio(data) => data.audio.album_cover_minithumbnail,
-        MessageChatChangePhoto(data) => data.photo.minithumbnail,
-        MessageDocument(data) => data.document.minithumbnail,
-        MessagePhoto(data) => data.photo.minithumbnail,
-        MessageVideo(data) => data.video.minithumbnail,
+    match content {
+        MessageAnimation(data) => data.animation.minithumbnail.as_ref(),
+        MessageAudio(data) => data.audio.album_cover_minithumbnail.as_ref(),
+        MessageChatChangePhoto(data) => data.photo.minithumbnail.as_ref(),
+        MessageDocument(data) => data.document.minithumbnail.as_ref(),
+        MessagePhoto(data) => data.photo.minithumbnail.as_ref(),
+        MessageVideo(data) => data.video.minithumbnail.as_ref(),
         _ => None,
     }
     .and_then(|thumbnail| crate::texture_cache::get_or_decode_minithumbnail(&thumbnail.data))
@@ -726,8 +746,28 @@ fn draft_message_text(message: tdlib::types::DraftMessage) -> String {
     }
 }
 
+fn cached_now_local() -> glib::DateTime {
+    thread_local! {
+        static CACHED_NOW: std::cell::RefCell<Option<(std::time::Instant, glib::DateTime)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    CACHED_NOW.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        let now_instant = std::time::Instant::now();
+        if let Some((instant, dt)) = cached.as_ref() {
+            if now_instant.duration_since(*instant) < std::time::Duration::from_secs(60) {
+                return dt.clone();
+            }
+        }
+        let dt = glib::DateTime::now_local().unwrap();
+        *cached = Some((now_instant, dt.clone()));
+        dt
+    })
+}
+
 fn timestamp_text(date: i64) -> glib::GString {
-    let datetime_now = glib::DateTime::now_local().unwrap();
+    let datetime_now = cached_now_local();
     let datetime = glib::DateTime::from_unix_utc(date)
         .and_then(|t| t.to_local())
         .unwrap();

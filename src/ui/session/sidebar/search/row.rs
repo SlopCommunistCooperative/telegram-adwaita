@@ -107,6 +107,9 @@ impl Row {
             self.update_or_create_section_row(section.section_type());
         } else {
             if let Some(child) = imp.child.take() {
+                if let Some(item_row) = child.downcast_ref::<ui::SidebarSearchItemRow>() {
+                    item_row.set_item(None);
+                }
                 child.unparent();
             }
 
@@ -133,6 +136,9 @@ impl Row {
                 item_row.set_item(item);
             }
             None => {
+                if let Some(prev) = child_ref.take() {
+                    prev.unparent();
+                }
                 let item_row = ui::SidebarSearchItemRow::new(item);
                 item_row.set_parent(self);
                 *child_ref = Some(item_row.upcast());
@@ -150,6 +156,12 @@ impl Row {
                 section_row.set_section_type(section_type);
             }
             None => {
+                if let Some(prev) = child_ref.take() {
+                    if let Some(item_row) = prev.downcast_ref::<ui::SidebarSearchItemRow>() {
+                        item_row.set_item(None);
+                    }
+                    prev.unparent();
+                }
                 let section_row = ui::SidebarSearchSectionRow::new(section_type);
                 section_row.set_parent(self);
                 *child_ref = Some(section_row.upcast());

@@ -1,5 +1,7 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::sync::OnceLock;
+
+use gettextrs::gettext;
 
 use glib::prelude::*;
 use glib::subclass::prelude::*;
@@ -21,6 +23,7 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct ChatHistoryItem {
         pub(super) type_: OnceCell<ChatHistoryItemType>,
+        pub(super) cached_day_divider: RefCell<Option<(i32, String)>>,
     }
 
     #[glib::object_subclass]
@@ -105,5 +108,34 @@ impl ChatHistoryItem {
         glib::DateTime::from_unix_utc(message.date().into())
             .and_then(|t| t.to_local())
             .ok()
+    }
+
+    /// Returns the cached formatted `DayDivider` label for `current_year`.
+    pub(crate) fn formatted_day_divider(&self, current_year: i32) -> Option<String> {
+        let ChatHistoryItemType::DayDivider(date) = self.type_() else {
+            return None;
+        };
+
+        let imp = self.imp();
+        if let Some((year, formatted)) = imp.cached_day_divider.borrow().as_ref() {
+            if *year == current_year {
+                return Some(formatted.clone());
+            }
+        }
+
+        let fmt = if date.year() == current_year {
+            // Translators: This is a date format in the day divider without the year
+            gettext("%B %e")
+        } else {
+            // Translators: This is a date format in the day divider with the year
+            gettext("%B %e, %Y")
+        };
+        let formatted = date
+            .format(&fmt)
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        imp.cached_day_divider
+            .replace(Some((current_year, formatted.clone())));
+        Some(formatted)
     }
 }

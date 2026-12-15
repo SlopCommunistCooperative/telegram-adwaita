@@ -124,6 +124,28 @@ mod imp {
         }
 
         #[template_callback]
+        fn on_signal_list_item_factory_setup(&self, list_item: &glib::Object) {
+            let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            list_item.set_child(Some(&ui::SidebarRow::new()));
+        }
+
+        #[template_callback]
+        fn on_signal_list_item_factory_bind(&self, list_item: &glib::Object) {
+            let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            let item = list_item.item().and_downcast::<model::ChatListItem>();
+            let row = list_item.child().and_downcast::<ui::SidebarRow>().unwrap();
+            row.set_item(item.as_ref());
+        }
+
+        #[template_callback]
+        fn on_signal_list_item_factory_unbind(&self, list_item: &glib::Object) {
+            let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            if let Some(row) = list_item.child().and_downcast::<ui::SidebarRow>() {
+                row.unbind();
+            }
+        }
+
+        #[template_callback]
         fn list_activate(&self, pos: u32) {
             let obj = &*self.obj();
             self.selection.set_selected_position(pos);

@@ -126,6 +126,20 @@ impl ui::MessageBaseExt for MessageText {
     }
 }
 
+impl MessageText {
+    /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) =
+            (imp.message.upgrade(), imp.content_handler.take())
+        {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        imp.message_bubble.unbind();
+    }
+}
+
 fn format_sponsored_content_text(content: tdlib::enums::MessageContent) -> String {
     match content {
         tdlib::enums::MessageContent::MessageText(content) => {

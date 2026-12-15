@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gettextrs::gettext;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 use gtk::glib;
 
 use crate::model;
@@ -181,20 +182,9 @@ impl ChatHistoryRow {
                             self.update_or_create_message_row(item.to_owned().upcast());
                         }
                     }
-                    model::ChatHistoryItemType::DayDivider(date) => {
-                        let current_year = glib::DateTime::now_local()
-                            .map(|d| d.year())
-                            .unwrap_or_default();
-                        let fmt = if date.year() == current_year {
-                            // Translators: This is a date format in the day divider without the year
-                            gettext("%B %e")
-                        } else {
-                            // Translators: This is a date format in the day divider with the year
-                            gettext("%B %e, %Y")
-                        };
-                        let date = date
-                            .format(&fmt)
-                            .map(|s| s.to_string())
+                    model::ChatHistoryItemType::DayDivider(_) => {
+                        let date = history_item
+                            .formatted_day_divider(current_local_year())
                             .unwrap_or_default();
 
                         let child = self.get_or_create_event_row();
@@ -258,4 +248,23 @@ impl ChatHistoryRow {
 
         row
     }
+}
+
+fn current_local_year() -> i32 {
+    thread_local! {
+        static YEAR_CACHE: Cell<Option<(Instant, i32)>> = const { Cell::new(None) };
+    }
+
+    YEAR_CACHE.with(|cache| {
+        if let Some((checked_at, year)) = cache.get() {
+            if checked_at.elapsed() < Duration::from_secs(60) {
+                return year;
+            }
+        }
+        let year = glib::DateTime::now_local()
+            .map(|d| d.year())
+            .unwrap_or_default();
+        cache.set(Some((Instant::now(), year)));
+        year
+    })
 }
