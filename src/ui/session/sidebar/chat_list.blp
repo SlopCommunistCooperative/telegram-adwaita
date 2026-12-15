@@ -1,0 +1,27 @@
+using Gtk 4.0;
+
+template $PaplSidebarChatList : Widget {
+  layout-manager: BinLayout {};
+
+  notify::chat-list => $on_notify_chat_list();
+
+  ListView {
+    single-click-activate: true;
+    activate => $list_activate() swapped;
+
+    styles [
+      "navigation-sidebar",
+    ]
+
+    model: $PaplSidebarSelection selection {
+      model: bind template.chat-list;
+      hide-selection: bind template.compact;
+    };
+
+    factory: SignalListItemFactory {
+      setup => $on_signal_list_item_factory_setup() swapped;
+      bind => $on_signal_list_item_factory_bind() swapped;
+      unbind => $on_signal_list_item_factory_unbind() swapped;
+    };
+  }
+}

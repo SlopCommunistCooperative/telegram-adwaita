@@ -3,7 +3,10 @@ mod row;
 mod section;
 mod section_row;
 
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use gettextrs::gettext;
 use glib::clone;
@@ -30,6 +33,8 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/search/mod.ui")]
     pub(crate) struct Search {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
+        pub(super) search_generation: Cell<u64>,
+        pub(super) debounce_source: RefCell<Option<glib::SourceId>>,
         #[template_child]
         pub(super) toolbar_view: TemplateChild<adw::ToolbarView>,
         #[template_child]
@@ -64,7 +69,7 @@ mod imp {
                     }
 
                     // Update search view
-                    widget.search().await;
+                    widget.start_search_immediately();
                 },
             );
         }
@@ -110,6 +115,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(source_id) = self.debounce_source.take() {
+                source_id.remove();
+            }
             self.dispose_template();
         }
     }
@@ -134,13 +142,7 @@ impl Search {
         let imp = self.imp();
         if imp.search_entry.text().is_empty() {
             // Update recently found chats
-            utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                async move {
-                    obj.search().await;
-                }
-            ));
+            self.start_search_immediately();
         } else {
             // Reset the search entry. This will also start the search
             // for getting the recently found chats.
@@ -160,10 +162,74 @@ impl Search {
         self.notify("session");
     }
 
-    #[template_callback]
-    async fn search(&self) {
+    fn next_generation(&self) -> u64 {
         let imp = self.imp();
-        let session = self.session().unwrap();
+        if let Some(source_id) = imp.debounce_source.take() {
+            source_id.remove();
+        }
+        let generation = imp.search_generation.get().wrapping_add(1);
+        imp.search_generation.set(generation);
+        generation
+    }
+
+    fn start_search_immediately(&self) {
+        let generation = self.next_generation();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                obj.run_search(generation).await;
+            }
+        ));
+    }
+
+    #[template_callback]
+    fn on_search_changed(&self) {
+        let imp = self.imp();
+        let generation = self.next_generation();
+
+        if imp.search_entry.text().is_empty() {
+            utils::spawn(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                async move {
+                    obj.run_search(generation).await;
+                }
+            ));
+            return;
+        }
+
+        let source_id = glib::timeout_add_local_once(
+            Duration::from_millis(200),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    obj.imp().debounce_source.take();
+                    if obj.imp().search_generation.get() != generation {
+                        return;
+                    }
+                    utils::spawn(clone!(
+                        #[weak]
+                        obj,
+                        async move {
+                            obj.run_search(generation).await;
+                        }
+                    ));
+                }
+            ),
+        );
+        imp.debounce_source.replace(Some(source_id));
+    }
+
+    async fn run_search(&self, generation: u64) {
+        let imp = self.imp();
+        if imp.search_generation.get() != generation {
+            return;
+        }
+        let Some(session) = self.session() else {
+            return;
+        };
         let query = imp.search_entry.text().to_string();
         let list = gio::ListStore::new::<glib::Object>();
         let mut found_chat_ids: Vec<i64> = vec![];
@@ -175,6 +241,9 @@ impl Search {
             #[weak(rename_to = obj)]
             self,
             move |list, _, _, _| {
+                if obj.imp().search_generation.get() != generation {
+                    return;
+                }
                 obj.imp().stack.set_visible_child_name(if list.n_items() > 0 {
                     "results"
                 } else {
@@ -202,7 +271,12 @@ impl Search {
         }
 
         // Search chats locally (or get the recently found chats if the query is empty)
-        match tdlib::functions::search_chats(query.clone(), 30, session.client_().id()).await {
+        let chats_res =
+            tdlib::functions::search_chats(query.clone(), 30, session.client_().id()).await;
+        if imp.search_generation.get() != generation {
+            return;
+        }
+        match chats_res {
             Ok(tdlib::enums::Chats::Chats(mut data)) if !data.chat_ids.is_empty() => {
                 list.append(&Section::new(if query.is_empty() {
                     SectionType::Recent
@@ -238,13 +312,16 @@ impl Search {
         }
 
         // Search known chats on server
-        match tdlib::functions::search_chats_on_server(
+        let server_res = tdlib::functions::search_chats_on_server(
             query.clone(),
             MAX_KNOWN_CHATS - found_chat_ids.len() as i32,
             session.client_().id(),
         )
-        .await
-        {
+        .await;
+        if imp.search_generation.get() != generation {
+            return;
+        }
+        match server_res {
             Ok(tdlib::enums::Chats::Chats(data)) if !data.chat_ids.is_empty() => {
                 if found_chat_ids.is_empty() {
                     list.append(&Section::new(SectionType::Chats));
@@ -276,13 +353,16 @@ impl Search {
         }
 
         // Search contacts
-        match tdlib::functions::search_contacts(
+        let contacts_res = tdlib::functions::search_contacts(
             query.clone(),
             MAX_KNOWN_CHATS - found_chat_ids.len() as i32,
             session.client_().id(),
         )
-        .await
-        {
+        .await;
+        if imp.search_generation.get() != generation {
+            return;
+        }
+        match contacts_res {
             Ok(tdlib::enums::Users::Users(data)) if !data.user_ids.is_empty() => {
                 if found_chat_ids.is_empty() {
                     list.append(&Section::new(SectionType::Chats));
@@ -312,7 +392,11 @@ impl Search {
         }
 
         // Search public chats
-        match tdlib::functions::search_public_chats(query, session.client_().id()).await {
+        let public_res = tdlib::functions::search_public_chats(query, session.client_().id()).await;
+        if imp.search_generation.get() != generation {
+            return;
+        }
+        match public_res {
             Ok(tdlib::enums::Chats::Chats(data)) if !data.chat_ids.is_empty() => {
                 list.append(&Section::new(SectionType::Global));
 
@@ -334,6 +418,31 @@ impl Search {
                 log::warn!("Error searching public chats: {:?}", e);
             }
             _ => {}
+        }
+    }
+
+    #[template_callback]
+    fn on_signal_list_item_factory_setup(&self, list_item: &glib::Object) {
+        let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+        let row = glib::Object::builder::<Row>()
+            .property("list-item", list_item)
+            .build();
+        list_item.set_child(Some(&row));
+    }
+
+    #[template_callback]
+    fn on_signal_list_item_factory_bind(&self, list_item: &glib::Object) {
+        let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+        let item = list_item.item();
+        let row = list_item.child().and_downcast::<Row>().unwrap();
+        row.set_item(item.as_ref());
+    }
+
+    #[template_callback]
+    fn on_signal_list_item_factory_unbind(&self, list_item: &glib::Object) {
+        let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+        if let Some(row) = list_item.child().and_downcast::<Row>() {
+            row.set_item(None);
         }
     }
 

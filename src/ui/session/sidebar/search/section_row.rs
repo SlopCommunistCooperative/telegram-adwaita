@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use gettextrs::gettext;
@@ -17,9 +16,10 @@ mod imp {
     #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/search/section_row.ui")]
     pub(crate) struct SectionRow {
         pub(super) section_type: Cell<ui::SidebarSearchSectionType>,
-        pub(super) suffix: RefCell<Option<gtk::Widget>>,
         #[template_child]
         pub(super) label: TemplateChild<gtk::Inscription>,
+        #[template_child]
+        pub(super) clear_button: TemplateChild<gtk::Button>,
     }
 
     #[glib::object_subclass]
@@ -75,9 +75,7 @@ mod imp {
 
         fn dispose(&self) {
             self.label.unparent();
-            if let Some(suffix) = self.suffix.take() {
-                suffix.unparent();
-            }
+            self.clear_button.unparent();
         }
     }
 
@@ -116,27 +114,18 @@ impl SectionRow {
     fn update_content(&self) {
         let imp = self.imp();
 
-        if let Some(suffix) = imp.suffix.take() {
-            suffix.unparent();
-        }
-
         match self.section_type() {
             ui::SidebarSearchSectionType::Chats => {
                 imp.label.set_text(Some(&gettext("Chats")));
+                imp.clear_button.set_visible(false);
             }
             ui::SidebarSearchSectionType::Global => {
                 imp.label.set_text(Some(&gettext("Global Search")));
+                imp.clear_button.set_visible(false);
             }
             ui::SidebarSearchSectionType::Recent => {
                 imp.label.set_text(Some(&gettext("Recent")));
-
-                let button = gtk::Button::builder()
-                    .icon_name("clear-symbolic")
-                    .action_name("sidebar-search.clear-recent-chats")
-                    .build();
-                button.add_css_class("flat");
-                button.insert_before(self, gtk::Widget::NONE);
-                imp.suffix.replace(Some(button.upcast()));
+                imp.clear_button.set_visible(true);
             }
         }
     }

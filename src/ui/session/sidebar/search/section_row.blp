@@ -9,4 +9,12 @@ template $PaplSidebarSearchSectionRow {
     hexpand: true;
     text-overflow: ellipsize_end;
   }
+
+  Button clear_button {
+    styles ["flat"]
+
+    icon-name: "clear-symbolic";
+    action-name: "sidebar-search.clear-recent-chats";
+    visible: false;
+  }
 }

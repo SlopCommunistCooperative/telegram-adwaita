@@ -72,6 +72,9 @@ mod imp {
 
                 let status = strings::user_status(&user.status().0);
                 self.status_label.set_text(Some(&status));
+            } else {
+                self.name_label.set_text(None);
+                self.status_label.set_text(None);
             }
 
             self.user.set(user);

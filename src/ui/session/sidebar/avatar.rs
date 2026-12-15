@@ -1,8 +1,9 @@
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use glib::closure;
+use glib::clone;
 use gtk::glib;
 use gtk::gsk;
 use gtk::prelude::*;
@@ -20,7 +21,7 @@ mod imp {
     pub(crate) struct Avatar {
         /// A `Chat` or `User`
         pub(super) item: RefCell<Option<glib::Object>>,
-        pub(super) binding: RefCell<Option<gtk::ExpressionWatch>>,
+        pub(super) user_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) is_online: Cell<bool>,
         #[template_child]
         pub(super) avatar: TemplateChild<ui::Avatar>,
@@ -80,6 +81,25 @@ mod imp {
             }
         }
 
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            let obj = self.obj();
+            let user_signal_group = glib::SignalGroup::new::<model::User>();
+            user_signal_group.connect_notify_local(
+                Some("status"),
+                clone!(
+                    #[weak]
+                    obj,
+                    move |user, _| {
+                        let user = user.downcast_ref::<model::User>().unwrap();
+                        obj.update_is_online(user);
+                    }
+                ),
+            );
+            self.user_signal_group.set(user_signal_group).unwrap();
+        }
+
         fn dispose(&self) {
             self.avatar.unparent();
             self.online_indicator_mask.unparent();
@@ -126,27 +146,11 @@ impl Avatar {
         glib::Object::new()
     }
 
-    fn setup_is_online_binding(&self, user: &model::User) {
-        if !matches!(user.user_type().0, tdlib::enums::UserType::Regular) {
-            self.set_is_online(false);
-            return;
-        }
-
-        let session = user.session_();
-        let my_id = session.me_().id();
-        let user_id = user.id();
-        let is_online_binding = gtk::ObjectExpression::new(user)
-            .chain_property::<model::User>("status")
-            .chain_closure::<bool>(closure!(
-                |_: Option<model::ClientStateSession>,
-                 interlocutor_status: model::BoxedUserStatus| {
-                    matches!(interlocutor_status.0, tdlib::enums::UserStatus::Online(_))
-                        && my_id != user_id
-                }
-            ))
-            .bind(self, "is-online", Some(&session));
-
-        self.imp().binding.replace(Some(is_online_binding));
+    fn update_is_online(&self, user: &model::User) {
+        let is_online = matches!(user.user_type().0, tdlib::enums::UserType::Regular)
+            && matches!(user.status().0, tdlib::enums::UserStatus::Online(_))
+            && user.session_().me_().id() != user.id();
+        self.set_is_online(is_online);
     }
 
     pub(crate) fn item(&self) -> Option<glib::Object> {
@@ -159,33 +163,39 @@ impl Avatar {
         }
 
         let imp = self.imp();
-
-        if let Some(binding) = imp.binding.take() {
-            binding.unwatch();
-        }
+        let user_signal_group = imp.user_signal_group.get().unwrap();
 
         if let Some(ref item) = item {
             if let Some(chat) = item.downcast_ref::<model::Chat>() {
                 if chat.is_own_chat() {
+                    user_signal_group.set_target(None::<&model::User>);
+                    self.set_is_online(false);
                     imp.avatar.set_item(Some(item.clone()));
                 } else {
                     match chat.chat_type().user() {
                         Some(user) => {
-                            self.setup_is_online_binding(&user);
+                            user_signal_group.set_target(Some(&user));
+                            self.update_is_online(&user);
                             imp.avatar.set_item(Some(user.clone().upcast()));
                         }
                         None => {
+                            user_signal_group.set_target(None::<&model::User>);
                             self.set_is_online(false);
                             imp.avatar.set_item(Some(item.clone()));
                         }
                     }
                 }
             } else if let Some(user) = item.downcast_ref::<model::User>() {
-                self.setup_is_online_binding(user);
+                user_signal_group.set_target(Some(user));
+                self.update_is_online(user);
                 imp.avatar.set_item(Some(user.clone().upcast()));
             } else {
                 unreachable!("Unexpected item type: {:?}", item);
             }
+        } else {
+            user_signal_group.set_target(None::<&model::User>);
+            self.set_is_online(false);
+            imp.avatar.set_item(None);
         }
 
         imp.item.replace(item);

@@ -75,13 +75,15 @@ mod imp {
                     &chat_list_expr.chain_property::<model::ChatList>("icon"),
                 ],
                 closure!(
-                    |_: Self::Type, list_type: model::BoxedChatListType, icon: &str| {
+                    |_: Self::Type,
+                     list_type: Option<model::BoxedChatListType>,
+                     icon: Option<&str>| {
                         use tdlib::enums::ChatList;
 
-                        match list_type.0 {
-                            ChatList::Main => "all-chats-symbolic",
-                            ChatList::Archive => "",
-                            _ => match icon {
+                        match list_type.map(|t| t.0) {
+                            Some(ChatList::Main) => "all-chats-symbolic",
+                            Some(ChatList::Archive) | None => "",
+                            Some(_) => match icon.unwrap_or_default() {
                                 "Airplane" => "airplane-mode-symbolic",
                                 "All" => "all-chats-symbolic",
                                 // "Book" => "",

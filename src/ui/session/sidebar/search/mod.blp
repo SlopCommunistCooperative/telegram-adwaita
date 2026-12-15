@@ -1,0 +1,60 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSidebarSearch : Widget {
+  layout-manager: BinLayout {};
+
+  Adw.ToolbarView toolbar_view {
+    [top]
+    Adw.HeaderBar {
+      title-widget: SearchEntry search_entry {
+        placeholder-text: _("Search");
+        search-changed => $on_search_changed() swapped;
+      };
+    }
+
+    content: Stack stack {
+      vexpand: true;
+
+      StackPage {
+        name: "results";
+
+        child: ScrolledWindow {
+          hscrollbar-policy: never;
+
+          ListView {
+            single-click-activate: true;
+            activate => $list_activate() swapped;
+
+            styles [
+              "navigation-sidebar",
+              "results-list",
+            ]
+
+            model: NoSelection selection {};
+
+            factory: SignalListItemFactory {
+              setup => $on_signal_list_item_factory_setup() swapped;
+              bind => $on_signal_list_item_factory_bind() swapped;
+              unbind => $on_signal_list_item_factory_unbind() swapped;
+            };
+          }
+        };
+      }
+
+      StackPage {
+        name: "empty";
+
+        child: Adw.StatusPage {
+          icon-name: "system-search-symbolic";
+          title: _("No Search Results");
+          description: _("Try a different search.");
+
+          styles [
+            "compact",
+          ]
+        };
+      }
+    };
+  }
+}

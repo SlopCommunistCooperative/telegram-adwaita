@@ -1,0 +1,40 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplContactsWindow : Adw.Window {
+  title: _("Contacts");
+  modal: true;
+  default-width: 360;
+  default-height: 600;
+
+  content: Adw.ToolbarView {
+    [top]
+    HeaderBar {}
+
+    content: ScrolledWindow {
+      vexpand: true;
+      hscrollbar-policy: never;
+
+      Adw.ClampScrollable {
+        child: ListView list_view {
+          single-click-activate: true;
+          activate => $list_activate() swapped;
+
+          styles [
+            "navigation-sidebar",
+          ]
+
+          model: NoSelection {
+            model: SortListModel sort_model {};
+          };
+
+          factory: SignalListItemFactory {
+            setup => $on_signal_list_item_factory_setup() swapped;
+            bind => $on_signal_list_item_factory_bind() swapped;
+            unbind => $on_signal_list_item_factory_unbind() swapped;
+          };
+        };
+      }
+    };
+  };
+}

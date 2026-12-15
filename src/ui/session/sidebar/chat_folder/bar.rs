@@ -108,24 +108,30 @@ mod imp {
         }
 
         #[template_callback]
-        fn on_signal_list_item_factory_bind(&self, list_item: &glib::Object) {
+        fn on_signal_list_item_factory_setup(&self, list_item: &glib::Object) {
             let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
             list_item.set_selectable(false);
+            list_item.set_child(Some(&ui::SidebarChatFolderRow::new(&self.obj())));
+        }
 
-            let chat_list = list_item.item().and_downcast::<model::ChatList>().unwrap();
+        #[template_callback]
+        fn on_signal_list_item_factory_bind(&self, list_item: &glib::Object) {
+            let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            let chat_list = list_item.item().and_downcast::<model::ChatList>();
+            let row = list_item
+                .child()
+                .and_downcast::<ui::SidebarChatFolderRow>()
+                .unwrap();
 
-            list_item.set_child(Some(&ui::SidebarChatFolderRow::new(
-                &self.obj(),
-                &chat_list,
-            )));
+            row.set_chat_list(chat_list.as_ref());
         }
 
         #[template_callback]
         fn on_signal_list_item_factory_unbind(&self, list_item: &glib::Object) {
-            list_item
-                .downcast_ref::<gtk::ListItem>()
-                .unwrap()
-                .set_child(gtk::Widget::NONE);
+            let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
+            if let Some(row) = list_item.child().and_downcast::<ui::SidebarChatFolderRow>() {
+                row.set_chat_list(None::<&model::ChatList>);
+            }
         }
     }
 }
