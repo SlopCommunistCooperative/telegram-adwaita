@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -89,6 +89,94 @@ impl TgsSlotKind {
             Self::CustomEmoji => (&ACTIVE_EMOJI_TGS, MAX_ACTIVE_EMOJI_TGS),
         }
     }
+
+    fn has_available_slot(self) -> bool {
+        let (counter, limit) = self.counter();
+        counter.load(Ordering::Acquire) < limit
+    }
+}
+
+type SlotWaiter = Box<dyn FnOnce() -> bool>;
+
+#[derive(Default)]
+struct SlotWaiterQueue {
+    sticker_waiters: VecDeque<SlotWaiter>,
+    emoji_waiters: VecDeque<SlotWaiter>,
+    sticker_wakeup_scheduled: bool,
+    emoji_wakeup_scheduled: bool,
+}
+
+impl SlotWaiterQueue {
+    fn queue_and_flag(&mut self, kind: TgsSlotKind) -> (&mut VecDeque<SlotWaiter>, &mut bool) {
+        match kind {
+            TgsSlotKind::Sticker => (&mut self.sticker_waiters, &mut self.sticker_wakeup_scheduled),
+            TgsSlotKind::CustomEmoji => (&mut self.emoji_waiters, &mut self.emoji_wakeup_scheduled),
+        }
+    }
+}
+
+thread_local! {
+    static TGS_SLOT_WAITERS: RefCell<SlotWaiterQueue> = RefCell::new(SlotWaiterQueue::default());
+}
+
+fn enqueue_slot_waiter(kind: TgsSlotKind, waiter: SlotWaiter) {
+    TGS_SLOT_WAITERS.with(|q| {
+        let mut q = q.borrow_mut();
+        let (waiters, _) = q.queue_and_flag(kind);
+        waiters.push_back(waiter);
+    });
+    if kind.has_available_slot() {
+        schedule_slot_wakeup(kind);
+    }
+}
+
+fn push_front_slot_waiter(kind: TgsSlotKind, waiter: SlotWaiter) {
+    TGS_SLOT_WAITERS.with(|q| {
+        let mut q = q.borrow_mut();
+        let (waiters, _) = q.queue_and_flag(kind);
+        waiters.push_front(waiter);
+    });
+}
+
+fn schedule_slot_wakeup(kind: TgsSlotKind) {
+    let should_schedule = TGS_SLOT_WAITERS.with(|q| {
+        let mut q = q.borrow_mut();
+        let (waiters, scheduled) = q.queue_and_flag(kind);
+        if waiters.is_empty() || *scheduled {
+            false
+        } else {
+            *scheduled = true;
+            true
+        }
+    });
+    if should_schedule {
+        glib::idle_add_local_once(move || {
+            drain_slot_waiters(kind);
+        });
+    }
+}
+
+fn drain_slot_waiters(kind: TgsSlotKind) {
+    TGS_SLOT_WAITERS.with(|q| {
+        let mut q = q.borrow_mut();
+        let (_, scheduled) = q.queue_and_flag(kind);
+        *scheduled = false;
+    });
+
+    loop {
+        if !kind.has_available_slot() {
+            break;
+        }
+        let next = TGS_SLOT_WAITERS.with(|q| {
+            let mut q = q.borrow_mut();
+            let (waiters, _) = q.queue_and_flag(kind);
+            waiters.pop_front()
+        });
+        let Some(waiter) = next else {
+            break;
+        };
+        let _ = waiter();
+    }
 }
 
 /// RAII guard for an active TGS playback slot. Automatically releases the slot on drop.
@@ -122,6 +210,7 @@ impl Drop for TgsPlaybackSlot {
         let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |cur| {
             cur.checked_sub(1)
         });
+        schedule_slot_wakeup(self.kind);
     }
 }
 
@@ -764,6 +853,7 @@ pub(crate) async fn load_first_frame(
 struct TgsPlayerInner {
     looped: bool,
     manual_play: bool,
+    waiting_for_slot: bool,
     active_slot: Option<TgsPlaybackSlot>,
     tick_id: Option<gtk::TickCallbackId>,
     start_time_us: Option<i64>,
@@ -771,6 +861,211 @@ struct TgsPlayerInner {
     last_shown_frame: Option<u32>,
     in_flight: bool,
     playback_gen: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activate_with_slot(
+    inner: &Rc<RefCell<TgsPlayerInner>>,
+    animation: &Arc<TgsAnimation>,
+    file_id: i32,
+    max_size: u32,
+    max_fps: f32,
+    widget: &gtk::Widget,
+    manual: bool,
+    slot: TgsPlaybackSlot,
+    on_frame: Rc<dyn Fn(&gdk::Texture)>,
+) {
+    {
+        let mut state = inner.borrow_mut();
+        state.active_slot = Some(slot);
+        state.waiting_for_slot = false;
+        state.manual_play = manual;
+        state.start_time_us = None;
+        state.in_flight = false;
+        state.playback_gen = state.playback_gen.wrapping_add(1);
+    }
+
+    let inner_tick = Rc::clone(inner);
+    let animation_tick = Arc::clone(animation);
+
+    let tick_id = widget.add_tick_callback(move |w, frame_clock| {
+        if !w.is_mapped() {
+            let mut state = inner_tick.borrow_mut();
+            state.tick_id = None;
+            state.active_slot = None;
+            state.waiting_for_slot = false;
+            state.start_time_us = None;
+            state.in_flight = false;
+            state.playback_gen = state.playback_gen.wrapping_add(1);
+            return glib::ControlFlow::Break;
+        }
+
+        let (frame_idx, should_spawn, gen) = {
+            let mut state = inner_tick.borrow_mut();
+            if !state.manual_play && !utils::autoplay_animations() {
+                state.tick_id = None;
+                state.active_slot = None;
+                state.waiting_for_slot = false;
+                state.start_time_us = None;
+                state.in_flight = false;
+                state.playback_gen = state.playback_gen.wrapping_add(1);
+                return glib::ControlFlow::Break;
+            }
+
+            let now_us = frame_clock.frame_time();
+            let paused_elapsed_us = state.paused_elapsed_us;
+            let start_us = *state
+                .start_time_us
+                .get_or_insert(now_us - paused_elapsed_us);
+            let elapsed_us = (now_us - start_us).max(0);
+            state.paused_elapsed_us = elapsed_us;
+
+            let Some(frame_idx) = compute_playback_frame(
+                elapsed_us,
+                animation_tick.frame_rate(),
+                animation_tick.frame_count(),
+                max_fps,
+                state.looped,
+            ) else {
+                // Non-looped animation finished.
+                state.tick_id = None;
+                state.active_slot = None;
+                state.waiting_for_slot = false;
+                state.start_time_us = None;
+                state.paused_elapsed_us = 0;
+                state.in_flight = false;
+                state.playback_gen = state.playback_gen.wrapping_add(1);
+                return glib::ControlFlow::Break;
+            };
+
+            if state.last_shown_frame == Some(frame_idx) {
+                return glib::ControlFlow::Continue;
+            }
+
+            if let Some(cached) = get_cached_frame(file_id, max_size, frame_idx) {
+                state.last_shown_frame = Some(frame_idx);
+                drop(state);
+                on_frame(&cached);
+                return glib::ControlFlow::Continue;
+            }
+
+            if state.in_flight {
+                return glib::ControlFlow::Continue;
+            }
+
+            state.in_flight = true;
+            (frame_idx, true, state.playback_gen)
+        };
+
+        if should_spawn {
+            let inner_async = Rc::clone(&inner_tick);
+            let anim_async = Arc::clone(&animation_tick);
+            let on_frame_async = Rc::clone(&on_frame);
+            utils::spawn(async move {
+                let rendered =
+                    render_frame_texture(anim_async, file_id, max_size, frame_idx).await;
+                let apply = {
+                    let mut state = inner_async.borrow_mut();
+                    state.in_flight = false;
+                    if state.playback_gen == gen && state.tick_id.is_some() {
+                        if rendered.is_ok() {
+                            state.last_shown_frame = Some(frame_idx);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if apply {
+                    if let Ok(tex) = rendered {
+                        on_frame_async(&tex);
+                    }
+                }
+            });
+        }
+
+        glib::ControlFlow::Continue
+    });
+
+    inner.borrow_mut().tick_id = Some(tick_id);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_player_waiter(
+    weak_inner: Weak<RefCell<TgsPlayerInner>>,
+    weak_widget: glib::WeakRef<gtk::Widget>,
+    animation: Arc<TgsAnimation>,
+    file_id: i32,
+    max_size: u32,
+    max_fps: f32,
+    slot_kind: TgsSlotKind,
+    expected_gen: u64,
+    on_frame: Rc<dyn Fn(&gdk::Texture)>,
+    push_front: bool,
+) {
+    let waiter: SlotWaiter = Box::new(move || {
+        let Some(inner) = weak_inner.upgrade() else {
+            return false;
+        };
+        let Some(widget) = weak_widget.upgrade() else {
+            let mut state = inner.borrow_mut();
+            if state.playback_gen == expected_gen {
+                state.waiting_for_slot = false;
+            }
+            return false;
+        };
+
+        let manual_play = {
+            let mut state = inner.borrow_mut();
+            if state.playback_gen != expected_gen || !state.waiting_for_slot {
+                return false;
+            }
+            if state.tick_id.is_some() || !widget.is_mapped() {
+                state.waiting_for_slot = false;
+                return false;
+            }
+            if !state.manual_play && !utils::autoplay_animations() {
+                state.waiting_for_slot = false;
+                return false;
+            }
+            state.manual_play
+        };
+
+        let Some(slot) = TgsPlaybackSlot::try_acquire(slot_kind) else {
+            enqueue_player_waiter(
+                Rc::downgrade(&inner),
+                widget.downgrade(),
+                animation,
+                file_id,
+                max_size,
+                max_fps,
+                slot_kind,
+                expected_gen,
+                on_frame,
+                true,
+            );
+            return false;
+        };
+
+        activate_with_slot(
+            &inner,
+            &animation,
+            file_id,
+            max_size,
+            max_fps,
+            &widget,
+            manual_play,
+            slot,
+            on_frame,
+        );
+        true
+    });
+
+    if push_front {
+        push_front_slot_waiter(slot_kind, waiter);
+    } else {
+        enqueue_slot_waiter(slot_kind, waiter);
+    }
 }
 
 /// Manages VSync-synchronized (`add_tick_callback`), off-main-thread TGS frame
@@ -802,6 +1097,7 @@ impl TgsPlayer {
             inner: Rc::new(RefCell::new(TgsPlayerInner {
                 looped,
                 manual_play: false,
+                waiting_for_slot: false,
                 active_slot: None,
                 tick_id: None,
                 start_time_us: None,
@@ -823,9 +1119,10 @@ impl TgsPlayer {
 
     /// Starts (or resumes) tick-driven playback on `widget`.
     ///
-    /// Returns `true` if playback is active, `false` if the animation is static,
-    /// the widget is unmapped, autoplay is disabled (when `!manual`), or the
-    /// global active-player cap is reached.
+    /// Returns `true` if playback started immediately, or `false` if the
+    /// animation is static, the widget is unmapped, autoplay is disabled (when
+    /// `!manual`), or the global active-player cap is reached (in which case
+    /// this player is queued and woken fairly when a slot frees up).
     pub(crate) fn start<W, F>(&self, widget: &W, manual: bool, on_frame: F) -> bool
     where
         W: IsA<gtk::Widget>,
@@ -844,121 +1141,49 @@ impl TgsPlayer {
                 state.manual_play |= manual;
                 return true;
             }
-            let Some(slot) = TgsPlaybackSlot::try_acquire(self.slot_kind) else {
-                return false;
-            };
-            state.active_slot = Some(slot);
-            state.manual_play = manual;
-            state.start_time_us = None;
-            state.in_flight = false;
-            state.playback_gen = state.playback_gen.wrapping_add(1);
         }
 
-        let inner = Rc::clone(&self.inner);
-        let animation = Arc::clone(&self.animation);
-        let file_id = self.file_id;
-        let max_size = self.max_size;
-        let max_fps = self.max_fps;
         let on_frame: Rc<dyn Fn(&gdk::Texture)> = Rc::new(on_frame);
 
-        let tick_id = widget.add_tick_callback(move |w, frame_clock| {
-            if !w.is_mapped() {
-                let mut state = inner.borrow_mut();
-                state.tick_id = None;
-                state.active_slot = None;
-                state.start_time_us = None;
-                state.in_flight = false;
-                state.playback_gen = state.playback_gen.wrapping_add(1);
-                return glib::ControlFlow::Break;
+        if let Some(slot) = TgsPlaybackSlot::try_acquire(self.slot_kind) {
+            activate_with_slot(
+                &self.inner,
+                &self.animation,
+                self.file_id,
+                self.max_size,
+                self.max_fps,
+                widget.upcast_ref(),
+                manual,
+                slot,
+                on_frame,
+            );
+            return true;
+        }
+
+        let expected_gen = {
+            let mut state = self.inner.borrow_mut();
+            state.manual_play |= manual;
+            if state.waiting_for_slot {
+                return false;
             }
+            state.waiting_for_slot = true;
+            state.playback_gen = state.playback_gen.wrapping_add(1);
+            state.playback_gen
+        };
 
-            let (frame_idx, should_spawn, gen) = {
-                let mut state = inner.borrow_mut();
-                if !state.manual_play && !utils::autoplay_animations() {
-                    state.tick_id = None;
-                    state.active_slot = None;
-                    state.start_time_us = None;
-                    state.in_flight = false;
-                    state.playback_gen = state.playback_gen.wrapping_add(1);
-                    return glib::ControlFlow::Break;
-                }
-
-                let now_us = frame_clock.frame_time();
-                let paused_elapsed_us = state.paused_elapsed_us;
-                let start_us = *state
-                    .start_time_us
-                    .get_or_insert(now_us - paused_elapsed_us);
-                let elapsed_us = (now_us - start_us).max(0);
-                state.paused_elapsed_us = elapsed_us;
-
-                let Some(frame_idx) = compute_playback_frame(
-                    elapsed_us,
-                    animation.frame_rate(),
-                    animation.frame_count(),
-                    max_fps,
-                    state.looped,
-                ) else {
-                    // Non-looped animation finished.
-                    state.tick_id = None;
-                    state.active_slot = None;
-                    state.start_time_us = None;
-                    state.paused_elapsed_us = 0;
-                    state.in_flight = false;
-                    state.playback_gen = state.playback_gen.wrapping_add(1);
-                    return glib::ControlFlow::Break;
-                };
-
-                if state.last_shown_frame == Some(frame_idx) {
-                    return glib::ControlFlow::Continue;
-                }
-
-                if let Some(cached) = get_cached_frame(file_id, max_size, frame_idx) {
-                    state.last_shown_frame = Some(frame_idx);
-                    drop(state);
-                    on_frame(&cached);
-                    return glib::ControlFlow::Continue;
-                }
-
-                if state.in_flight {
-                    return glib::ControlFlow::Continue;
-                }
-
-                state.in_flight = true;
-                (frame_idx, true, state.playback_gen)
-            };
-
-            if should_spawn {
-                let inner_async = Rc::clone(&inner);
-                let anim_async = Arc::clone(&animation);
-                let on_frame_async = Rc::clone(&on_frame);
-                utils::spawn(async move {
-                    let rendered =
-                        render_frame_texture(anim_async, file_id, max_size, frame_idx).await;
-                    let apply = {
-                        let mut state = inner_async.borrow_mut();
-                        state.in_flight = false;
-                        if state.playback_gen == gen && state.tick_id.is_some() {
-                            if rendered.is_ok() {
-                                state.last_shown_frame = Some(frame_idx);
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if apply {
-                        if let Ok(tex) = rendered {
-                            on_frame_async(&tex);
-                        }
-                    }
-                });
-            }
-
-            glib::ControlFlow::Continue
-        });
-
-        self.inner.borrow_mut().tick_id = Some(tick_id);
-        true
+        enqueue_player_waiter(
+            Rc::downgrade(&self.inner),
+            widget.upcast_ref::<gtk::Widget>().downgrade(),
+            Arc::clone(&self.animation),
+            self.file_id,
+            self.max_size,
+            self.max_fps,
+            self.slot_kind,
+            expected_gen,
+            on_frame,
+            false,
+        );
+        false
     }
 
     /// Pauses playback, removes any active GTK tick callback, and releases the
@@ -967,6 +1192,7 @@ impl TgsPlayer {
         let tick_id = {
             let mut state = self.inner.borrow_mut();
             state.active_slot = None;
+            state.waiting_for_slot = false;
             state.start_time_us = None;
             state.in_flight = false;
             state.manual_play = false;
@@ -1202,5 +1428,56 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn slot_waiter_queue_wakes_in_fifo_order_when_slots_drop() {
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| {
+            let mut slots = Vec::new();
+            for _ in 0..MAX_ACTIVE_STICKER_TGS {
+                slots.push(
+                    TgsPlaybackSlot::try_acquire(TgsSlotKind::Sticker)
+                        .expect("slot below cap should succeed"),
+                );
+            }
+            assert!(TgsPlaybackSlot::try_acquire(TgsSlotKind::Sticker).is_none());
+
+            let order = Rc::new(RefCell::new(Vec::new()));
+            let acquired_slots = Rc::new(RefCell::new(Vec::new()));
+
+            for idx in 0..3 {
+                let order_ref = Rc::clone(&order);
+                let acquired_ref = Rc::clone(&acquired_slots);
+                enqueue_slot_waiter(
+                    TgsSlotKind::Sticker,
+                    Box::new(move || {
+                        if let Some(slot) = TgsPlaybackSlot::try_acquire(TgsSlotKind::Sticker) {
+                            order_ref.borrow_mut().push(idx);
+                            acquired_ref.borrow_mut().push(slot);
+                            true
+                        } else {
+                            false
+                        }
+                    }),
+                );
+            }
+
+            // Dropping one slot wakes only waiter 0 (since cap is 12 again).
+            slots.pop();
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+            assert_eq!(*order.borrow(), vec![0]);
+
+            // Dropping two more slots wakes waiters 1 and 2 in FIFO order.
+            slots.pop();
+            slots.pop();
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+            assert_eq!(*order.borrow(), vec![0, 1, 2]);
+        })
+        .expect("acquire thread-default MainContext");
     }
 }

@@ -34,7 +34,11 @@ enum EmojiGridItem {
     StandardEmoji(String),
 }
 
-type ActiveGifPreview = Option<(gtk::MediaFile, glib::WeakRef<gtk::Picture>, Option<gdk::Texture>)>;
+type ActiveGifPreview = Option<(
+    crate::ui::PlayerStream,
+    glib::WeakRef<gtk::Picture>,
+    Option<gdk::Texture>,
+)>;
 
 mod imp {
     use super::*;
@@ -91,9 +95,10 @@ mod imp {
         pub(super) saved_animations: RefCell<Vec<tdlib::types::Animation>>,
         pub(super) gifs_loaded: Cell<bool>,
         pub(super) gif_load_gen: Cell<u64>,
-        /// At most ONE active hover-preview `MediaFile` in the entire GIF picker (prevents FD exhaustion).
+        /// At most ONE active hover-preview `PlayerStream` in the entire GIF picker (prevents FD exhaustion).
         pub(super) active_gif_preview: RefCell<ActiveGifPreview>,
         pub(super) gif_hover_gen: Cell<u64>,
+        pub(super) gif_hover_abort: RefCell<Option<futures::future::AbortHandle>>,
     }
 
     #[glib::object_subclass]
@@ -245,13 +250,34 @@ impl EmojiStickerPicker {
         let imp = self.imp();
         imp.gif_hover_gen
             .set(imp.gif_hover_gen.get().wrapping_add(1));
+        if let Some(abort) = imp.gif_hover_abort.take() {
+            abort.abort();
+        }
         if let Some((media, weak_pic, fallback_tex)) = imp.active_gif_preview.take() {
             media.pause();
-            media.clear();
+            media.unload();
             if let Some(pic) = weak_pic.upgrade() {
                 pic.set_paintable(fallback_tex.as_ref());
             }
         }
+    }
+
+    fn start_gif_hover_preview(
+        &self,
+        picture: &gtk::Picture,
+        static_tex: &Rc<RefCell<Option<gdk::Texture>>>,
+        path: &str,
+    ) {
+        let media = crate::ui::PlayerStream::new();
+        media.set_muted(true);
+        media.set_loop(true);
+        media.load(path);
+        media.play();
+        picture.set_paintable(Some(&media));
+        let fallback = static_tex.borrow().clone();
+        self.imp()
+            .active_gif_preview
+            .replace(Some((media, picture.downgrade(), fallback)));
     }
 
     fn build_ui(&self) {
@@ -624,31 +650,30 @@ impl EmojiStickerPicker {
             return;
         }
         let gen = imp.emoji_load_gen.get();
-        let client_id = session.client_().id();
         utils::spawn(clone!(
             #[weak(rename_to = picker)]
             self,
+            #[weak]
+            session,
             async move {
-                let res = tdlib::functions::search_stickers(
-                    tdlib::enums::StickerType::CustomEmoji,
-                    query,
-                    String::new(),
-                    Vec::new(),
-                    0,
-                    64,
-                    client_id,
-                )
-                .await;
+                let res = session
+                    .search_stickers(
+                        tdlib::enums::StickerType::CustomEmoji,
+                        query,
+                        String::new(),
+                        0,
+                        64,
+                    )
+                    .await;
                 if picker.imp().emoji_load_gen.get() != gen {
                     return;
                 }
-                if let Ok(tdlib::enums::Stickers::Stickers(data)) = res {
-                    if !data.stickers.is_empty()
+                if let Ok(stickers) = res {
+                    if !stickers.is_empty()
                         && picker.imp().emoji_active_title.borrow().as_str() == name
                         && picker.imp().emoji_active_set_id.get() == 0
                     {
-                        let mut combined: Vec<EmojiGridItem> = data
-                            .stickers
+                        let mut combined: Vec<EmojiGridItem> = stickers
                             .into_iter()
                             .map(|s| {
                                 CustomEmojiCache::insert_sticker(s.clone());
@@ -696,14 +721,13 @@ impl EmojiStickerPicker {
             return;
         };
         let gen = imp.emoji_load_gen.get();
-        let client_id = session.client_().id();
         utils::spawn(clone!(
             #[weak(rename_to = picker)]
             self,
+            #[weak]
+            session,
             async move {
-                let Ok(tdlib::enums::StickerSet::StickerSet(set)) =
-                    tdlib::functions::get_sticker_set(set_id, client_id).await
-                else {
+                let Ok(set) = session.get_sticker_set(set_id).await else {
                     return;
                 };
                 if picker.imp().emoji_load_gen.get() != gen {
@@ -783,23 +807,22 @@ impl EmojiStickerPicker {
         let Some(session) = self.imp().session.upgrade() else {
             return;
         };
-        let client_id = session.client_().id();
 
         utils::spawn(clone!(
             #[weak(rename_to = picker)]
             self,
+            #[weak]
+            session,
             async move {
                 let (custom_res, emoji_res) = futures::future::join(
-                    tdlib::functions::search_stickers(
+                    session.search_stickers(
                         tdlib::enums::StickerType::CustomEmoji,
                         query.clone(),
                         query.clone(),
-                        Vec::new(),
                         0,
                         48,
-                        client_id,
                     ),
-                    tdlib::functions::search_emojis(query, Vec::new(), client_id),
+                    session.search_emojis(query),
                 )
                 .await;
 
@@ -808,15 +831,15 @@ impl EmojiStickerPicker {
                 }
 
                 let mut results = Vec::new();
-                if let Ok(tdlib::enums::Stickers::Stickers(data)) = custom_res {
-                    for s in data.stickers {
+                if let Ok(stickers) = custom_res {
+                    for s in stickers {
                         CustomEmojiCache::insert_sticker(s.clone());
                         results.push(EmojiGridItem::TelegramSticker(s));
                     }
                 }
                 let mut seen = HashSet::new();
-                if let Ok(tdlib::enums::EmojiKeywords::EmojiKeywords(data)) = emoji_res {
-                    for kw in data.emoji_keywords.into_iter().take(48) {
+                if let Ok(emoji_keywords) = emoji_res {
+                    for kw in emoji_keywords.into_iter().take(48) {
                         if seen.insert(kw.emoji.clone()) {
                             results.push(EmojiGridItem::StandardEmoji(kw.emoji));
                         }
@@ -853,8 +876,6 @@ impl EmojiStickerPicker {
             status.set_visible(true);
         }
 
-        let client_id = session.client_().id();
-
         utils::spawn(clone!(
             #[weak(rename_to = picker)]
             self,
@@ -862,20 +883,9 @@ impl EmojiStickerPicker {
             session,
             async move {
                 let (cats_res, installed_res, trending_res) = futures::future::join3(
-                    tdlib::functions::get_emoji_categories(
-                        Some(tdlib::enums::EmojiCategoryType::Default),
-                        client_id,
-                    ),
-                    tdlib::functions::get_installed_sticker_sets(
-                        tdlib::enums::StickerType::CustomEmoji,
-                        client_id,
-                    ),
-                    tdlib::functions::get_trending_sticker_sets(
-                        tdlib::enums::StickerType::CustomEmoji,
-                        0,
-                        20,
-                        client_id,
-                    ),
+                    session.get_emoji_categories(Some(tdlib::enums::EmojiCategoryType::Default)),
+                    session.get_installed_sticker_sets(tdlib::enums::StickerType::CustomEmoji),
+                    session.get_trending_sticker_sets(tdlib::enums::StickerType::CustomEmoji, 0, 20),
                 )
                 .await;
 
@@ -909,8 +919,8 @@ impl EmojiStickerPicker {
                 let mut seen_pack_ids = HashSet::new();
 
                 // 1. Official Telegram Server Emoji Categories (with real Telegram server icons)
-                if let Ok(tdlib::enums::EmojiCategories::EmojiCategories(cats)) = cats_res {
-                    for cat in cats.categories {
+                if let Ok(categories) = cats_res {
+                    for cat in categories {
                         let emojis = match cat.source {
                             tdlib::enums::EmojiCategorySource::Search(src) => src.emojis,
                             tdlib::enums::EmojiCategorySource::Premium => Vec::new(),
@@ -948,13 +958,11 @@ impl EmojiStickerPicker {
 
                 // 2. Installed & Trending Telegram Custom Emoji Packs (from Telegram servers)
                 let mut packs = Vec::new();
-                if let Ok(tdlib::enums::StickerSets::StickerSets(installed)) = installed_res {
-                    packs.extend(installed.sets);
+                if let Ok(installed) = installed_res {
+                    packs.extend(installed);
                 }
-                if let Ok(tdlib::enums::TrendingStickerSets::TrendingStickerSets(trending)) =
-                    trending_res
-                {
-                    packs.extend(trending.sets);
+                if let Ok(trending) = trending_res {
+                    packs.extend(trending);
                 }
 
                 for set_info in packs {
@@ -1233,14 +1241,13 @@ impl EmojiStickerPicker {
             return;
         };
         let gen = imp.sticker_load_gen.get();
-        let client_id = session.client_().id();
         utils::spawn(clone!(
             #[weak(rename_to = picker)]
             self,
+            #[weak]
+            session,
             async move {
-                let Ok(tdlib::enums::StickerSet::StickerSet(set)) =
-                    tdlib::functions::get_sticker_set(set_id, client_id).await
-                else {
+                let Ok(set) = session.get_sticker_set(set_id).await else {
                     return;
                 };
                 if picker.imp().sticker_load_gen.get() != gen {
@@ -1284,8 +1291,6 @@ impl EmojiStickerPicker {
             status.set_visible(true);
         }
 
-        let client_id = session.client_().id();
-
         utils::spawn(clone!(
             #[weak(rename_to = picker)]
             self,
@@ -1293,12 +1298,9 @@ impl EmojiStickerPicker {
             session,
             async move {
                 let (favorites_res, recent_res, sets_res) = futures::future::join3(
-                    tdlib::functions::get_favorite_stickers(client_id),
-                    tdlib::functions::get_recent_stickers(false, client_id),
-                    tdlib::functions::get_installed_sticker_sets(
-                        tdlib::enums::StickerType::Regular,
-                        client_id,
-                    ),
+                    session.get_favorite_stickers(),
+                    session.get_recent_stickers(false),
+                    session.get_installed_sticker_sets(tdlib::enums::StickerType::Regular),
                 )
                 .await;
 
@@ -1308,9 +1310,8 @@ impl EmojiStickerPicker {
 
                 let mut selected_initial = false;
 
-                if let Ok(tdlib::enums::Stickers::Stickers(fav)) = favorites_res {
-                    if !fav.stickers.is_empty() {
-                        let stickers = fav.stickers;
+                if let Ok(stickers) = favorites_res {
+                    if !stickers.is_empty() {
                         if !selected_initial {
                             selected_initial = true;
                             picker.set_sticker_grid_items(&gettext("Favorites"), 0, &stickers, true);
@@ -1343,9 +1344,8 @@ impl EmojiStickerPicker {
                     }
                 }
 
-                if let Ok(tdlib::enums::Stickers::Stickers(recent)) = recent_res {
-                    if !recent.stickers.is_empty() {
-                        let stickers = recent.stickers;
+                if let Ok(stickers) = recent_res {
+                    if !stickers.is_empty() {
                         if !selected_initial {
                             selected_initial = true;
                             picker.set_sticker_grid_items(&gettext("Recent"), 0, &stickers, true);
@@ -1378,8 +1378,8 @@ impl EmojiStickerPicker {
                     }
                 }
 
-                if let Ok(tdlib::enums::StickerSets::StickerSets(sets)) = sets_res {
-                    for set_info in sets.sets {
+                if let Ok(sets) = sets_res {
+                    for set_info in sets {
                         let set_id = set_info.id;
                         let set_title = set_info.title.clone();
                         let covers = set_info.covers;
@@ -1470,32 +1470,25 @@ impl EmojiStickerPicker {
         let Some(session) = self.imp().session.upgrade() else {
             return;
         };
-        let client_id = session.client_().id();
 
         utils::spawn(clone!(
             #[weak(rename_to = picker)]
             self,
+            #[weak]
+            session,
             async move {
-                let res = tdlib::functions::search_stickers(
-                    tdlib::enums::StickerType::Regular,
-                    query.clone(),
-                    query,
-                    Vec::new(),
-                    0,
-                    48,
-                    client_id,
-                )
-                .await;
+                let Ok(stickers) = session
+                    .search_stickers(tdlib::enums::StickerType::Regular, query.clone(), query, 0, 48)
+                    .await
+                else {
+                    return;
+                };
 
                 if picker.imp().sticker_search_gen.get() != gen {
                     return;
                 }
 
-                let Ok(tdlib::enums::Stickers::Stickers(data)) = res else {
-                    return;
-                };
-
-                picker.set_sticker_grid_items(&gettext("Search Results"), 0, &data.stickers, false);
+                picker.set_sticker_grid_items(&gettext("Search Results"), 0, &stickers, false);
             }
         ));
     }
@@ -1580,19 +1573,16 @@ impl EmojiStickerPicker {
                         if anim.animation.local.is_downloading_completed
                             && !anim.animation.local.path.is_empty()
                         {
-                            let media = gtk::MediaFile::for_filename(&anim.animation.local.path);
-                            media.set_muted(true);
-                            media.set_loop(true);
-                            media.play();
-                            picture.set_paintable(Some(&media));
-                            let fallback = static_tex.borrow().clone();
-                            picker.imp().active_gif_preview.replace(Some((
-                                media,
-                                picture.downgrade(),
-                                fallback,
-                            )));
+                            picker.start_gif_hover_preview(
+                                &picture,
+                                &static_tex,
+                                &anim.animation.local.path,
+                            );
                         } else {
                             let anim_file_id = anim.animation.id;
+                            let (abort_handle, abort_reg) =
+                                futures::future::AbortHandle::new_pair();
+                            picker.imp().gif_hover_abort.replace(Some(abort_handle));
                             utils::spawn(clone!(
                                 #[weak]
                                 picker,
@@ -1603,23 +1593,21 @@ impl EmojiStickerPicker {
                                 #[strong]
                                 static_tex,
                                 async move {
-                                    if let Ok(file) = session.download_file(anim_file_id).await {
+                                    let res = futures::future::Abortable::new(
+                                        session.download_file_with_priority(anim_file_id, 24),
+                                        abort_reg,
+                                    )
+                                    .await;
+                                    if let Ok(Ok(file)) = res {
                                         if picker.imp().gif_hover_gen.get() == hover_gen
                                             && picker.is_mapped()
                                             && !file.local.path.is_empty()
                                         {
-                                            let media =
-                                                gtk::MediaFile::for_filename(&file.local.path);
-                                            media.set_muted(true);
-                                            media.set_loop(true);
-                                            media.play();
-                                            picture.set_paintable(Some(&media));
-                                            let fallback = static_tex.borrow().clone();
-                                            picker.imp().active_gif_preview.replace(Some((
-                                                media,
-                                                picture.downgrade(),
-                                                fallback,
-                                            )));
+                                            picker.start_gif_hover_preview(
+                                                &picture,
+                                                &static_tex,
+                                                &file.local.path,
+                                            );
                                         }
                                     }
                                 }
@@ -1700,11 +1688,38 @@ impl EmojiStickerPicker {
                 }
 
                 if let Some(ref mini) = animation.minithumbnail {
-                    if let Some(tex) = texture_cache::get_or_decode_minithumbnail(&mini.data) {
+                    if let Some(tex) = texture_cache::get_cached_minithumbnail(&mini.data) {
                         picture.set_paintable(Some(&tex));
                         static_tex.replace(Some(tex));
                     } else {
                         picture.set_paintable(gdk::Paintable::NONE);
+                        let mini_data = mini.data.clone();
+                        utils::spawn(clone!(
+                            #[weak]
+                            picture,
+                            #[strong]
+                            static_tex,
+                            #[strong]
+                            cell_gen,
+                            async move {
+                                if let Some(tex) =
+                                    texture_cache::load_minithumbnail_async(mini_data).await
+                                {
+                                    if cell_gen.get() == gen && static_tex.borrow().is_none() {
+                                        static_tex.replace(Some(tex.clone()));
+                                        if picture
+                                            .paintable()
+                                            .and_then(|p| {
+                                                p.downcast::<crate::ui::PlayerStream>().ok()
+                                            })
+                                            .is_none()
+                                        {
+                                            picture.set_paintable(Some(&tex));
+                                        }
+                                    }
+                                }
+                            }
+                        ));
                     }
                 } else {
                     picture.set_paintable(gdk::Paintable::NONE);
@@ -1738,7 +1753,7 @@ impl EmojiStickerPicker {
                                         Some(thumb.file.local.path)
                                     } else {
                                         session
-                                            .download_file(thumb.file.id)
+                                            .download_file_with_priority(thumb.file.id, 16)
                                             .await
                                             .ok()
                                             .map(|f| f.local.path)
@@ -1757,7 +1772,7 @@ impl EmojiStickerPicker {
                                                 if picture
                                                     .paintable()
                                                     .and_then(|p| {
-                                                        p.downcast::<gtk::MediaFile>().ok()
+                                                        p.downcast::<crate::ui::PlayerStream>().ok()
                                                     })
                                                     .is_none()
                                                 {
@@ -1840,20 +1855,20 @@ impl EmojiStickerPicker {
             status.set_visible(true);
         }
 
-        let client_id = session.client_().id();
-
         utils::spawn(clone!(
             #[weak(rename_to = picker)]
             self,
+            #[weak]
+            session,
             async move {
-                let res = tdlib::functions::get_saved_animations(client_id).await;
+                let res = session.get_saved_animations().await;
                 if picker.imp().gif_load_gen.get() != gen {
                     return;
                 }
 
                 match res {
-                    Ok(tdlib::enums::Animations::Animations(data)) => {
-                        picker.imp().saved_animations.replace(data.animations);
+                    Ok(animations) => {
+                        picker.imp().saved_animations.replace(animations);
                         let filter = picker
                             .imp()
                             .gif_search_entry
@@ -1927,7 +1942,7 @@ fn create_section_label(text: &str) -> gtk::Label {
 }
 
 /// Opens an `adw::Dialog` previewing a Telegram sticker pack and allowing the user
-/// to add or remove the pack via `tdlib::functions::change_sticker_set`.
+/// to add or remove the pack via `ClientStateSession::change_sticker_set`.
 pub(crate) fn show_sticker_set_dialog(
     parent: &impl IsA<gtk::Widget>,
     session: &model::ClientStateSession,
@@ -2028,8 +2043,6 @@ pub(crate) fn show_sticker_set_dialog(
         }
     ));
 
-    let client_id = session.client_().id();
-
     action_btn.connect_clicked(clone!(
         #[weak]
         session,
@@ -2040,21 +2053,18 @@ pub(crate) fn show_sticker_set_dialog(
         move |_| {
             let target_install = !is_installed_state.get();
             action_btn.set_sensitive(false);
-            let cid = session.client_().id();
 
             utils::spawn(clone!(
+                #[weak]
+                session,
                 #[weak]
                 action_btn,
                 #[strong]
                 is_installed_state,
                 async move {
-                    match tdlib::functions::change_sticker_set(
-                        set_id,
-                        target_install,
-                        false,
-                        cid,
-                    )
-                    .await
+                    match session
+                        .change_sticker_set(set_id, target_install, false)
+                        .await
                     {
                         Ok(()) => {
                             is_installed_state.set(target_install);
@@ -2090,12 +2100,12 @@ pub(crate) fn show_sticker_set_dialog(
         #[strong]
         is_installed_state,
         async move {
-            let res = tdlib::functions::get_sticker_set(set_id, client_id).await;
+            let res = session.get_sticker_set(set_id).await;
             spinner.set_spinning(false);
             spinner.set_visible(false);
 
             match res {
-                Ok(tdlib::enums::StickerSet::StickerSet(set)) => {
+                Ok(set) => {
                     dialog.set_title(&set.title);
                     window_title.set_title(&set.title);
                     let count_str = set.stickers.len().to_string();

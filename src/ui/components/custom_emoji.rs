@@ -11,7 +11,7 @@ use gtk::glib;
 use gtk::pango;
 
 use crate::model;
-use crate::services::texture_cache;
+use crate::services::texture_cache::{self, ByteBoundedLru};
 use crate::services::tgs_renderer::{self, TgsPlayer, TgsSlotKind};
 use crate::utils;
 
@@ -29,28 +29,41 @@ struct PendingBatch {
 }
 
 
-#[derive(Default)]
-struct CustomEmojiCacheState {
-    stickers: HashMap<i64, tdlib::types::Sticker>,
-    order: VecDeque<i64>,
+struct CustomEmojiCacheState<V = tdlib::types::Sticker> {
+    stickers: ByteBoundedLru<i64, V>,
     missing: HashSet<i64>,
     missing_order: VecDeque<i64>,
-    in_flight: HashMap<i64, Vec<async_channel::Sender<Option<tdlib::types::Sticker>>>>,
+    in_flight: HashMap<i64, Vec<async_channel::Sender<Option<V>>>>,
     pending_batches: HashMap<i32, PendingBatch>,
 }
 
-impl CustomEmojiCacheState {
-    fn insert_sticker(&mut self, id: i64, sticker: tdlib::types::Sticker) {
-        self.missing.remove(&id);
-        if !self.stickers.contains_key(&id) {
-            if self.order.len() >= MAX_CACHED_STICKERS {
-                if let Some(oldest) = self.order.pop_front() {
-                    self.stickers.remove(&oldest);
-                }
-            }
-            self.order.push_back(id);
+impl<V> Default for CustomEmojiCacheState<V> {
+    fn default() -> Self {
+        Self::with_max_cached(MAX_CACHED_STICKERS)
+    }
+}
+
+impl<V> CustomEmojiCacheState<V> {
+    fn with_max_cached(max_cached: usize) -> Self {
+        Self {
+            stickers: ByteBoundedLru::new(max_cached),
+            missing: HashSet::new(),
+            missing_order: VecDeque::new(),
+            in_flight: HashMap::new(),
+            pending_batches: HashMap::new(),
         }
-        self.stickers.insert(id, sticker);
+    }
+
+    fn get_sticker(&mut self, id: i64) -> Option<V>
+    where
+        V: Clone,
+    {
+        self.stickers.get(&id).cloned()
+    }
+
+    fn insert_sticker(&mut self, id: i64, sticker: V) {
+        self.missing.remove(&id);
+        self.stickers.insert(id, sticker, 1);
     }
 
     fn mark_missing(&mut self, id: i64) {
@@ -104,12 +117,13 @@ fn custom_emoji_texture_file(sticker: &tdlib::types::Sticker) -> Option<&tdlib::
 pub(crate) struct CustomEmojiCache;
 
 impl CustomEmojiCache {
-    /// Returns cached sticker metadata synchronously if already resolved.
+    /// Returns cached sticker metadata synchronously if already resolved,
+    /// refreshing its LRU recency.
     pub(crate) fn get_cached(custom_emoji_id: i64) -> Option<tdlib::types::Sticker> {
         if custom_emoji_id == 0 {
             return None;
         }
-        CUSTOM_EMOJI_CACHE.with(|cache| cache.borrow().stickers.get(&custom_emoji_id).cloned())
+        CUSTOM_EMOJI_CACHE.with(|cache| cache.borrow_mut().get_sticker(custom_emoji_id))
     }
 
     /// Inserts an already-fetched custom emoji sticker into the in-memory cache.
@@ -149,8 +163,8 @@ impl CustomEmojiCache {
         let client_id = session.client_().id();
         CUSTOM_EMOJI_CACHE.with(|cache| {
             let mut state = cache.borrow_mut();
-            if let Some(sticker) = state.stickers.get(&custom_emoji_id) {
-                return Ok(Some(sticker.clone()));
+            if let Some(sticker) = state.get_sticker(custom_emoji_id) {
+                return Ok(Some(sticker));
             }
             if state.missing.contains(&custom_emoji_id) {
                 return Ok(None);
@@ -183,7 +197,7 @@ impl CustomEmojiCache {
     }
 
     /// Resolves a single custom emoji sticker, coalescing concurrent lookups in the same frame
-    /// into batched `tdlib::functions::get_custom_emoji_stickers` RPCs.
+    /// into batched `ClientStateSession::get_custom_emoji_stickers` RPCs.
     pub(crate) async fn get_or_fetch(
         session: &model::ClientStateSession,
         custom_emoji_id: i64,
@@ -258,7 +272,7 @@ impl CustomEmojiCache {
                 if tgs_file.local.is_downloading_completed && !tgs_file.local.path.is_empty() {
                     Some(tgs_file.local.path.clone())
                 } else {
-                    match session.download_file(tgs_file.id).await {
+                    match session.download_file_with_priority(tgs_file.id, 24).await {
                         Ok(downloaded) if !downloaded.local.path.is_empty() => {
                             Some(downloaded.local.path)
                         }
@@ -293,7 +307,7 @@ impl CustomEmojiCache {
         let path = if file.local.is_downloading_completed && !file.local.path.is_empty() {
             file.local.path.clone()
         } else {
-            match session.download_file(file.id).await {
+            match session.download_file_with_priority(file.id, 24).await {
                 Ok(downloaded) if !downloaded.local.path.is_empty() => downloaded.local.path,
                 Ok(_) => return None,
                 Err(e) => {
@@ -323,7 +337,7 @@ impl CustomEmojiCache {
             return;
         }
 
-        if weak_session.upgrade().is_none() {
+        let Some(session) = weak_session.upgrade() else {
             let waiters = CUSTOM_EMOJI_CACHE.with(|cache| {
                 let mut state = cache.borrow_mut();
                 let mut all_waiters = Vec::new();
@@ -338,18 +352,18 @@ impl CustomEmojiCache {
                 let _ = tx.try_send(None);
             }
             return;
-        }
+        };
 
         for chunk in ids.chunks(BATCH_CHUNK_SIZE) {
             let chunk_ids = chunk.to_vec();
+            let session = session.clone();
             utils::spawn(async move {
-                let response =
-                    tdlib::functions::get_custom_emoji_stickers(chunk_ids.clone(), client_id).await;
+                let response = session.get_custom_emoji_stickers(chunk_ids.clone()).await;
 
                 let mut resolved: HashMap<i64, tdlib::types::Sticker> = HashMap::new();
                 match response {
-                    Ok(tdlib::enums::Stickers::Stickers(stickers)) => {
-                        for sticker in stickers.stickers {
+                    Ok(stickers) => {
+                        for sticker in stickers {
                             if let Some(id) = extract_custom_emoji_id(&sticker) {
                                 resolved.insert(id, sticker);
                             }
@@ -999,5 +1013,26 @@ impl EmojiStatusBadge {
             icon.set_custom_emoji(custom_emoji_id, session, None);
         }
         self.set_visible(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_emoji_cache_refreshes_recency_on_get() {
+        let mut cache = CustomEmojiCacheState::<i32>::with_max_cached(2);
+        cache.insert_sticker(1, 100);
+        cache.insert_sticker(2, 200);
+
+        // Touch id 1 so id 2 becomes LRU
+        assert_eq!(cache.get_sticker(1), Some(100));
+
+        // Insert id 3: should evict id 2 (LRU), keeping hot id 1
+        cache.insert_sticker(3, 300);
+        assert_eq!(cache.get_sticker(2), None);
+        assert_eq!(cache.get_sticker(1), Some(100));
+        assert_eq!(cache.get_sticker(3), Some(300));
     }
 }

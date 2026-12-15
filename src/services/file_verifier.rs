@@ -1,10 +1,10 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 
 use gtk::gio;
 
+use crate::services::texture_cache::ByteBoundedLru;
 use crate::utils;
 
 /// Maximum number of file paths checked in a single background thread-pool hop.
@@ -33,14 +33,36 @@ impl FileVerificationEntry {
 }
 
 /// Deduplicating FIFO queue of local files awaiting off-thread existence verification.
-#[derive(Debug, Default)]
 pub(crate) struct FileVerifierQueue {
     pending: Vec<FileVerificationEntry>,
     queued_keys: HashSet<(i32, i32)>,
-    verified_paths: HashMap<(i32, i32), String>,
+    verified_paths: ByteBoundedLru<(i32, i32), String>,
+}
+
+impl Default for FileVerifierQueue {
+    fn default() -> Self {
+        Self::with_max_verified_cache(MAX_VERIFIED_CACHE)
+    }
+}
+
+impl std::fmt::Debug for FileVerifierQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileVerifierQueue")
+            .field("pending_len", &self.pending.len())
+            .field("queued_len", &self.queued_keys.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl FileVerifierQueue {
+    pub(crate) fn with_max_verified_cache(max_verified_cache: usize) -> Self {
+        Self {
+            pending: Vec::new(),
+            queued_keys: HashSet::new(),
+            verified_paths: ByteBoundedLru::new(max_verified_cache),
+        }
+    }
+
     pub(crate) fn enqueue(&mut self, entry: FileVerificationEntry) -> bool {
         if entry.file_id <= 0 || entry.local_path.is_empty() {
             return false;
@@ -67,14 +89,10 @@ impl FileVerifierQueue {
         let count = self.pending.len().min(max_batch_size);
         let batch: Vec<FileVerificationEntry> = self.pending.drain(..count).collect();
 
-        if self.verified_paths.len().saturating_add(batch.len()) > MAX_VERIFIED_CACHE {
-            self.verified_paths.clear();
-        }
-
         for entry in &batch {
             let key = (entry.client_id, entry.file_id);
             self.queued_keys.remove(&key);
-            self.verified_paths.insert(key, entry.local_path.clone());
+            self.verified_paths.insert(key, entry.local_path.clone(), 1);
         }
 
         batch
@@ -87,6 +105,11 @@ impl FileVerifierQueue {
     #[cfg(test)]
     pub(crate) fn pending_len(&self) -> usize {
         self.pending.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn verified_len(&self) -> usize {
+        self.verified_paths.len()
     }
 }
 
@@ -337,5 +360,32 @@ mod tests {
         let b3 = queue.take_batch(2);
         assert_eq!(b3.iter().map(|e| e.file_id).collect::<Vec<_>>(), vec![5]);
         assert!(queue.take_batch(2).is_empty());
+    }
+
+    #[test]
+    fn verified_cache_evicts_lru_without_wiping_recent_entries() {
+        let mut queue = FileVerifierQueue::with_max_verified_cache(3);
+
+        for id in 1..=3 {
+            assert!(queue.enqueue(FileVerificationEntry::new(1, id, format!("/tmp/f{id}"))));
+        }
+        assert_eq!(queue.take_batch(10).len(), 3);
+        assert_eq!(queue.verified_len(), 3);
+
+        // Touch file 1 via enqueue check so file 2 becomes LRU (order: 1, 3, 2)
+        assert!(!queue.enqueue(FileVerificationEntry::new(1, 1, "/tmp/f1")));
+
+        // Inserting file 4 exceeds cap=3; only LRU (file 2) should be evicted
+        assert!(queue.enqueue(FileVerificationEntry::new(1, 4, "/tmp/f4")));
+        assert_eq!(queue.take_batch(10).len(), 1);
+        assert_eq!(queue.verified_len(), 3);
+
+        // Recent entries 1, 3, 4 remain cached (skipped on enqueue)
+        assert!(!queue.enqueue(FileVerificationEntry::new(1, 1, "/tmp/f1")));
+        assert!(!queue.enqueue(FileVerificationEntry::new(1, 3, "/tmp/f3")));
+        assert!(!queue.enqueue(FileVerificationEntry::new(1, 4, "/tmp/f4")));
+
+        // Evicted entry 2 must be re-queued
+        assert!(queue.enqueue(FileVerificationEntry::new(1, 2, "/tmp/f2")));
     }
 }

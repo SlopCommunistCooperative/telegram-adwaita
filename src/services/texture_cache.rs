@@ -8,6 +8,7 @@ use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
+use image::io::Reader as ImageReader;
 
 use crate::utils;
 
@@ -56,6 +57,19 @@ impl<K: Eq + Hash + Clone, V> ByteBoundedLru<K, V> {
         let idx = *self.map.get(key)?;
         self.move_to_front(idx);
         self.nodes[idx].as_ref().map(|n| &n.value)
+    }
+
+    pub(crate) fn contains_key(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        let idx = self.map.remove(key)?;
+        self.detach(idx);
+        let node = self.nodes[idx].take()?;
+        self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+        self.free_list.push(idx);
+        Some(node.value)
     }
 
     pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
@@ -291,6 +305,102 @@ pub(crate) async fn load_file_texture(
     }
 }
 
+fn decode_minithumbnail_memory_texture(base64_data: &str) -> Option<gdk::MemoryTexture> {
+    let raw = glib::base64_decode(base64_data);
+    if raw.is_empty() {
+        return None;
+    }
+
+    let dynamic_image = ImageReader::new(std::io::Cursor::new(raw))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let rgba = dynamic_image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    let stride = (width as usize) * 4;
+    let bytes = glib::Bytes::from_owned(rgba.into_raw());
+    Some(gdk::MemoryTexture::new(
+        width as i32,
+        height as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        stride,
+    ))
+}
+
+/// Fast synchronous cache lookup for an already-decoded inline minithumbnail.
+pub(crate) fn get_cached_minithumbnail(base64_data: &str) -> Option<gdk::Texture> {
+    if base64_data.is_empty() {
+        return None;
+    }
+    let key = TextureKey::MiniThumbnail(hash_bytes(base64_data));
+    TEXTURE_CACHE.with(|cache| cache.borrow_mut().lru.get(&key).cloned())
+}
+
+/// Decodes a base64 minithumbnail on a background thread (`gio::spawn_blocking`),
+/// coalescing concurrent requests for the same payload and storing the texture
+/// in the memory-bounded LRU cache.
+pub(crate) async fn load_minithumbnail_async(base64_data: String) -> Option<gdk::Texture> {
+    if base64_data.is_empty() {
+        return None;
+    }
+
+    let key = TextureKey::MiniThumbnail(hash_bytes(&base64_data));
+    let receiver = TEXTURE_CACHE.with(|cache| {
+        let mut state = cache.borrow_mut();
+        if let Some(tex) = state.lru.get(&key) {
+            return Ok(tex.clone());
+        }
+
+        let (tx, rx) = bounded(1);
+        if let Some(waiters) = state.in_flight.get_mut(&key) {
+            waiters.push(tx);
+            return Err(rx);
+        }
+
+        state.in_flight.insert(key.clone(), vec![tx]);
+
+        let key_for_task = key.clone();
+        utils::spawn(async move {
+            let decoded =
+                gio::spawn_blocking(move || decode_minithumbnail_memory_texture(&base64_data)).await;
+            let texture = match decoded {
+                Ok(Some(mem_tex)) => Some(mem_tex.upcast::<gdk::Texture>()),
+                Ok(None) => None,
+                Err(e) => {
+                    log::warn!("Minithumbnail decode task failed: {e:?}");
+                    None
+                }
+            };
+
+            let waiters = TEXTURE_CACHE.with(|cache| {
+                let mut state = cache.borrow_mut();
+                if let Some(ref tex) = texture {
+                    let bytes = estimate_texture_bytes(tex);
+                    state.lru.insert(key_for_task.clone(), tex.clone(), bytes);
+                }
+                state.in_flight.remove(&key_for_task).unwrap_or_default()
+            });
+
+            for tx in waiters {
+                let _ = tx.try_send(texture.clone());
+            }
+        });
+
+        Err(rx)
+    });
+
+    match receiver {
+        Ok(tex) => Some(tex),
+        Err(rx) => rx.recv().await.ok().flatten(),
+    }
+}
+
 /// Returns a cached texture for a tiny inline base64 minithumbnail, decoding it
 /// once on first access.
 pub(crate) fn get_or_decode_minithumbnail(base64_data: &str) -> Option<gdk::Texture> {
@@ -349,5 +459,32 @@ mod tests {
         assert_eq!(lru.len(), 1);
         assert_eq!(lru.total_bytes(), 45);
         assert_eq!(lru.get(&"x"), Some(&2));
+    }
+
+    #[test]
+    fn lru_evicts_multiple_entries_removes_and_reuses_slots() {
+        let mut lru = ByteBoundedLru::new(100);
+        lru.insert(TextureKey::File { file_id: 1, max_size: 64 }, 10, 30);
+        lru.insert(TextureKey::File { file_id: 2, max_size: 64 }, 20, 30);
+        lru.insert(TextureKey::MiniThumbnail(3), 30, 30);
+        assert_eq!(lru.total_bytes(), 90);
+        assert_eq!(lru.len(), 3);
+
+        // Touch file 1 so order (MRU -> LRU) is: 1, 3, 2
+        assert_eq!(lru.get(&TextureKey::File { file_id: 1, max_size: 64 }), Some(&10));
+
+        // Remove entry 3 explicitly
+        assert_eq!(lru.remove(&TextureKey::MiniThumbnail(3)), Some(30));
+        assert!(!lru.contains_key(&TextureKey::MiniThumbnail(3)));
+        assert_eq!(lru.total_bytes(), 60);
+        assert_eq!(lru.len(), 2);
+
+        // Insert a 75-byte entry: must evict LRU (file 2) so total_bytes <= 100 (75 <= 100, 75+30=105 > 100 so file 1 too)
+        lru.insert(TextureKey::File { file_id: 4, max_size: 128 }, 40, 75);
+        assert_eq!(lru.len(), 1);
+        assert_eq!(lru.total_bytes(), 75);
+        assert_eq!(lru.get(&TextureKey::File { file_id: 2, max_size: 64 }), None);
+        assert_eq!(lru.get(&TextureKey::File { file_id: 1, max_size: 64 }), None);
+        assert_eq!(lru.get(&TextureKey::File { file_id: 4, max_size: 128 }), Some(&40));
     }
 }

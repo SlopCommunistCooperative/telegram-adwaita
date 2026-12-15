@@ -33,6 +33,7 @@ mod imp {
         pub(super) opened_chat_ids: RefCell<HashSet<ChatId>>,
         pub(super) downloading_files:
             RefCell<HashMap<i32, Vec<async_channel::Sender<tdlib::types::File>>>>,
+        pub(super) single_flight_downloads: RefCell<SingleFlightDownloads>,
         pub(super) message_archive: OnceCell<model::MessageArchive>,
         pub(super) archive_settings: OnceCell<gio::Settings>,
 
@@ -142,6 +143,15 @@ impl ClientStateSession {
 
     pub(crate) fn me_(&self) -> model::User {
         self.me().unwrap()
+    }
+
+    fn try_client_id(&self) -> Result<i32, tdlib::types::Error> {
+        self.client()
+            .map(|c| c.id())
+            .ok_or_else(|| tdlib::types::Error {
+                code: -1,
+                message: "Client session is no longer available".into(),
+            })
     }
 
     /// Returns the local SQLite message archive for this session, initializing it
@@ -385,24 +395,128 @@ impl ClientStateSession {
         self.notify_channel_chats_notification_settings();
     }
 
-    /// Downloads a file of the specified id. This will only return when the file
-    /// downloading has completed or has failed.
+    /// Downloads a file of the specified id at default thumbnail priority (16).
+    /// This will only return when the file downloading has completed or has failed.
     ///
     /// Concurrency is bounded globally so bulk UI loads (e.g. sticker/emoji pickers)
-    /// cannot exhaust Linux file descriptors (`EMFILE`) in TDLib's `FileManager`.
+    /// cannot exhaust Linux file descriptors (`EMFILE`) in TDLib's `FileManager`,
+    /// and concurrent requests for the same `file_id` are deduplicated onto a single
+    /// permit and TDLib download.
     pub(crate) async fn download_file(
         &self,
         file_id: i32,
     ) -> Result<tdlib::types::File, tdlib::types::Error> {
-        let _permit = DownloadPermit::acquire().await;
-        let client_id = self.client_().id();
-        let result = tdlib::functions::download_file(file_id, 5, 0, 0, true, client_id).await;
+        self.download_file_with_priority(file_id, 16).await
+    }
 
-        result.map(|data| {
-            let tdlib::enums::File::File(file) = data;
-            file_verifier::verify_td_file(client_id, &file);
-            file
-        })
+    /// Downloads a file of the specified id with an explicit TDLib priority (clamped
+    /// to `1..=32`, e.g. `32` immediate, `24` visible sticker/emoji, `16` thumbnail,
+    /// `8` background).
+    ///
+    /// Concurrent callers for the same `file_id` coalesce onto a single `DownloadPermit`
+    /// and TDLib download (only boosting priority via a non-blocking RPC if a new
+    /// waiter requests a higher priority). If all awaiting callers drop before
+    /// completion, the download is cancelled and its permit is released immediately.
+    pub(crate) async fn download_file_with_priority(
+        &self,
+        file_id: i32,
+        priority: i32,
+    ) -> Result<tdlib::types::File, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+
+        let (request_id, rx) = match self
+            .imp()
+            .single_flight_downloads
+            .borrow_mut()
+            .enqueue(file_id, priority)
+        {
+            EnqueueOutcome::Started {
+                request_id,
+                priority: initial_priority,
+                rx,
+                abort_reg,
+            } => {
+                let weak_session = self.downgrade();
+                utils::spawn(async move {
+                    let work = async move {
+                        let _permit = DownloadPermit::acquire().await;
+                        let effective_priority = weak_session
+                            .upgrade()
+                            .and_then(|s| {
+                                s.imp()
+                                    .single_flight_downloads
+                                    .borrow()
+                                    .active_priority(file_id, request_id)
+                            })
+                            .unwrap_or(initial_priority);
+
+                        let result = tdlib::functions::download_file(
+                            file_id,
+                            effective_priority,
+                            0,
+                            0,
+                            true,
+                            client_id,
+                        )
+                        .await
+                        .map(|data| {
+                            let tdlib::enums::File::File(file) = data;
+                            file_verifier::verify_td_file(client_id, &file);
+                            file
+                        });
+
+                        if let Some(session) = weak_session.upgrade() {
+                            let subscribers = session
+                                .imp()
+                                .single_flight_downloads
+                                .borrow_mut()
+                                .finish(file_id, request_id);
+                            for tx in subscribers {
+                                let _ = tx.try_send(result.clone());
+                            }
+                        }
+                    };
+                    let _ = futures::future::Abortable::new(work, abort_reg).await;
+                });
+                (request_id, rx)
+            }
+            EnqueueOutcome::Coalesced {
+                request_id,
+                boost_priority,
+                rx,
+            } => {
+                if let Some(new_priority) = boost_priority {
+                    utils::spawn(async move {
+                        let _ = tdlib::functions::download_file(
+                            file_id,
+                            new_priority,
+                            0,
+                            0,
+                            false,
+                            client_id,
+                        )
+                        .await;
+                    });
+                }
+                (request_id, rx)
+            }
+        };
+
+        let mut guard = DownloadWaiterGuard {
+            session: self.downgrade(),
+            file_id,
+            request_id,
+            disarmed: false,
+        };
+
+        let res = rx.recv().await.unwrap_or_else(|_| {
+            Err(tdlib::types::Error {
+                code: -1,
+                message: "File download cancelled".into(),
+            })
+        });
+        guard.disarmed = true;
+        res
     }
 
     /// Downloads a file of the specified id and calls a closure every time there's an update
@@ -450,13 +564,141 @@ impl ClientStateSession {
     }
 
     pub(crate) fn cancel_download_file(&self, file_id: i32) {
-        let client_id = self.client_().id();
+        let Some(client) = self.client() else {
+            return;
+        };
+        let client_id = client.id();
         utils::spawn(async move {
             if let Err(e) = tdlib::functions::cancel_download_file(file_id, false, client_id).await
             {
                 log::warn!("Error canceling a file: {:?}", e);
             }
         });
+    }
+
+    // === Stickers, Custom Emoji & Saved Animations ===
+
+    pub(crate) async fn get_custom_emoji_stickers(
+        &self,
+        custom_emoji_ids: Vec<i64>,
+    ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::Stickers::Stickers(data) =
+            tdlib::functions::get_custom_emoji_stickers(custom_emoji_ids, client_id).await?;
+        Ok(data.stickers)
+    }
+
+    pub(crate) async fn search_stickers(
+        &self,
+        sticker_type: tdlib::enums::StickerType,
+        query: String,
+        emojis: String,
+        offset: i32,
+        limit: i32,
+    ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::Stickers::Stickers(data) = tdlib::functions::search_stickers(
+            sticker_type,
+            query,
+            emojis,
+            Vec::new(),
+            offset,
+            limit,
+            client_id,
+        )
+        .await?;
+        Ok(data.stickers)
+    }
+
+    pub(crate) async fn get_sticker_set(
+        &self,
+        set_id: i64,
+    ) -> Result<tdlib::types::StickerSet, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::StickerSet::StickerSet(set) =
+            tdlib::functions::get_sticker_set(set_id, client_id).await?;
+        Ok(set)
+    }
+
+    pub(crate) async fn change_sticker_set(
+        &self,
+        set_id: i64,
+        is_installed: bool,
+        is_archived: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        tdlib::functions::change_sticker_set(set_id, is_installed, is_archived, client_id).await
+    }
+
+    pub(crate) async fn search_emojis(
+        &self,
+        query: String,
+    ) -> Result<Vec<tdlib::types::EmojiKeyword>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::EmojiKeywords::EmojiKeywords(data) =
+            tdlib::functions::search_emojis(query, Vec::new(), client_id).await?;
+        Ok(data.emoji_keywords)
+    }
+
+    pub(crate) async fn get_emoji_categories(
+        &self,
+        category_type: Option<tdlib::enums::EmojiCategoryType>,
+    ) -> Result<Vec<tdlib::types::EmojiCategory>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::EmojiCategories::EmojiCategories(data) =
+            tdlib::functions::get_emoji_categories(category_type, client_id).await?;
+        Ok(data.categories)
+    }
+
+    pub(crate) async fn get_installed_sticker_sets(
+        &self,
+        sticker_type: tdlib::enums::StickerType,
+    ) -> Result<Vec<tdlib::types::StickerSetInfo>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::StickerSets::StickerSets(data) =
+            tdlib::functions::get_installed_sticker_sets(sticker_type, client_id).await?;
+        Ok(data.sets)
+    }
+
+    pub(crate) async fn get_trending_sticker_sets(
+        &self,
+        sticker_type: tdlib::enums::StickerType,
+        offset: i32,
+        limit: i32,
+    ) -> Result<Vec<tdlib::types::StickerSetInfo>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::TrendingStickerSets::TrendingStickerSets(data) =
+            tdlib::functions::get_trending_sticker_sets(sticker_type, offset, limit, client_id)
+                .await?;
+        Ok(data.sets)
+    }
+
+    pub(crate) async fn get_favorite_stickers(
+        &self,
+    ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::Stickers::Stickers(data) =
+            tdlib::functions::get_favorite_stickers(client_id).await?;
+        Ok(data.stickers)
+    }
+
+    pub(crate) async fn get_recent_stickers(
+        &self,
+        is_attached: bool,
+    ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::Stickers::Stickers(data) =
+            tdlib::functions::get_recent_stickers(is_attached, client_id).await?;
+        Ok(data.stickers)
+    }
+
+    pub(crate) async fn get_saved_animations(
+        &self,
+    ) -> Result<Vec<tdlib::types::Animation>, tdlib::types::Error> {
+        let client_id = self.try_client_id()?;
+        let tdlib::enums::Animations::Animations(data) =
+            tdlib::functions::get_saved_animations(client_id).await?;
+        Ok(data.animations)
     }
 
     fn handle_chat_position_update(
@@ -678,5 +920,215 @@ impl DownloadPermit {
 impl Drop for DownloadPermit {
     fn drop(&mut self) {
         let _ = Self::pool().0.try_send(());
+    }
+}
+
+type DownloadWaiterTx = async_channel::Sender<Result<tdlib::types::File, tdlib::types::Error>>;
+
+#[derive(Debug)]
+struct InFlightDownload {
+    request_id: u64,
+    max_priority: i32,
+    waiters: usize,
+    subscribers: Vec<DownloadWaiterTx>,
+    abort_handle: futures::future::AbortHandle,
+}
+
+enum EnqueueOutcome {
+    Started {
+        request_id: u64,
+        priority: i32,
+        rx: async_channel::Receiver<Result<tdlib::types::File, tdlib::types::Error>>,
+        abort_reg: futures::future::AbortRegistration,
+    },
+    Coalesced {
+        request_id: u64,
+        boost_priority: Option<i32>,
+        rx: async_channel::Receiver<Result<tdlib::types::File, tdlib::types::Error>>,
+    },
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SingleFlightDownloads {
+    next_request_id: u64,
+    entries: HashMap<i32, InFlightDownload>,
+}
+
+impl SingleFlightDownloads {
+    fn enqueue(&mut self, file_id: i32, priority: i32) -> EnqueueOutcome {
+        let priority = priority.clamp(1, 32);
+        let (tx, rx) = async_channel::bounded(1);
+        match self.entries.entry(file_id) {
+            Entry::Occupied(mut entry) => {
+                let state = entry.get_mut();
+                state.waiters += 1;
+                state.subscribers.push(tx);
+                let boost_priority = if priority > state.max_priority {
+                    state.max_priority = priority;
+                    Some(priority)
+                } else {
+                    None
+                };
+                EnqueueOutcome::Coalesced {
+                    request_id: state.request_id,
+                    boost_priority,
+                    rx,
+                }
+            }
+            Entry::Vacant(entry) => {
+                self.next_request_id = self.next_request_id.wrapping_add(1);
+                let request_id = self.next_request_id;
+                let (abort_handle, abort_reg) = futures::future::AbortHandle::new_pair();
+                entry.insert(InFlightDownload {
+                    request_id,
+                    max_priority: priority,
+                    waiters: 1,
+                    subscribers: vec![tx],
+                    abort_handle,
+                });
+                EnqueueOutcome::Started {
+                    request_id,
+                    priority,
+                    rx,
+                    abort_reg,
+                }
+            }
+        }
+    }
+
+    fn active_priority(&self, file_id: i32, request_id: u64) -> Option<i32> {
+        self.entries
+            .get(&file_id)
+            .filter(|entry| entry.request_id == request_id)
+            .map(|entry| entry.max_priority)
+    }
+
+    fn finish(&mut self, file_id: i32, request_id: u64) -> Vec<DownloadWaiterTx> {
+        match self.entries.entry(file_id) {
+            Entry::Occupied(entry) if entry.get().request_id == request_id => {
+                entry.remove().subscribers
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn drop_waiter(&mut self, file_id: i32, request_id: u64) -> bool {
+        match self.entries.entry(file_id) {
+            Entry::Occupied(mut entry) if entry.get().request_id == request_id => {
+                let state = entry.get_mut();
+                state.waiters = state.waiters.saturating_sub(1);
+                if state.waiters == 0 {
+                    let removed = entry.remove();
+                    removed.abort_handle.abort();
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+struct DownloadWaiterGuard {
+    session: glib::WeakRef<ClientStateSession>,
+    file_id: i32,
+    request_id: u64,
+    disarmed: bool,
+}
+
+impl Drop for DownloadWaiterGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let Some(session) = self.session.upgrade() else {
+            return;
+        };
+        if session
+            .imp()
+            .single_flight_downloads
+            .borrow_mut()
+            .drop_waiter(self.file_id, self.request_id)
+        {
+            session.cancel_download_file(self.file_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_flight_coalesces_clamps_priority_and_cancels_when_last_waiter_drops() {
+        let mut table = SingleFlightDownloads::default();
+
+        // First waiter clamps priority 0 -> 1 and starts a new flight
+        let (req1, rx1, _abort_reg) = match table.enqueue(42, 0) {
+            EnqueueOutcome::Started {
+                request_id,
+                priority,
+                rx,
+                abort_reg,
+            } => {
+                assert_eq!(priority, 1);
+                (request_id, rx, abort_reg)
+            }
+            EnqueueOutcome::Coalesced { .. } => panic!("expected Started"),
+        };
+        assert_eq!(table.active_priority(42, req1), Some(1));
+
+        // Second waiter with lower/equal priority coalesces without boost
+        let (req2, rx2) = match table.enqueue(42, 1) {
+            EnqueueOutcome::Coalesced {
+                request_id,
+                boost_priority,
+                rx,
+            } => {
+                assert_eq!(request_id, req1);
+                assert_eq!(boost_priority, None);
+                (request_id, rx)
+            }
+            EnqueueOutcome::Started { .. } => panic!("expected Coalesced"),
+        };
+
+        // Third waiter with priority 99 clamps to 32 and triggers a priority boost
+        let (req3, rx3) = match table.enqueue(42, 99) {
+            EnqueueOutcome::Coalesced {
+                request_id,
+                boost_priority,
+                rx,
+            } => {
+                assert_eq!(request_id, req1);
+                assert_eq!(boost_priority, Some(32));
+                (request_id, rx)
+            }
+            EnqueueOutcome::Started { .. } => panic!("expected Coalesced"),
+        };
+        assert_eq!(table.active_priority(42, req1), Some(32));
+
+        // Dropping 2 of 3 waiters does NOT cancel
+        assert!(!table.drop_waiter(42, req1));
+        assert!(!table.drop_waiter(42, req2));
+        assert_eq!(table.active_priority(42, req1), Some(32));
+
+        // Dropping the last waiter aborts and removes the entry
+        assert!(table.drop_waiter(42, req3));
+        assert_eq!(table.active_priority(42, req1), None);
+        drop((rx1, rx2, rx3));
+
+        // A new request after cancellation gets a fresh request_id
+        match table.enqueue(42, 24) {
+            EnqueueOutcome::Started {
+                request_id,
+                priority,
+                ..
+            } => {
+                assert_ne!(request_id, req1);
+                assert_eq!(priority, 24);
+            }
+            EnqueueOutcome::Coalesced { .. } => panic!("expected fresh Started flight"),
+        }
     }
 }
