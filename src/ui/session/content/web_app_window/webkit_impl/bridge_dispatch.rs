@@ -273,30 +273,10 @@ impl WebAppWindow {
             if data.get("req_id").is_none() {
                 return;
             }
-            let storage = self.widgets().storage.clone();
-            let data = data.clone();
-            let window = self.downgrade();
-            let webview = self.widgets().webview.downgrade();
-            utils::spawn(async move {
-                let result = gio::spawn_blocking(move || {
-                    bridge::handle_storage_event(&storage, kind, op, &data)
-                })
-                .await;
-                let Some(window) = window.upgrade() else {
-                    return;
-                };
-                if webview.upgrade().is_none() {
-                    return;
-                }
-                match result {
-                    Ok(Some((answer, payload))) => {
-                        window.post_event(answer, payload);
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        log::warn!("Mini App storage task failed: {e:?}");
-                    }
-                }
+            self.enqueue_storage_task(super::StorageTask {
+                kind,
+                op,
+                data: data.clone(),
             });
             return;
         }
@@ -398,6 +378,50 @@ impl WebAppWindow {
         }
     }
 
+    fn enqueue_storage_task(&self, task: super::StorageTask) {
+        let sender = {
+            let mut state = self.imp().state.borrow_mut();
+            if state.closed {
+                return;
+            }
+            if let Some(sender) = &state.storage_sender {
+                sender.clone()
+            } else {
+                let (sender, receiver) = async_channel::unbounded::<super::StorageTask>();
+                state.storage_sender = Some(sender.clone());
+                let storage = self.widgets().storage.clone();
+                let window = self.downgrade();
+                let webview = self.widgets().webview.downgrade();
+                utils::spawn(async move {
+                    while let Ok(task) = receiver.recv().await {
+                        let storage = storage.clone();
+                        let result = gio::spawn_blocking(move || {
+                            bridge::handle_storage_event(&storage, task.kind, task.op, &task.data)
+                        })
+                        .await;
+                        let Some(window) = window.upgrade() else {
+                            break;
+                        };
+                        if webview.upgrade().is_none() {
+                            break;
+                        }
+                        match result {
+                            Ok(Some((answer, payload))) => {
+                                window.post_event(answer, payload);
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                log::warn!("Mini App storage task failed: {e:?}");
+                            }
+                        }
+                    }
+                });
+                sender
+            }
+        };
+        let _ = sender.try_send(task);
+    }
+
     pub(super) fn force_close(&self) {
         self.imp().state.borrow_mut().force_close = true;
         self.close();
@@ -448,6 +472,7 @@ impl WebAppWindow {
                 return;
             }
             state.closed = true;
+            state.storage_sender.take();
             (state.launch_id.take(), std::mem::take(&mut state.style_handlers))
         };
 

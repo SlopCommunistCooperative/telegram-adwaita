@@ -321,6 +321,12 @@ struct Config {
     send_data_button: Option<String>,
 }
 
+pub(super) struct StorageTask {
+    pub(super) kind: crate::services::web_app_storage::StorageKind,
+    pub(super) op: bridge::StorageOp,
+    pub(super) data: serde_json::Value,
+}
+
 #[derive(Default)]
 struct State {
     launch_id: Option<i64>,
@@ -341,6 +347,7 @@ struct State {
     write_access_pending: bool,
     viewport_generation: u32,
     style_handlers: Vec<glib::SignalHandlerId>,
+    storage_sender: Option<async_channel::Sender<StorageTask>>,
 }
 
 struct Widgets {
