@@ -6,9 +6,9 @@ data/resources/ui/shortcuts.blp
 src/application.rs
 src/expressions.rs
 src/i18n.rs
-src/link_handler/router.rs
+src/services/link_handler/router.rs
 src/main.rs
-src/media_playback.rs
+src/services/media_playback.rs
 src/model/avatar.rs
 src/model/basic_group.rs
 src/model/chat.rs

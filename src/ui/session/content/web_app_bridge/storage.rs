@@ -1,9 +1,9 @@
 use serde_json::json;
 use serde_json::Value;
 
-use crate::web_app_storage::StorageError;
-use crate::web_app_storage::StorageKind;
-use crate::web_app_storage::WebAppStorage;
+use crate::services::web_app_storage::StorageError;
+use crate::services::web_app_storage::StorageKind;
+use crate::services::web_app_storage::WebAppStorage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StorageOp {
@@ -207,7 +207,7 @@ mod tests {
             run("web_app_secure_storage_save_key", json!({"req_id": 1, "key": "k"})),
             Some(("secure_storage_failed", json!({"req_id": 1, "error": "VALUE_INVALID"})))
         );
-        let big = "x".repeat(crate::web_app_storage::MAX_SECURE_VALUE_BYTES + 1);
+        let big = "x".repeat(crate::services::web_app_storage::MAX_SECURE_VALUE_BYTES + 1);
         assert_eq!(
             run("web_app_secure_storage_save_key", json!({"req_id": 1, "key": "k", "value": big})),
             Some(("secure_storage_failed", json!({"req_id": 1, "error": "QUOTA_EXCEEDED"})))

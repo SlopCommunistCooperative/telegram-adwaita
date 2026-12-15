@@ -10,7 +10,7 @@ use gtk::gio;
 use gtk::glib;
 
 use crate::model;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::utils;
 
 #[derive(Clone, Debug)]

@@ -16,7 +16,7 @@ use gtk::CompositeTemplate;
 
 pub(crate) use self::status_indicator::StatusIndicator;
 use crate::model;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;

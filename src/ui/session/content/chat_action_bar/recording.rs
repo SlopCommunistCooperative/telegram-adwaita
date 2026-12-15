@@ -10,11 +10,11 @@ use gtk::subclass::prelude::*;
 use super::can_send_voice_notes;
 use super::ChatActionBar;
 use super::ChatActionBarState;
-use crate::media_playback;
-use crate::media_playback::MediaPlaybackService;
+use crate::services::media_playback;
+use crate::services::media_playback::MediaPlaybackService;
 use crate::model;
 use crate::utils;
-use crate::voice_recorder::VoiceRecorder;
+use crate::services::voice_recorder::VoiceRecorder;
 
 impl ChatActionBar {
     pub(super) fn stop_recording_timer(&self) {

@@ -12,8 +12,8 @@ use gtk::glib;
 use gtk::pango;
 
 use crate::model;
-use crate::texture_cache;
-use crate::tgs_renderer::{self, TgsPlayer, TgsSlotKind};
+use crate::services::texture_cache;
+use crate::services::tgs_renderer::{self, TgsPlayer, TgsSlotKind};
 use crate::utils;
 
 type OpenSetCallback = Rc<dyn Fn(i64)>;

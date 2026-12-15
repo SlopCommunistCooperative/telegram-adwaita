@@ -733,7 +733,7 @@ fn message_thumbnail_texture(content: &tdlib::enums::MessageContent) -> Option<g
         MessageVideo(data) => data.video.minithumbnail.as_ref(),
         _ => None,
     }
-    .and_then(|thumbnail| crate::texture_cache::get_or_decode_minithumbnail(&thumbnail.data))
+    .and_then(|thumbnail| crate::services::texture_cache::get_or_decode_minithumbnail(&thumbnail.data))
 }
 
 fn draft_message_text(message: tdlib::types::DraftMessage) -> String {

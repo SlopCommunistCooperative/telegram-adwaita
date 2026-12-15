@@ -317,7 +317,7 @@ impl Application {
     /// Connects the M4 cross-module hooks (Deep Links ↔ Bot Keyboards ↔ Mini Apps)
     /// once at application startup.
     fn setup_m4_hooks() {
-        use crate::link_handler;
+        use crate::services::link_handler;
         use crate::ui::bot_hooks::{self, BotWebAppSource};
         use crate::ui::web_app_window;
 

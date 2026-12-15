@@ -22,14 +22,14 @@ use super::bot_commands;
 use super::reply_keyboard;
 use crate::expressions;
 use crate::i18n::gettext_f;
-use crate::media_playback;
-use crate::media_playback::MediaPlaybackService;
+use crate::services::media_playback;
+use crate::services::media_playback::MediaPlaybackService;
 use crate::model;
 use crate::strings;
 use crate::types::MessageId;
 use crate::ui;
 use crate::utils;
-use crate::voice_recorder::VoiceRecorder;
+use crate::services::voice_recorder::VoiceRecorder;
 
 const PHOTO_MIME_TYPES: &[&str] = &["image/png", "image/jpeg"];
 

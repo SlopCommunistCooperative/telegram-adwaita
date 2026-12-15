@@ -11,7 +11,7 @@ use gtk::prelude::*;
 use super::helpers::format_duration;
 use super::ChatInfoWindow;
 use crate::model;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::ui;
 use crate::utils;
 

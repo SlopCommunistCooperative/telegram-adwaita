@@ -513,7 +513,7 @@ impl Chat {
                 .into_iter()
                 .flatten()
                 .map(|m| {
-                    crate::file_verifier::verify_message_content(client_id, &m.content);
+                    crate::services::file_verifier::verify_message_content(client_id, &m.content);
                     let is_archived = self.maybe_archive_td_message(&m);
                     let msg = model::Message::new(self, m);
                     msg.set_archived(is_archived);
@@ -730,7 +730,7 @@ impl Chat {
                 .into_iter()
                 .flatten()
                 .map(|m| {
-                    crate::file_verifier::verify_message_content(client_id, &m.content);
+                    crate::services::file_verifier::verify_message_content(client_id, &m.content);
                     let is_archived = self.maybe_archive_td_message(&m);
                     let msg = model::Message::new(self, m);
                     msg.set_archived(is_archived);

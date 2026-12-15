@@ -15,7 +15,7 @@ use gtk::CompositeTemplate;
 use crate::config;
 use crate::model;
 use crate::strings;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::types::ChatId;
 use crate::types::ClientId;
 use crate::ui;

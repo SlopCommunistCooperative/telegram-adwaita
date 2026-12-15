@@ -12,7 +12,7 @@ use gtk::CompositeTemplate;
 
 use crate::model;
 use crate::strings;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::utils;
 
 const AVATAR_MAX_TEXTURE_SIZE: u32 = 160;

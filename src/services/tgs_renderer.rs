@@ -15,7 +15,7 @@ use gtk::prelude::*;
 use thiserror::Error;
 use tlottie::{CPURenderer, ChannelOrder, Composition, Limits, ParseOptions, RenderOptions};
 
-use crate::texture_cache::ByteBoundedLru;
+use crate::services::texture_cache::ByteBoundedLru;
 use crate::utils;
 
 /// Hard upper bound on decompressed `.tgs` Lottie JSON payload (4 MiB) to guard

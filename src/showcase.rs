@@ -2,8 +2,8 @@
 //!
 //! Invoked via `telegram-adwaita --capture-showcase <OUT_DIR>`.
 //! Renders real GTK4 / Libadwaita widgets styled with the app's `style.css`,
-//! real `tlottie` `.tgs` animations (`crate::tgs_renderer`), real 5-bit voice
-//! waveforms (`crate::voice_recorder`), real album layouts (`album::compute_album_layout`),
+//! real `tlottie` `.tgs` animations (`crate::services::tgs_renderer`), real 5-bit voice
+//! waveforms (`crate::services::voice_recorder`), real album layouts (`album::compute_album_layout`),
 //! and a real live `webkit6::WebView` Mini App (`crate::ui::session::content::web_app_bridge`).
 
 use std::cell::{Cell, RefCell};
@@ -18,9 +18,9 @@ use gtk::gio;
 use gtk::glib;
 use gtk::graphene;
 
-use crate::tgs_renderer::TgsAnimation;
+use crate::services::tgs_renderer::TgsAnimation;
 use crate::ui::web_app_bridge::{self, ThemePalette};
-use crate::voice_recorder;
+use crate::services::voice_recorder;
 
 fn tgs_assets_dir() -> PathBuf {
     std::env::var("TELEGRAM_TGS_FIXTURES_DIR")

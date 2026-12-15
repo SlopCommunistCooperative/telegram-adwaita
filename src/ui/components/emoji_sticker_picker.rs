@@ -13,7 +13,7 @@ use gtk::glib;
 
 use crate::i18n::gettext_f;
 use crate::model;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::ui::components::custom_emoji::{CustomEmojiCache, CustomEmojiIcon};
 use crate::ui::components::sticker::Sticker;
 use crate::utils;

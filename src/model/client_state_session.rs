@@ -12,7 +12,7 @@ use gtk::gio::prelude::*;
 use gtk::glib;
 
 use crate::config;
-use crate::file_verifier;
+use crate::services::file_verifier;
 use crate::model;
 use crate::types::ChatId;
 use crate::types::SecretChatId;

@@ -27,7 +27,7 @@ use glib::subclass::Signal;
 use gtk::glib;
 
 use crate::model;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::utils;
 
 /// Debounce between the last keystroke and the `getInlineQueryResults` request.

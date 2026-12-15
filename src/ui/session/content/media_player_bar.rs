@@ -10,11 +10,11 @@ use glib::subclass::Signal;
 use gtk::gdk;
 use gtk::glib;
 
-use crate::media_playback;
-use crate::media_playback::MediaKind;
-use crate::media_playback::MediaPlaybackService;
-use crate::media_playback::PlaybackSnapshot;
-use crate::media_playback::PlaybackSubscription;
+use crate::services::media_playback;
+use crate::services::media_playback::MediaKind;
+use crate::services::media_playback::MediaPlaybackService;
+use crate::services::media_playback::PlaybackSnapshot;
+use crate::services::media_playback::PlaybackSubscription;
 
 mod imp {
     use super::*;

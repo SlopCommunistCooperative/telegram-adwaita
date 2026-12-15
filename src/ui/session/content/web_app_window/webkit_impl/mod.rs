@@ -29,7 +29,7 @@ use crate::ui::session::content::web_app_bridge::Rgb;
 use crate::ui::session::content::web_app_bridge::ThemePalette;
 use crate::ui::session::content::web_app_bridge::WindowColors;
 use crate::utils;
-use crate::web_app_storage::WebAppStorage;
+use crate::services::web_app_storage::WebAppStorage;
 
 
 mod bridge_dispatch;
@@ -185,7 +185,7 @@ async fn resolve(request: &WebAppRequest, source: LaunchSource) -> Result<Resolv
 const ACCEPTED_FILE: &str = "accepted";
 
 fn bot_data_dir(session_key: &str, bot_user_id: i64) -> std::path::PathBuf {
-    let key = crate::web_app_storage::sanitize_path_component(session_key);
+    let key = crate::services::web_app_storage::sanitize_path_component(session_key);
     utils::data_dir()
         .join("webapps")
         .join(key)
@@ -266,7 +266,7 @@ pub(super) fn launch_impl(parent: &gtk::Widget, request: WebAppRequest, source: 
 fn network_session(session_key: &str, bot_user_id: i64) -> webkit6::NetworkSession {
     let map_key = format!(
         "{}:{}",
-        crate::web_app_storage::sanitize_path_component(session_key),
+        crate::services::web_app_storage::sanitize_path_component(session_key),
         bot_user_id
     );
 

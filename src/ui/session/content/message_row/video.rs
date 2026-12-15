@@ -13,7 +13,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::ui;
 use crate::ui::session::content::media_viewer::MediaViewer;
 use crate::ui::MessageBaseExt;

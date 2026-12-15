@@ -3,26 +3,19 @@
 #![allow(clippy::format_push_string)]
 
 mod application;
-mod automation;
 mod ui;
 #[rustfmt::skip]
 #[allow(clippy::all)]
 mod config;
 mod expressions;
-mod file_verifier;
 mod i18n;
-mod link_handler;
-mod media_playback;
 mod model;
+mod services;
 #[cfg(feature = "showcase")]
 mod showcase;
 mod strings;
-mod texture_cache;
-mod tgs_renderer;
 mod types;
 mod utils;
-mod voice_recorder;
-mod web_app_storage;
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;

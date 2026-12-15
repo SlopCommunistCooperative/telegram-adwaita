@@ -9,7 +9,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use crate::model;
-use crate::texture_cache;
+use crate::services::texture_cache;
 use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;

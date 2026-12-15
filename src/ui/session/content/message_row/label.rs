@@ -177,7 +177,7 @@ impl MessageLabel {
 
         match session {
             Some(session) => {
-                crate::link_handler::open_url(self, &session, uri.to_owned());
+                crate::services::link_handler::open_url(self, &session, uri.to_owned());
                 glib::Propagation::Stop
             }
             None => glib::Propagation::Proceed,
