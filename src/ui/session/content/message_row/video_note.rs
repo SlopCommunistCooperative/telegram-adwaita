@@ -203,6 +203,16 @@ impl ui::MessageBaseExt for MessageVideoNote {
 }
 
 impl MessageVideoNote {
+    /// Pauses playback, disconnects signal handlers, and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        self.pause_media();
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+    }
+
     pub(crate) fn pause_media(&self) {
         self.clear_media();
         self.update_controls_state();

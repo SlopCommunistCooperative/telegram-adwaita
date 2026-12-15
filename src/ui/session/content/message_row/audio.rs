@@ -162,6 +162,19 @@ impl ui::MessageBaseExt for MessageAudio {
 }
 
 impl MessageAudio {
+    /// Pauses playback, disconnects signal handlers, and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        self.pause_media();
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        if let Some(bubble) = imp.message_bubble.borrow().as_ref() {
+            bubble.unbind();
+        }
+    }
+
     /// Detaches widget playback listeners when recycled/unbound.
     /// Audio playback itself continues in `MediaPlaybackService` so the top mini-player stays active.
     pub(crate) fn pause_media(&self) {

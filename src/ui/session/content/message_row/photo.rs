@@ -157,6 +157,16 @@ impl ui::MessageBaseExt for MessagePhoto {
 }
 
 impl MessagePhoto {
+    /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        imp.message_bubble.unbind();
+    }
+
     fn target_max_size(&self) -> u32 {
         PHOTO_BASE_MAX_SIZE * (self.scale_factor().clamp(1, 3) as u32)
     }

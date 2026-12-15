@@ -104,6 +104,16 @@ impl MessageSticker {
     pub(crate) fn pause_media(&self) {
         self.imp().sticker.pause_animation();
     }
+
+    /// Pauses animation and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        self.pause_media();
+        let imp = self.imp();
+        imp.message.set(None);
+        if let Some(reply) = imp.reply_widget.borrow().as_ref() {
+            reply.bind_message(None);
+        }
+    }
 }
 
 impl ui::MessageBaseExt for MessageSticker {

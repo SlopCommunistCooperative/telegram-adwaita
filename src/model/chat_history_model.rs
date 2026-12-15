@@ -337,10 +337,66 @@ impl HistoryEntry for model::ChatHistoryItem {
     }
 }
 
+fn entry_id_bounds<E: HistoryEntry>(entry: &E) -> Option<(i64, i64)> {
+    if let Some(msg) = entry.as_message() {
+        let id = msg.id();
+        Some((id, id))
+    } else if let Some(msgs) = entry.as_album() {
+        let first = msgs.first()?.id();
+        let last = msgs.last()?.id();
+        Some((first.min(last), first.max(last)))
+    } else {
+        None
+    }
+}
+
 fn find_position_by_id<E: HistoryEntry>(list: &VecDeque<E>, message_id: i64) -> Option<u32> {
-    list.iter()
-        .position(|item| item.contains_message_id(message_id))
-        .map(|idx| idx as u32)
+    let mut lo = 0usize;
+    let mut hi = list.len();
+
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if let Some((min_id, max_id)) = entry_id_bounds(&list[mid]) {
+            if message_id > max_id {
+                hi = mid;
+            } else if message_id < min_id {
+                lo = mid + 1;
+            } else if list[mid].contains_message_id(message_id) {
+                return Some(mid as u32);
+            } else {
+                return None;
+            }
+        } else if let Some(probe) = (mid + 1..hi).find(|&i| entry_id_bounds(&list[i]).is_some()) {
+            let (min_id, max_id) = entry_id_bounds(&list[probe]).unwrap();
+            if message_id > max_id {
+                hi = mid;
+            } else if message_id < min_id {
+                lo = probe + 1;
+            } else if list[probe].contains_message_id(message_id) {
+                return Some(probe as u32);
+            } else {
+                return None;
+            }
+        } else if let Some(probe) = (lo..mid)
+            .rev()
+            .find(|&i| entry_id_bounds(&list[i]).is_some())
+        {
+            let (min_id, max_id) = entry_id_bounds(&list[probe]).unwrap();
+            if message_id > max_id {
+                hi = probe;
+            } else if message_id < min_id {
+                lo = mid + 1;
+            } else if list[probe].contains_message_id(message_id) {
+                return Some(probe as u32);
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+
+    None
 }
 
 fn oldest_message_id_in<E: HistoryEntry>(list: &VecDeque<E>) -> Option<i64> {

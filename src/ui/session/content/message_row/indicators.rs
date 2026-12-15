@@ -303,10 +303,14 @@ impl MessageIndicators {
             .unwrap_or_default();
 
         let icon = &self.imp().deleted_icon;
-        icon.set_visible(deleted_at != 0);
+        if deleted_at == 0 {
+            icon.set_visible(false);
+            icon.set_tooltip_text(None);
+            return;
+        }
+        icon.set_visible(true);
         let tooltip = glib::DateTime::from_unix_utc(deleted_at)
             .ok()
-            .filter(|_| deleted_at != 0)
             .and_then(|t| t.to_local().ok())
             .and_then(|t| t.format(&gettext("%x %l:%M %p")).ok())
             .map(|time| {

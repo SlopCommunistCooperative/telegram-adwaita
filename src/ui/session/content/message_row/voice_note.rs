@@ -156,6 +156,19 @@ impl ui::MessageBaseExt for MessageVoiceNote {
 }
 
 impl MessageVoiceNote {
+    /// Pauses playback, disconnects signal handlers, and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        self.pause_media();
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        if let Some(bubble) = imp.message_bubble.borrow().as_ref() {
+            bubble.unbind();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
         decode_waveform_bars(base64_waveform, target_bars)
@@ -325,7 +338,7 @@ impl MessageVoiceNote {
             return;
         };
 
-        let caption_markup = utils::parse_formatted_text(data.caption);
+        let caption_markup = message.formatted_markup();
         if let Some(bubble) = imp.message_bubble.borrow().as_ref() {
             bubble.set_label(caption_markup);
         }

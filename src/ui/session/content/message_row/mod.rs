@@ -202,15 +202,21 @@ impl Row {
     /// Called when the enclosing `ChatHistoryRow` is unbound from a `GtkListItem`.
     pub(crate) fn unbind(&self) {
         self.pause_media();
-        if let Some(album) = self
-            .imp()
+        let imp = self.imp();
+        if let Some(content) = imp.content.borrow().as_ref() {
+            unbind_content_widget(content);
+        }
+        if let Some(album) = imp
             .content_pool
             .borrow()
             .get(&TypeId::of::<ui::MessageAlbum>())
-            .and_then(|w| w.downcast_ref::<ui::MessageAlbum>())
         {
-            album.unbind();
+            unbind_content_widget(album);
         }
+        if let Some(avatar) = imp.avatar.borrow().as_ref() {
+            avatar.set_item(None);
+        }
+        imp.message.replace(None);
     }
 
     /// Lazily fetches TDLib message properties only when the user actually opens
@@ -767,7 +773,7 @@ impl Row {
         }
 
         if let Some(old_content) = content_ref.as_ref() {
-            pause_content_widget(old_content);
+            unbind_content_widget(old_content);
             old_content.set_visible(false);
         }
 
@@ -802,6 +808,40 @@ fn primary_message_from_object(obj: &glib::Object) -> Option<model::Message> {
         item.message().cloned()
     } else {
         None
+    }
+}
+
+fn unbind_content_widget(widget: &gtk::Widget) {
+    if let Some(video) = widget.downcast_ref::<ui::MessageVideo>() {
+        video.pause_media();
+    } else if let Some(text) = widget.downcast_ref::<ui::MessageText>() {
+        text.unbind();
+    } else if let Some(photo) = widget.downcast_ref::<ui::MessagePhoto>() {
+        photo.unbind();
+    } else if let Some(voice) = widget.downcast_ref::<ui::MessageVoiceNote>() {
+        voice.unbind();
+    } else if let Some(vnote) = widget.downcast_ref::<ui::MessageVideoNote>() {
+        vnote.unbind();
+    } else if let Some(audio) = widget.downcast_ref::<ui::MessageAudio>() {
+        audio.unbind();
+    } else if let Some(poll) = widget.downcast_ref::<ui::MessagePoll>() {
+        poll.unbind();
+    } else if let Some(checklist) = widget.downcast_ref::<ui::MessageChecklist>() {
+        checklist.unbind();
+    } else if let Some(contact) = widget.downcast_ref::<ui::MessageContact>() {
+        contact.unbind();
+    } else if let Some(dice) = widget.downcast_ref::<ui::MessageDice>() {
+        dice.unbind();
+    } else if let Some(document) = widget.downcast_ref::<ui::MessageDocument>() {
+        document.unbind();
+    } else if let Some(location) = widget.downcast_ref::<ui::MessageLocation>() {
+        location.unbind();
+    } else if let Some(venue) = widget.downcast_ref::<ui::MessageVenue>() {
+        venue.unbind();
+    } else if let Some(sticker) = widget.downcast_ref::<ui::MessageSticker>() {
+        sticker.unbind();
+    } else if let Some(album) = widget.downcast_ref::<ui::MessageAlbum>() {
+        album.unbind();
     }
 }
 

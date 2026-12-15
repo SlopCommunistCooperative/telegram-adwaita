@@ -133,6 +133,20 @@ impl ui::MessageBaseExt for MessageChecklist {
 }
 
 impl MessageChecklist {
+    /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) =
+            (imp.message.upgrade(), imp.content_handler.take())
+        {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        if let Some(bubble) = imp.bubble.borrow().as_ref() {
+            bubble.unbind();
+        }
+    }
+
     fn build_ui(&self) {
         let imp = self.imp();
 
@@ -180,8 +194,9 @@ impl MessageChecklist {
         let list = data.list;
         let imp = self.imp();
 
+        let (title_markup, task_markups) = message.checklist_markups().unwrap_or_default();
+
         if let Some(title_label) = imp.title_label.borrow().clone() {
-            let title_markup = utils::parse_formatted_text(list.title);
             if title_markup.is_empty() {
                 title_label.set_visible(false);
             } else {
@@ -214,7 +229,7 @@ impl MessageChecklist {
                 row.task_id.set(task.id);
                 row.updating.set(true);
                 let is_done = task.completion_date > 0 || task.completed_by.is_some();
-                let markup = utils::parse_formatted_text(task.text.clone());
+                let markup = task_markups.get(idx).map(String::as_str).unwrap_or("");
                 drop(pool);
 
                 check_button.set_active(is_done);
@@ -223,7 +238,7 @@ impl MessageChecklist {
                     label.set_markup(&format!("<s>{markup}</s>"));
                     label.add_css_class("dim-label");
                 } else {
-                    label.set_markup(&markup);
+                    label.set_markup(markup);
                     label.remove_css_class("dim-label");
                 }
                 check_button.set_visible(true);
@@ -443,6 +458,20 @@ impl ui::MessageBaseExt for MessageContact {
 }
 
 impl MessageContact {
+    /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) =
+            (imp.message.upgrade(), imp.content_handler.take())
+        {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        if let Some(bubble) = imp.bubble.borrow().as_ref() {
+            bubble.unbind();
+        }
+    }
+
     fn build_ui(&self) {
         let imp = self.imp();
 
@@ -676,6 +705,20 @@ impl ui::MessageBaseExt for MessageDice {
 }
 
 impl MessageDice {
+    /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) =
+            (imp.message.upgrade(), imp.content_handler.take())
+        {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        if let Some(bubble) = imp.bubble.borrow().as_ref() {
+            bubble.unbind();
+        }
+    }
+
     fn build_ui(&self) {
         let imp = self.imp();
 
