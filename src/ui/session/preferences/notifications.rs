@@ -4,10 +4,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
-use gtk::gio;
 use gtk::glib;
 
-use super::PreferencesDialog;
+use super::{form_kit, PreferencesDialog};
 use crate::model;
 use crate::utils;
 
@@ -42,10 +41,7 @@ fn build_desktop_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
             "Display system notifications for incoming messages and calls",
         ))
         .build();
-    settings
-        .bind("notifications-enabled", &enabled_row, "active")
-        .flags(gio::SettingsBindFlags::DEFAULT)
-        .build();
+    form_kit::bind_gsettings_switch(&settings, "notifications-enabled", &enabled_row);
 
     let preview_row = adw::SwitchRow::builder()
         .title(gettext("Show Message Preview"))
@@ -53,10 +49,7 @@ fn build_desktop_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
             "Include sender and message text in desktop notifications",
         ))
         .build();
-    settings
-        .bind("notifications-show-preview", &preview_row, "active")
-        .flags(gio::SettingsBindFlags::DEFAULT)
-        .build();
+    form_kit::bind_gsettings_switch(&settings, "notifications-show-preview", &preview_row);
     enabled_row
         .bind_property("active", &preview_row, "sensitive")
         .sync_create()
@@ -68,10 +61,7 @@ fn build_desktop_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
             "Count unread messages from muted chats in badge totals",
         ))
         .build();
-    settings
-        .bind("unread-badge-include-muted", &unread_muted_row, "active")
-        .flags(gio::SettingsBindFlags::DEFAULT)
-        .build();
+    form_kit::bind_gsettings_switch(&settings, "unread-badge-include-muted", &unread_muted_row);
 
     group.add(&enabled_row);
     group.add(&preview_row);
@@ -167,58 +157,45 @@ fn build_reset_group(
 }
 
 fn confirm_reset_all(dialog: &PreferencesDialog, scope_controls: &[ScopeControls]) {
-    let alert = adw::AlertDialog::builder()
-        .heading(gettext("Reset All Notifications?"))
-        .body(gettext(
-            "This will reset all Telegram notification settings, including all custom chat exceptions, back to their default values.",
-        ))
-        .build();
-
-    alert.add_response("cancel", &gettext("Cancel"));
-    alert.add_response("reset", &gettext("Reset"));
-    alert.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
-    alert.set_default_response(Some("cancel"));
-    alert.set_close_response("cancel");
-
     let controls = scope_controls.to_vec();
-    alert.connect_response(
-        Some("reset"),
-        clone!(
-            #[weak]
-            dialog,
-            move |_, _| {
-                let Some(client_id) = dialog.client_id() else {
-                    return;
-                };
-                let controls = controls.clone();
-                utils::spawn(clone!(
-                    #[weak]
-                    dialog,
-                    async move {
-                        match model::SettingsDomain::new(client_id)
-                            .reset_all_notification_settings()
-                            .await
-                        {
-                            Ok(()) => {
-                                for scope in &controls {
-                                    scope.load(&dialog);
-                                }
-                                dialog.show_toast(&gettext("All notification settings reset"));
-                            }
-                            Err(err) => {
-                                dialog.show_error_toast(
-                                    &gettext("Failed to reset notification settings"),
-                                    &err,
-                                );
-                            }
-                        }
-                    }
-                ));
+    utils::spawn(clone!(
+        #[weak]
+        dialog,
+        async move {
+            let confirmed = form_kit::confirm_destructive(
+                &dialog,
+                &gettext("Reset All Notifications?"),
+                &gettext(
+                    "This will reset all Telegram notification settings, including all custom chat exceptions, back to their default values.",
+                ),
+                &gettext("Reset"),
+            )
+            .await;
+            if !confirmed {
+                return;
             }
-        ),
-    );
-
-    alert.present(Some(dialog));
+            let Some(client_id) = dialog.client_id() else {
+                return;
+            };
+            match model::SettingsDomain::new(client_id)
+                .reset_all_notification_settings()
+                .await
+            {
+                Ok(()) => {
+                    for scope in &controls {
+                        scope.load(&dialog);
+                    }
+                    dialog.show_toast(&gettext("All notification settings reset"));
+                }
+                Err(err) => {
+                    dialog.show_error_toast(
+                        &gettext("Failed to reset notification settings"),
+                        &err,
+                    );
+                }
+            }
+        }
+    ));
 }
 
 fn open_exceptions_subpage(dialog: &PreferencesDialog) {

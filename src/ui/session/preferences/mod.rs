@@ -2,6 +2,7 @@ mod account;
 mod appearance;
 mod data;
 mod folders;
+mod form_kit;
 mod notifications;
 mod privacy;
 mod proxy;

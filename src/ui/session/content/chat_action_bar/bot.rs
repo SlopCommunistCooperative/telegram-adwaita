@@ -16,6 +16,7 @@ use super::InlineQueryCallback;
 use super::InlineQueryCallbackFn;
 use crate::i18n::gettext_f;
 use crate::model;
+use crate::ui;
 use crate::utils;
 
 impl ChatActionBar {
@@ -578,5 +579,68 @@ impl ChatActionBar {
                 reply_keyboard::handle_keyboard_button(&obj, message_id, button).await;
             }
         ));
+    }
+
+    /// The message entry, e.g. to observe or edit the text being composed.
+    pub(crate) fn message_entry(&self) -> ui::MessageEntry {
+        self.imp().message_entry.get()
+    }
+
+    /// Replaces the content of the message entry with `text`, focuses it and moves
+    /// the cursor to the end. Used e.g. for "switch inline" buttons (`@bot query`).
+    pub(crate) fn prefill_text(&self, text: &str) {
+        let entry = self.message_entry();
+        entry.set_formatted_text(Some(model::BoxedFormattedText(tdlib::types::FormattedText {
+            text: text.to_owned(),
+            entities: vec![],
+        })));
+        entry.grab_focus();
+    }
+
+    /// Clears the message entry and resets any active reply/edit state back to Composing.
+    pub(crate) fn clear_entry_and_reply(&self) {
+        self.reset();
+    }
+
+    /// Sends `text` as a plain text message (no markdown parsing).
+    pub(crate) async fn send_plain_text(&self, text: String) -> Result<(), tdlib::types::Error> {
+        self.send_content(tdlib::enums::InputMessageContent::InputMessageText(
+            tdlib::types::InputMessageText {
+                text: tdlib::types::FormattedText {
+                    text,
+                    entities: vec![],
+                },
+                link_preview_options: None,
+                clear_draft: false,
+            },
+        ))
+        .await
+    }
+
+    /// Sends arbitrary message content to the current chat/topic, honoring the reply state.
+    pub(crate) async fn send_content(
+        &self,
+        content: tdlib::enums::InputMessageContent,
+    ) -> Result<(), tdlib::types::Error> {
+        let Some(chat) = self.chat() else {
+            return Err(tdlib::types::Error {
+                code: -1,
+                message: "No chat is opened".into(),
+            });
+        };
+        let target_chat_id = chat.id();
+        let target_topic_id = self.imp().topic_id.borrow().clone();
+        let reply_to = self.current_reply_to();
+
+        chat.send_message(target_topic_id.clone(), reply_to, content)
+            .await?;
+
+        if self.chat().map(|c| c.id()) == Some(target_chat_id)
+            && *self.imp().topic_id.borrow() == target_topic_id
+            && matches!(self.imp().state.get(), ChatActionBarState::Replying(_))
+        {
+            self.set_state(ChatActionBarState::Composing);
+        }
+        Ok(())
     }
 }
