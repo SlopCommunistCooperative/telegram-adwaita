@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to **Telegram Adwaita**! We are currently focused on the **Clean-Core Reboot v2** — refactoring the core into a headless Rust Cargo Workspace (`tg-foundation`, `tg-transport`, `tg-storage`, `tg-core`, `tg-media`, `tg-webapp`) behind a thin GTK 4 / Libadwaita `gio::ListStore` shell.
 
+Have a question, idea, or want to coordinate before opening a PR? Jump into **[GitHub Discussions](https://github.com/mrcook1e-ai/telegram-adwaita/discussions)**!
+
 ## Quick Dev Loop
 
 ```shell

@@ -9,10 +9,20 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/mrcook1e-ai/telegram-adwaita/discussions">
+    <img src="https://img.shields.io/github/discussions/mrcook1e-ai/telegram-adwaita?style=for-the-badge&logo=github&label=Join%20Discussions" alt="GitHub Discussions"/>
+  </a>
+  <a href="https://github.com/mrcook1e-ai/telegram-adwaita/issues">
+    <img src="https://img.shields.io/github/issues/mrcook1e-ai/telegram-adwaita?style=for-the-badge&logo=github" alt="GitHub Issues"/>
+  </a>
+</p>
+
+<p align="center">
   <a href="#features">Features</a> •
   <a href="#screenshots--animations">Screenshots</a> •
   <a href="#architecture-v2">Architecture v2</a> •
   <a href="#build--run">Build &amp; Run</a> •
+  <a href="#community--feedback">Discussions</a> •
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -27,6 +37,9 @@
 **Telegram Adwaita** is an actively modernized fork of [Paper Plane](https://github.com/paper-plane-developers/paper-plane) targeting **GTK 4 (`0.11`)**, **Libadwaita (`0.9` / 1.8+)**, **WebKitGTK 6.0 (`webkit6`)**, and **TDLib `1.8.61` (Layer 222)** on Linux/Wayland.
 
 The goal is **90–120 FPS smooth native scrolling** with full **Telegram Desktop feature parity** — zero Electron, zero Qt bloat, pure Rust + GTK4.
+
+> 💬 **Want to chat, share feedback, or ask for help?**
+> Join our **[GitHub Discussions](https://github.com/mrcook1e-ai/telegram-adwaita/discussions)** (start in the **[Welcome & Feedback thread](https://github.com/mrcook1e-ai/telegram-adwaita/discussions/1)**)! We'd love to hear how it runs on your distro, what bugs you hit, or what you want to see next.
 
 ---
 
@@ -171,6 +184,16 @@ or at runtime via environment variables:
 ```shell
 TELEGRAM_API_ID=ID TELEGRAM_API_HASH=HASH ./_build/src/telegram-adwaita
 ```
+
+---
+
+## Community & Feedback
+
+We want to hear from people actually using and testing Telegram Adwaita on Linux:
+
+- **[GitHub Discussions](https://github.com/mrcook1e-ai/telegram-adwaita/discussions)** — General chat, distro/Wayland reports, build Q&A, feature ideas, and Clean-Core v2 architecture talk. Say hi in the **[Welcome thread](https://github.com/mrcook1e-ai/telegram-adwaita/discussions/1)**!
+- **[GitHub Issues](https://github.com/mrcook1e-ai/telegram-adwaita/issues)** — Reproducible bug reports and crash logs.
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Pick up a Clean-Core v2 slice or open a PR.
 
 ---
 

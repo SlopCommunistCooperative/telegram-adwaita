@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 💬 Community Chat & Feedback (GitHub Discussions)
+    url: https://github.com/mrcook1e-ai/telegram-adwaita/discussions/1
+    about: Say hi, share distro/Wayland feedback, or talk about Clean-Core v2
+  - name: ❓ Build Help & Q&A
+    url: https://github.com/mrcook1e-ai/telegram-adwaita/discussions/categories/q-a
+    about: Ask questions about building, Meson/TDLib setup, or usage
+  - name: 💡 Feature Ideas
+    url: https://github.com/mrcook1e-ai/telegram-adwaita/discussions/categories/ideas
+    about: Propose new features or UX improvements
