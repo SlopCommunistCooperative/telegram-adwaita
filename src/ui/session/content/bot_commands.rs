@@ -185,10 +185,12 @@ impl CommandList {
 
         // Keep the selected row visible.
         let adjustment = self.scrolled.vadjustment();
-        let allocation = row.allocation();
+        let Some(bounds) = row.compute_bounds(&self.list) else {
+            return;
+        };
         let (top, bottom) = (
-            allocation.y() as f64,
-            (allocation.y() + allocation.height()) as f64,
+            bounds.y() as f64,
+            (bounds.y() + bounds.height()) as f64,
         );
         if top < adjustment.value() {
             adjustment.set_value(top);

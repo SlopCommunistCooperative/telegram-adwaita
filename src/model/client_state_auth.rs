@@ -109,7 +109,10 @@ impl ClientStateAuth {
             WaitRegistration(registration) => {
                 model::ClientStateAuthRegistration::new(self, registration).upcast()
             }
-            other => unreachable!("Unsupported state during auth: {other:?}"),
+            other => {
+                log::warn!("Unsupported state during auth: {other:?}");
+                return;
+            }
         }));
     }
 }

@@ -399,18 +399,19 @@ impl Row {
             gettext("Do you want to delete this message?")
         };
 
-        let dialog = adw::MessageDialog::builder()
+        let dialog = adw::AlertDialog::builder()
             .heading(gettext("Confirm Message Deletion"))
             .body_use_markup(true)
             .body(message)
-            .transient_for(&window)
+            .default_response("no")
+            .close_response("no")
             .build();
 
         dialog.add_responses(&[("no", &gettext("_No")), ("yes", &gettext("_Yes"))]);
-        dialog.set_default_response(Some("no"));
         dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
         dialog.choose(
+            Some(&window),
             gio::Cancellable::NONE,
             clone!(
                 #[weak(rename_to = obj)]

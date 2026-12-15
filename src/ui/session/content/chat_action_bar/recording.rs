@@ -12,9 +12,8 @@ use super::ChatActionBar;
 use super::ChatActionBarState;
 use crate::services::media_playback;
 use crate::services::media_playback::MediaPlaybackService;
-use crate::model;
-use crate::utils;
 use crate::services::voice_recorder::VoiceRecorder;
+use crate::utils;
 
 impl ChatActionBar {
     pub(super) fn stop_recording_timer(&self) {

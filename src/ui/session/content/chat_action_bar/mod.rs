@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 use anyhow::anyhow;
 use gettextrs::gettext;
 use glib::clone;
-use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
@@ -22,8 +21,6 @@ use super::bot_commands;
 use super::reply_keyboard;
 use crate::expressions;
 use crate::i18n::gettext_f;
-use crate::services::media_playback;
-use crate::services::media_playback::MediaPlaybackService;
 use crate::model;
 use crate::strings;
 use crate::types::MessageId;
@@ -34,8 +31,10 @@ use crate::services::voice_recorder::VoiceRecorder;
 const PHOTO_MIME_TYPES: &[&str] = &["image/png", "image/jpeg"];
 
 /// Callback invoked with the current plain text of the message entry on every change.
+pub(super) type InlineQueryCallbackFn = dyn Fn(&ChatActionBar, &str);
+
 #[derive(Clone)]
-struct InlineQueryCallback(pub(super) Rc<dyn Fn(&ChatActionBar, &str)>);
+struct InlineQueryCallback(pub(super) Rc<InlineQueryCallbackFn>);
 
 impl fmt::Debug for InlineQueryCallback {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -97,6 +97,7 @@ impl User {
 
     /// The placeholder to show in the message entry while typing an inline query
     /// to this bot, if the bot supports inline mode and defines one.
+    #[allow(dead_code)]
     pub(crate) fn bot_inline_placeholder(&self) -> Option<String> {
         match &self.imp().user_type.borrow().0 {
             tdlib::enums::UserType::Bot(bot) if bot.is_inline => {

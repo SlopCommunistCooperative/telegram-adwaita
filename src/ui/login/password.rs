@@ -230,22 +230,23 @@ impl Password {
     }
 
     pub(crate) fn delete_account(&self) {
-        let dialog = adw::MessageDialog::builder()
+        let dialog = adw::AlertDialog::builder()
             .heading(gettext("Warning"))
             .body(gettext(
                 "You will lose all your chats and messages, along with any media and files you shared!\n\nDo you want to delete your account?",
             ))
-            .transient_for(self.root().unwrap().downcast_ref::<gtk::Window>().unwrap())
+            .default_response("cancel")
+            .close_response("cancel")
             .build();
 
         dialog.add_responses(&[
             ("cancel", &gettext("_Cancel")),
             ("delete", &gettext("_Delete Account")),
         ]);
-        dialog.set_default_response(Some("cancel"));
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
 
         dialog.choose(
+            Some(self),
             gio::Cancellable::NONE,
             clone!(
                 #[weak(rename_to = obj)]
@@ -323,18 +324,19 @@ impl Password {
     }
 
     pub(crate) fn show_no_email_access_dialog(&self) {
-        let dialog = adw::MessageDialog::builder()
+        let dialog = adw::AlertDialog::builder()
             .heading(gettext("Sorry"))
             .body(gettext(
                 "If you can't restore access to the e-mail, your remaining options are either to remember your password or to delete and then recreate your account.",
             ))
-            .transient_for(self.root().unwrap().downcast_ref::<gtk::Window>().unwrap())
+            .default_response("ok")
+            .close_response("ok")
             .build();
 
         dialog.add_responses(&[("ok", &gettext("_OK"))]);
-        dialog.set_default_response(Some("ok"));
 
         dialog.choose(
+            Some(self),
             gio::Cancellable::NONE,
             clone!(
                 #[weak(rename_to = obj)]

@@ -14,7 +14,6 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::graphene;
 

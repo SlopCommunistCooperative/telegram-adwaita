@@ -21,21 +21,13 @@ const MAX_CACHED_STICKERS: usize = 4096;
 const MAX_MISSING_IDS: usize = 1024;
 const BATCH_CHUNK_SIZE: usize = 100;
 
+#[derive(Default)]
 struct PendingBatch {
     ids: Vec<i64>,
     seen: HashSet<i64>,
     scheduled: bool,
 }
 
-impl Default for PendingBatch {
-    fn default() -> Self {
-        Self {
-            ids: Vec::new(),
-            seen: HashSet::new(),
-            scheduled: false,
-        }
-    }
-}
 
 #[derive(Default)]
 struct CustomEmojiCacheState {
@@ -204,6 +196,7 @@ impl CustomEmojiCache {
 
     /// Prefetches a batch of custom emoji IDs into the cache, deduplicating against already cached
     /// or in-flight entries and coalescing all lookups into a single batched RPC.
+    #[allow(dead_code)]
     pub(crate) async fn fetch_batch(
         session: &model::ClientStateSession,
         custom_emoji_ids: Vec<i64>,
@@ -514,6 +507,7 @@ fn apply_small_emoji_attrs(label: &gtk::Label, icon_size: i32) {
 }
 
 impl CustomEmojiIcon {
+    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         glib::Object::new()
     }
@@ -535,6 +529,7 @@ impl CustomEmojiIcon {
         self.set_child(None);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pause_animation(&self) {
         self.pause_tgs();
     }
@@ -900,7 +895,8 @@ mod badge_imp {
 
     impl WidgetImpl for EmojiStatusBadge {}
 
-    impl EmojiStatusBadge {
+    #[allow(dead_code)]
+impl EmojiStatusBadge {
         fn set_size(&self, size: i32) {
             let size = size.max(12);
             self.size.set(size);
@@ -919,6 +915,7 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+#[allow(dead_code)]
 impl EmojiStatusBadge {
     pub(crate) fn new() -> Self {
         glib::Object::new()

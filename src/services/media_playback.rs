@@ -157,6 +157,7 @@ impl PlaybackState {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn toggle_play_pause(&mut self) -> Option<bool> {
         if self.track.is_some() {
             self.is_playing = !self.is_playing;
@@ -191,6 +192,7 @@ impl PlaybackState {
         self.playback_rate
     }
 
+    #[allow(dead_code)]
     pub(crate) fn playback_rate(&self) -> f64 {
         self.playback_rate
     }
@@ -224,7 +226,8 @@ impl PlaybackState {
 }
 
 type ListenerCallback = Rc<dyn Fn(&PlaybackSnapshot)>;
-type AutoAdvanceCallback = Rc<dyn Fn(&MediaTrack) -> bool>;
+type AutoAdvanceFn = dyn Fn(&MediaTrack) -> bool;
+type AutoAdvanceCallback = Rc<AutoAdvanceFn>;
 
 struct ServiceInner {
     state: PlaybackState,
@@ -293,6 +296,7 @@ impl MediaPlaybackService {
         self.inner.borrow().state.snapshot()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn playback_rate(&self) -> f64 {
         self.inner.borrow().state.playback_rate()
     }
@@ -667,7 +671,7 @@ impl MediaPlaybackService {
     #[allow(dead_code)]
     pub(crate) fn set_auto_advance_callback(
         &self,
-        cb: Option<Box<dyn Fn(&MediaTrack) -> bool>>,
+        cb: Option<Box<AutoAdvanceFn>>,
     ) {
         self.inner.borrow_mut().auto_advance_cb = cb.map(Rc::from);
     }

@@ -156,25 +156,27 @@ impl Registration {
     fn show_tos_dialog(&self, user_needs_to_accept: bool) {
         let model = self.model_();
 
-        let dialog = adw::MessageDialog::builder()
+        let dialog = adw::AlertDialog::builder()
             .body_use_markup(true)
             .body(utils::parse_formatted_text(
                 model.data().0.terms_of_service.text,
             ))
-            .transient_for(self.root().unwrap().downcast_ref::<gtk::Window>().unwrap())
             .build();
 
         if user_needs_to_accept {
             dialog.set_heading(Some(&gettext("Do you accept the Terms of Service?")));
             dialog.add_responses(&[("no", &gettext("_No")), ("yes", &gettext("_Yes"))]);
             dialog.set_default_response(Some("no"));
+            dialog.set_close_response("no");
         } else {
             dialog.set_heading(Some(&gettext("Terms of Service")));
             dialog.add_response("ok", &gettext("_OK"));
             dialog.set_default_response(Some("ok"));
+            dialog.set_close_response("ok");
         }
 
         dialog.choose(
+            Some(self),
             gio::Cancellable::NONE,
             clone!(
                 #[weak(rename_to = obj)]

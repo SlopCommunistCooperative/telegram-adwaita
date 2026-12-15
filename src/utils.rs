@@ -3,7 +3,6 @@ use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use gettextrs::gettext;
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
@@ -143,6 +142,7 @@ fn entity_tags(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn convert_to_markup(text: String, entity: &tdlib::enums::TextEntityType) -> String {
     use tdlib::enums::TextEntityType::*;
 
@@ -488,22 +488,6 @@ pub(crate) fn unparent_children<W: IsA<gtk::Widget>>(widget: &W) {
     while let Some(child_) = child {
         child = child_.next_sibling();
         child_.unparent();
-    }
-}
-
-pub(crate) struct ChildIter(Option<gtk::Widget>);
-impl From<&gtk::Widget> for ChildIter {
-    fn from(widget: &gtk::Widget) -> Self {
-        Self(widget.first_child())
-    }
-}
-impl Iterator for ChildIter {
-    type Item = gtk::Widget;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let r = self.0.take();
-        self.0 = r.as_ref().and_then(|widget| widget.next_sibling());
-        r
     }
 }
 

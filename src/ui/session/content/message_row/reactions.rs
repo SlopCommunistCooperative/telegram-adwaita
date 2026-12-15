@@ -137,6 +137,7 @@ impl MessageReactionsBar {
         glib::Object::new()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn message(&self) -> Option<model::Message> {
         self.imp().message.upgrade()
     }
@@ -351,7 +352,7 @@ impl MessageReactionsBar {
                 let is_chosen = info.is_chosen;
                 drop(binding);
 
-                if let (Some(cid), Some(ref sess)) = (custom_emoji_id, session.as_ref()) {
+                if let (Some(cid), Some(sess)) = (custom_emoji_id, session.as_ref()) {
                     emoji_label.set_visible(false);
                     custom_icon.set_visible(true);
                     custom_icon.set_custom_emoji(cid, sess, Some("✨"));

@@ -1,5 +1,4 @@
 use serde_json::json;
-use serde_json::Map;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +135,7 @@ impl ThemePalette {
     }
 
     /// The `theme_params` object understood by the Mini App SDK.
-    pub(crate) fn to_json(&self) -> Value {
+    pub(crate) fn to_json(self) -> Value {
         json!({
             "bg_color": self.bg.hex(),
             "text_color": self.text.hex(),
@@ -162,7 +161,7 @@ impl ThemePalette {
     }
 
     /// TDLib `ThemeParameters` (colors as `0xRRGGBB` integers).
-    pub(crate) fn to_tdlib(&self) -> tdlib::types::ThemeParameters {
+    pub(crate) fn to_tdlib(self) -> tdlib::types::ThemeParameters {
         tdlib::types::ThemeParameters {
             background_color: self.bg.to_i32(),
             secondary_background_color: self.secondary_bg.to_i32(),
@@ -235,7 +234,7 @@ pub(crate) struct WindowColors {
 
 impl WindowColors {
     /// CSS for the window carrying the style class `class` (must be `[A-Za-z0-9_-]+`).
-    pub(crate) fn to_css(&self, class: &str) -> String {
+    pub(crate) fn to_css(self, class: &str) -> String {
         debug_assert!(class.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
 
         let mut css = String::new();

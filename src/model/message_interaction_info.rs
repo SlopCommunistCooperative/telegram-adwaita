@@ -101,6 +101,7 @@ impl MessageInteractionInfo {
         self.imp().reactions.borrow().clone()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn are_tags(&self) -> bool {
         self.imp().are_tags.get()
     }

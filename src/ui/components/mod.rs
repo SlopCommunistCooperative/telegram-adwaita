@@ -19,7 +19,6 @@ pub(crate) use self::avatar::Avatar;
 pub(crate) use self::avatar_map_marker::AvatarMapMarker;
 pub(crate) use self::avatar_with_selection::AvatarWithSelection;
 pub(crate) use self::circular_progress_bar::CircularProgressBar;
-pub(crate) use self::custom_emoji::CustomEmojiCache;
 pub(crate) use self::custom_emoji::CustomEmojiIcon;
 pub(crate) use self::custom_emoji::EmojiStatusBadge;
 pub(crate) use self::emoji_sticker_picker::show_sticker_set_dialog;

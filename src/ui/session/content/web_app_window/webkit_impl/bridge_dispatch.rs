@@ -12,7 +12,6 @@ use serde_json::Value;
 use webkit6::prelude::*;
 
 use super::current_palette;
-use super::current_theme_parameters;
 use super::open_uri_externally;
 use super::rgba;
 use super::WebAppWindow;

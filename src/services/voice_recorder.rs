@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::BufRead;
 use std::io::BufReader;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
@@ -44,7 +45,6 @@ pub(crate) enum VoiceRecorderError {
 pub(crate) struct RecordedVoiceNote {
     pub path: PathBuf,
     pub duration_secs: i32,
-    pub waveform: Vec<u8>,
     pub waveform_base64: String,
 }
 
@@ -141,7 +141,7 @@ impl VoiceRecorder {
         ))
     }
 
-    fn spawn_with_source(source: &str, output_path: &PathBuf) -> std::io::Result<Child> {
+    fn spawn_with_source(source: &str, output_path: &Path) -> std::io::Result<Child> {
         let location_arg = format!("location={}", output_path.display());
         Command::new("gst-launch-1.0")
             .env("LC_ALL", "C")
@@ -214,7 +214,6 @@ impl VoiceRecorder {
         Ok(RecordedVoiceNote {
             path: self.output_path.clone(),
             duration_secs,
-            waveform,
             waveform_base64,
         })
     }

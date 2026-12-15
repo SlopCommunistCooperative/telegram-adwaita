@@ -95,6 +95,7 @@ impl ChatHistoryItem {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn contains_message_id(&self, message_id: i64) -> bool {
         match self.type_() {
             ChatHistoryItemType::Message(message) => message.id() == message_id,
@@ -103,6 +104,7 @@ impl ChatHistoryItem {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn message_timestamp(&self) -> Option<glib::DateTime> {
         let message = self.message()?;
         glib::DateTime::from_unix_utc(message.date().into())

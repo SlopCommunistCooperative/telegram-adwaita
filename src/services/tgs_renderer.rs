@@ -517,9 +517,11 @@ struct FrameCacheKey {
     frame_idx: u32,
 }
 
+type AnimInFlightWaiters = Vec<Sender<Result<Arc<TgsAnimation>, String>>>;
+
 struct TgsCacheState {
     animations: ByteBoundedLru<AnimCacheKey, Arc<TgsAnimation>>,
-    anim_in_flight: HashMap<AnimCacheKey, Vec<Sender<Result<Arc<TgsAnimation>, String>>>>,
+    anim_in_flight: HashMap<AnimCacheKey, AnimInFlightWaiters>,
     first_frames: ByteBoundedLru<(i32, u32), gdk::Texture>,
     anim_frames: ByteBoundedLru<FrameCacheKey, gdk::Texture>,
     frame_in_flight: HashMap<FrameCacheKey, Vec<Sender<Result<gdk::Texture, String>>>>,

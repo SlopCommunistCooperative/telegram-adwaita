@@ -66,6 +66,7 @@ glib::wrapper! {
 }
 
 impl ForwardDialog {
+    #[allow(dead_code)]
     pub(crate) fn new(from_chat: &model::Chat, message_id: i64) -> Self {
         Self::new_multiple(from_chat, vec![message_id])
     }

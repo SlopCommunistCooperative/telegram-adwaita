@@ -239,6 +239,7 @@ impl PinnedMessageBar {
         self.notify("chat");
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pinned_message_id(&self) -> Option<i64> {
         self.imp().pinned_message_id.get()
     }

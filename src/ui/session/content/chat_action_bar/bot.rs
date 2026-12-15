@@ -13,6 +13,7 @@ use super::bot_commands;
 use super::ChatActionBar;
 use super::ChatActionBarState;
 use super::InlineQueryCallback;
+use super::InlineQueryCallbackFn;
 use crate::i18n::gettext_f;
 use crate::model;
 use crate::utils;
@@ -22,7 +23,7 @@ impl ChatActionBar {
     /// change (e.g. to detect `@bot query` inline queries).
     pub(crate) fn set_inline_query_callback(
         &self,
-        callback: Option<Box<dyn Fn(&ChatActionBar, &str)>>,
+        callback: Option<Box<InlineQueryCallbackFn>>,
     ) {
         self.imp()
             .inline_query_callback
@@ -31,6 +32,7 @@ impl ChatActionBar {
 
     /// Shows the prominent "Start" button for the current bot chat. The optional
     /// `parameter` (deep link payload) is passed to `send_bot_start_message`.
+    #[allow(dead_code)]
     pub(crate) fn show_bot_start(&self, parameter: Option<String>) {
         self.imp()
             .start_parameter

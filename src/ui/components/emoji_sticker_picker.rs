@@ -28,10 +28,13 @@ const PICKER_HEIGHT: i32 = 440;
 const MAX_RECENT_EMOJIS: usize = 32;
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum EmojiGridItem {
     TelegramSticker(tdlib::types::Sticker),
     StandardEmoji(String),
 }
+
+type ActiveGifPreview = Option<(gtk::MediaFile, glib::WeakRef<gtk::Picture>, Option<gdk::Texture>)>;
 
 mod imp {
     use super::*;
@@ -89,8 +92,7 @@ mod imp {
         pub(super) gifs_loaded: Cell<bool>,
         pub(super) gif_load_gen: Cell<u64>,
         /// At most ONE active hover-preview `MediaFile` in the entire GIF picker (prevents FD exhaustion).
-        pub(super) active_gif_preview:
-            RefCell<Option<(gtk::MediaFile, glib::WeakRef<gtk::Picture>, Option<gdk::Texture>)>>,
+        pub(super) active_gif_preview: RefCell<ActiveGifPreview>,
         pub(super) gif_hover_gen: Cell<u64>,
     }
 
@@ -185,6 +187,7 @@ impl EmojiStickerPicker {
         imp.gifs_loaded.set(false);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn set_active_tab(&self, tab_name: &str) {
         let stack = self.imp().view_stack.borrow().clone();
         if let Some(stack) = stack {
@@ -348,11 +351,10 @@ impl EmojiStickerPicker {
                     self.load_stickers_tab();
                 }
             }
-            Some("gifs") => {
-                if !self.imp().gifs_loaded.get() {
+            Some("gifs")
+                if !self.imp().gifs_loaded.get() => {
                     self.load_gifs_tab();
                 }
-            }
             _ => {}
         }
     }

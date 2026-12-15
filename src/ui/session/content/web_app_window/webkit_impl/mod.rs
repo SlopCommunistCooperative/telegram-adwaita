@@ -2,7 +2,6 @@ use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -12,22 +11,16 @@ use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 use serde_json::json;
-use serde_json::Value;
 use webkit6::prelude::*;
 
 use super::LaunchSource;
 use super::WebAppRequest;
 use crate::i18n::gettext_f;
 use crate::ui::session::content::web_app_bridge as bridge;
-use crate::ui::session::content::web_app_bridge::BridgeMessage;
-use crate::ui::session::content::web_app_bridge::ButtonPosition;
 use crate::ui::session::content::web_app_bridge::ButtonState;
 use crate::ui::session::content::web_app_bridge::ColorSpec;
-use crate::ui::session::content::web_app_bridge::NavigationDecision;
-use crate::ui::session::content::web_app_bridge::PopupButtonKind;
 use crate::ui::session::content::web_app_bridge::Rgb;
 use crate::ui::session::content::web_app_bridge::ThemePalette;
-use crate::ui::session::content::web_app_bridge::WindowColors;
 use crate::utils;
 use crate::services::web_app_storage::WebAppStorage;
 

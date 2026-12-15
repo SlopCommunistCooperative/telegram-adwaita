@@ -238,6 +238,7 @@ impl ChatSearchBar {
         &self.imp().search_bar
     }
 
+    #[allow(dead_code)]
     pub(crate) fn set_key_capture_widget(&self, widget: Option<&impl IsA<gtk::Widget>>) {
         self.imp().search_bar.set_key_capture_widget(widget);
     }

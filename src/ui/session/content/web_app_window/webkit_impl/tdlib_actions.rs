@@ -2,7 +2,6 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
-use gtk::gio;
 use gtk::glib;
 use serde_json::json;
 use serde_json::Value;

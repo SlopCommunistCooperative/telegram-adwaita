@@ -299,7 +299,7 @@ impl Application {
                         for i in (0..model.n_items()).rev() {
                             if let Some(item) = model.item(i).and_downcast::<model::ChatHistoryItem>() {
                                 if let Some(message) = item.message() {
-                                    let text = strings::message_content(&message)
+                                    let text = strings::message_content(message)
                                         .replace(['\t', '\n'], " ");
                                     out.push_str(&format!("message\t{}\t{}\n", message.id(), text));
                                     out.push_str(&format!(

@@ -83,6 +83,7 @@ glib::wrapper! {
 }
 
 impl ChatHistoryModel {
+    #[allow(dead_code)]
     pub(crate) fn new(chat: &model::Chat) -> Self {
         Self::new_with_topic(chat, None)
     }
@@ -248,10 +249,9 @@ trait HistoryEntry: Clone {
     fn message_timestamp(&self) -> Option<glib::DateTime> {
         let date = if let Some(msg) = self.as_message() {
             msg.date()
-        } else if let Some(msgs) = self.as_album() {
-            msgs.first()?.date()
         } else {
-            return None;
+            let msgs = self.as_album()?;
+            msgs.first()?.date()
         };
         glib::DateTime::from_unix_utc(date.into())
             .and_then(|t| t.to_local())
@@ -377,10 +377,10 @@ fn find_position_by_id<E: HistoryEntry>(list: &VecDeque<E>, message_id: i64) -> 
             } else {
                 return None;
             }
-        } else if let Some(probe) = (lo..mid)
+        } else {
+            let probe = (lo..mid)
             .rev()
-            .find(|&i| entry_id_bounds(&list[i]).is_some())
-        {
+            .find(|&i| entry_id_bounds(&list[i]).is_some())?;
             let (min_id, max_id) = entry_id_bounds(&list[probe]).unwrap();
             if message_id > max_id {
                 hi = probe;
@@ -391,8 +391,6 @@ fn find_position_by_id<E: HistoryEntry>(list: &VecDeque<E>, message_id: i64) -> 
             } else {
                 return None;
             }
-        } else {
-            return None;
         }
     }
 

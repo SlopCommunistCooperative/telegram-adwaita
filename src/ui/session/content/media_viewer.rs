@@ -26,6 +26,7 @@ enum ViewerMediaKind {
         file_id: i32,
         width: i32,
         height: i32,
+        #[allow(dead_code)]
         duration: i32,
         file_name: String,
         minithumbnail: Option<String>,

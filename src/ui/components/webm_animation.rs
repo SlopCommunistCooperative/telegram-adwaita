@@ -419,11 +419,7 @@ fn run_worker(
                         | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         Ok(WorkerCommand::Pause) => loop {
                             match commands.recv() {
-                                Ok(WorkerCommand::Resume) => {
-                                    previous_timestamp = None;
-                                    previous_presented = None;
-                                    break;
-                                }
+                                Ok(WorkerCommand::Resume) => break,
                                 Ok(WorkerCommand::Stop) | Err(_) => return,
                                 Ok(WorkerCommand::Pause) => {}
                             }

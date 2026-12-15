@@ -32,7 +32,6 @@ pub(crate) use self::chat_action_bar::ChatActionBar;
 pub(crate) use self::chat_history::ChatHistory;
 pub(crate) use self::chat_history_row::ChatHistoryRow;
 pub(crate) use self::chat_info::ChatInfoWindow;
-pub(crate) use self::choose_chats_dialog::ChooseChatsDialog;
 pub(crate) use self::event_row::EventRow;
 pub(crate) use self::forum_topics::message_topic_from_id;
 pub(crate) use self::forum_topics::ForumTopicsBar;

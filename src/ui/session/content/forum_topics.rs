@@ -305,6 +305,7 @@ impl ForumTopicsBar {
         (id > 0).then_some(id)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn selected_message_topic(&self) -> Option<tdlib::enums::MessageTopic> {
         message_topic_from_id(self.selected_topic_id())
     }

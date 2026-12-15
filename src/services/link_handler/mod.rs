@@ -17,12 +17,6 @@
 mod parser;
 mod router;
 
-pub(crate) use self::parser::is_telegram_link;
-pub(crate) use self::parser::normalize_telegram_url;
-pub(crate) use self::parser::parse_local_link;
-pub(crate) use self::parser::sanitize_external_url;
-pub(crate) use self::parser::LocalLink;
-pub(crate) use self::router::dispatch_internal_link_type;
 pub(crate) use self::router::open_external_url;
 pub(crate) use self::router::open_url;
 pub(crate) use self::router::set_web_app_launcher;

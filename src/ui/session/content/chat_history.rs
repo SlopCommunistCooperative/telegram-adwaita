@@ -723,7 +723,7 @@ impl ChatHistory {
             });
             items.retain(|weak| {
                 if let Some(item) = weak.upgrade() {
-                    let matches = target_message_id.map_or(true, |target_id| {
+                    let matches = target_message_id.is_none_or(|target_id| {
                         extract_selectable_message_id(item.item().as_ref()) == Some(target_id)
                     });
                     if matches {
@@ -785,11 +785,10 @@ impl ChatHistory {
         let ids = self.selected_message_ids_sorted();
         let mut changed = false;
         for id in ids {
-            if model.find_position_by_message_id(id).is_none() {
-                if self.imp().selection_state.borrow_mut().remove(id) {
+            if model.find_position_by_message_id(id).is_none()
+                && self.imp().selection_state.borrow_mut().remove(id) {
                     changed = true;
                 }
-            }
         }
         if changed {
             self.sync_selection_ui();
@@ -972,9 +971,7 @@ impl ChatHistory {
             BulkDeleteMode::SelfOnly | BulkDeleteMode::Unavailable => false,
         };
 
-        let Some(chat) = self.chat() else {
-            return None;
-        };
+        let chat = self.chat()?;
         match chat.delete_messages(message_ids, revoke).await {
             Ok(()) => {
                 self.clear_selection();
@@ -1302,8 +1299,7 @@ impl ChatHistory {
 
     async fn show_leave_chat_dialog(&self) {
         if let Some(chat) = self.chat() {
-            let dialog = adw::MessageDialog::new(
-                Some(&self.parent_window().unwrap()),
+            let dialog = adw::AlertDialog::new(
                 Some(&gettext("Leave chat?")),
                 Some(&gettext("Do you want to leave this chat?")),
             );
@@ -1312,7 +1308,7 @@ impl ChatHistory {
             dialog.set_close_response("no");
             dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
-            if dialog.choose_future().await == "yes" {
+            if dialog.choose_future(self.parent_window().as_ref()).await == "yes" {
                 match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await
                 {
                     Ok(_) => {

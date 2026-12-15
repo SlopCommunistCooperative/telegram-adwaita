@@ -28,7 +28,6 @@ pub(crate) use self::content::ChatHistoryRow;
 pub(crate) use self::content::bot_hooks;
 pub(crate) use self::content::ChatInfoWindow;
 pub(crate) use self::content::ChatSearchBar;
-pub(crate) use self::content::ChooseChatsDialog;
 pub(crate) use self::content::Content;
 pub(crate) use self::content::EventRow;
 pub(crate) use self::content::ForumTopicsBar;

@@ -23,7 +23,6 @@ mod imp {
 
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/contacts_window/mod.ui")]
-
     pub(crate) struct ContactsWindow {
         pub(super) session: OnceCell<ui::Session>,
         #[template_child]

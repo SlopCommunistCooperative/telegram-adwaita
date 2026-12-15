@@ -113,7 +113,7 @@ fn url_scheme(url: &str) -> Option<&str> {
         && after[digits..]
             .chars()
             .next()
-            .map_or(true, |c| matches!(c, '/' | '?' | '#'))
+            .is_none_or(|c| matches!(c, '/' | '?' | '#'))
     {
         return None;
     }

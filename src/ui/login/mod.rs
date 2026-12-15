@@ -116,28 +116,23 @@ impl Login {
     }
 
     pub(crate) fn reset(&self) {
-        let dialog = adw::MessageDialog::builder()
+        let dialog = adw::AlertDialog::builder()
             .heading(gettext("Reset Registration Process?"))
             .body(gettext("If you reset the registration process, the previous progress will be irrevocably lost."))
-            .transient_for(
-                self
-                    .root()
-                    .unwrap()
-                    .downcast_ref::<gtk::Window>()
-                    .unwrap(),
-            )
+            .default_response("cancel")
+            .close_response("cancel")
             .build();
 
         dialog.add_responses(&[
             ("cancel", &gettext("_Cancel")),
             ("reset", &gettext("_Reset")),
         ]);
-        dialog.set_default_response(Some("cancel"));
         dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
 
         let model = self.model_();
 
         dialog.choose(
+            Some(self),
             gio::Cancellable::NONE,
             clone!(
                 #[weak]

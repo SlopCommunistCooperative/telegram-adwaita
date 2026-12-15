@@ -24,6 +24,7 @@ use crate::ui;
 
 /// Where a Mini App launch request originates from.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum BotWebAppSource {
     /// An inline keyboard `web_app` button of the given message.
     InlineButton { message_id: i64 },

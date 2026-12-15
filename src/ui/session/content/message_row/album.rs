@@ -503,8 +503,8 @@ impl MessageAlbum {
 
         for ((message, meta), placement) in visible_messages
             .iter()
-            .zip(metas.into_iter())
-            .zip(layout.into_iter())
+            .zip(metas)
+            .zip(layout)
         {
             let tile = self.build_tile(message, meta, placement, max_size, gen);
             grid.attach(

@@ -40,6 +40,9 @@ pub(crate) use self::webkit_impl::current_theme_parameters;
 #[allow(unused_imports)]
 pub(crate) use self::webkit_impl::WebAppWindow;
 
+/// Hook called when a Mini App requests opening a Telegram link.
+pub(crate) type OpenTelegramLinkHook = Rc<dyn Fn(&str)>;
+
 /// Everything the window needs to know about the bot being opened.
 #[derive(Clone)]
 pub(crate) struct WebAppRequest {
@@ -56,7 +59,7 @@ pub(crate) struct WebAppRequest {
     /// Called with `https://t.me/...` / `tg://...` links the Mini App wants to open
     /// (`web_app_open_tg_link`, `web_app_open_link`, navigations). When `None` links are
     /// handed to the system browser.
-    pub(crate) open_telegram_link: Option<Rc<dyn Fn(&str)>>,
+    pub(crate) open_telegram_link: Option<OpenTelegramLinkHook>,
 }
 
 impl WebAppRequest {

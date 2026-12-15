@@ -45,7 +45,7 @@ fn main() {
         })
         .collect();
 
-    tdlib_dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    tdlib_dirs.sort_by_key(|entry| std::cmp::Reverse(entry.0));
 
     if let Some((_, lib_dir)) = tdlib_dirs.first() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_dir.display());

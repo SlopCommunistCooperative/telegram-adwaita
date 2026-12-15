@@ -25,6 +25,7 @@ pub(crate) enum MessageForwardOrigin {
     HiddenUser {
         sender_name: String,
     },
+    #[allow(dead_code)]
     MessageImport {
         sender_name: String,
     },

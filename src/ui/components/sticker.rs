@@ -243,6 +243,7 @@ fn is_raster_thumbnail(format: &tdlib::enums::ThumbnailFormat) -> bool {
 }
 
 impl Sticker {
+    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         glib::Object::new()
     }
@@ -265,6 +266,7 @@ impl Sticker {
         self.imp().set_id.get()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn set_open_set_callback<F: Fn(i64) + 'static>(&self, callback: F) {
         self.imp()
             .open_set_callback
