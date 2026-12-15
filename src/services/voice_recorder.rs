@@ -1,19 +1,16 @@
 use std::fs;
-use std::io::BufRead;
-use std::io::BufReader;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Child;
-use std::process::Command;
-use std::process::Stdio;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
+use gst::prelude::*;
 use gtk::glib;
 use thiserror::Error;
 
@@ -23,20 +20,14 @@ pub(crate) use tg_foundation::waveform::encode_waveform_5bit as pack_waveform;
 
 const MIN_DB: f64 = -60.0;
 const EOS_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
-
-#[cfg(unix)]
-const SIGINT: i32 = 2;
-
-#[cfg(unix)]
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
+const BUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const STARTUP_CHECK_TIMEOUT: Duration = Duration::from_millis(120);
 
 static RECORDING_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Error)]
 pub(crate) enum VoiceRecorderError {
-    #[error("Failed to start gst-launch-1.0 audio recorder: {0}")]
+    #[error("Failed to start GStreamer audio recorder: {0}")]
     SpawnFailed(String),
     #[error("Recorded voice note file is missing or empty")]
     EmptyRecording,
@@ -49,15 +40,26 @@ pub(crate) struct RecordedVoiceNote {
     pub waveform_base64: String,
 }
 
-/// Manages a `gst-launch-1.0` child process recording a mono Opus/OGG voice note
+enum RecorderCommand {
+    Stop {
+        reply: mpsc::Sender<()>,
+    },
+    Cancel {
+        remove_path: Option<PathBuf>,
+    },
+}
+
+/// Manages an in-process GStreamer pipeline recording a mono Opus/OGG voice note
 /// while collecting live amplitude levels for TDLib's 5-bit waveform representation.
 pub(crate) struct VoiceRecorder {
-    child: Option<Child>,
-    reader_handle: Option<JoinHandle<()>>,
+    ctrl_tx: Option<mpsc::Sender<RecorderCommand>>,
+    worker_handle: Option<JoinHandle<()>>,
     samples: Arc<Mutex<Vec<f64>>>,
+    latest_level_bits: Arc<AtomicU64>,
     output_path: PathBuf,
     started_at: Instant,
     keep_file: bool,
+    cleaned_up: bool,
 }
 
 impl std::fmt::Debug for VoiceRecorder {
@@ -78,60 +80,53 @@ impl VoiceRecorder {
     }
 
     pub(crate) fn start_to_path(output_path: PathBuf) -> Result<Self, VoiceRecorderError> {
+        gst::init()
+            .map_err(|e| VoiceRecorderError::SpawnFailed(format!("gst::init failed: {e}")))?;
+
         let sources = ["pipewiresrc", "autoaudiosrc"];
         let mut last_err = None;
 
         for source in sources {
-            match Self::spawn_with_source(source, &output_path) {
-                Ok(mut child) => {
-                    // Brief startup check so immediate pipeline failures (e.g. missing PipeWire
-                    // session) trigger the automatic `autoaudiosrc` fallback cleanly.
-                    std::thread::sleep(Duration::from_millis(80));
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            let _ = fs::remove_file(&output_path);
-                            last_err =
-                                Some(format!("{source} exited immediately with status {status}"));
-                            log::info!(
-                                "VoiceRecorder source '{source}' exited early ({status}), trying fallback"
-                            );
-                            continue;
-                        }
-                        Ok(None) => {
-                            let samples = Arc::new(Mutex::new(Vec::new()));
-                            let reader_handle = child.stdout.take().map(|stdout| {
-                                let samples_ref = Arc::clone(&samples);
-                                std::thread::spawn(move || {
-                                    let reader = BufReader::new(stdout);
-                                    for line in reader.lines().map_while(Result::ok) {
-                                        if let Some(level) = parse_level_line(&line) {
-                                            if let Ok(mut guard) = samples_ref.lock() {
-                                                guard.push(level);
-                                            }
-                                        }
-                                    }
-                                })
-                            });
+            match start_pipeline_with_source(source, &output_path) {
+                Ok((pipeline, bus)) => {
+                    let samples = Arc::new(Mutex::new(Vec::new()));
+                    let latest_level_bits = Arc::new(AtomicU64::new(0.0_f64.to_bits()));
+                    let (ctrl_tx, ctrl_rx) = mpsc::channel();
 
-                            return Ok(Self {
-                                child: Some(child),
-                                reader_handle,
-                                samples,
-                                output_path,
-                                started_at: Instant::now(),
-                                keep_file: false,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = child.kill();
-                            let _ = child.wait();
+                    let samples_ref = Arc::clone(&samples);
+                    let level_bits_ref = Arc::clone(&latest_level_bits);
+                    let worker_handle = std::thread::Builder::new()
+                        .name("voice-recorder-gst".into())
+                        .spawn(move || {
+                            run_recorder_worker(
+                                pipeline,
+                                bus,
+                                ctrl_rx,
+                                samples_ref,
+                                level_bits_ref,
+                            );
+                        })
+                        .map_err(|e| {
                             let _ = fs::remove_file(&output_path);
-                            last_err = Some(format!("failed checking {source} status: {e}"));
-                        }
-                    }
+                            VoiceRecorderError::SpawnFailed(format!(
+                                "failed to spawn recorder worker thread: {e}"
+                            ))
+                        })?;
+
+                    return Ok(Self {
+                        ctrl_tx: Some(ctrl_tx),
+                        worker_handle: Some(worker_handle),
+                        samples,
+                        latest_level_bits,
+                        output_path,
+                        started_at: Instant::now(),
+                        keep_file: false,
+                        cleaned_up: false,
+                    });
                 }
-                Err(e) => {
-                    last_err = Some(format!("{source}: {e}"));
+                Err(err) => {
+                    log::info!("VoiceRecorder source '{source}' failed ({err}), trying fallback");
+                    last_err = Some(err);
                 }
             }
         }
@@ -141,55 +136,30 @@ impl VoiceRecorder {
         )))
     }
 
-    fn spawn_with_source(source: &str, output_path: &Path) -> std::io::Result<Child> {
-        let location_arg = format!("location={}", output_path.display());
-        Command::new("gst-launch-1.0")
-            .env("LC_ALL", "C")
-            .args([
-                "-e",
-                "-m",
-                source,
-                "!",
-                "audioconvert",
-                "!",
-                "audioresample",
-                "!",
-                "audio/x-raw,channels=1",
-                "!",
-                "level",
-                "interval=100000000",
-                "!",
-                "opusenc",
-                "!",
-                "oggmux",
-                "!",
-                "filesink",
-                &location_arg,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-    }
-
     pub(crate) fn elapsed_secs(&self) -> u64 {
         self.started_at.elapsed().as_secs()
     }
 
     /// Returns the most recently observed normalized amplitude level in `[0.0, 1.0]`.
     pub(crate) fn latest_level(&self) -> f64 {
-        self.samples
-            .lock()
-            .ok()
-            .and_then(|s| s.last().copied())
-            .unwrap_or(0.0)
+        f64::from_bits(self.latest_level_bits.load(Ordering::Relaxed))
     }
 
-    /// Stops recording gracefully with `SIGINT` so `gst-launch-1.0 -e` sends EOS
-    /// and finalizes the OGG/Opus headers and duration.
+    /// Stops recording gracefully by sending EOS to the pipeline, waiting on the
+    /// worker thread for EOS/teardown, and finalizing the OGG/Opus file.
     pub(crate) fn stop(mut self) -> Result<RecordedVoiceNote, VoiceRecorderError> {
         let elapsed = self.started_at.elapsed();
-        self.stop_child(true);
+        self.cleaned_up = true;
+
+        if let Some(ctrl_tx) = self.ctrl_tx.take() {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if ctrl_tx.send(RecorderCommand::Stop { reply: reply_tx }).is_ok() {
+                let _ = reply_rx.recv();
+            }
+        }
+        if let Some(handle) = self.worker_handle.take() {
+            let _ = handle.join();
+        }
 
         let metadata = fs::metadata(&self.output_path).map_err(|_| {
             let _ = fs::remove_file(&self.output_path);
@@ -218,55 +188,285 @@ impl VoiceRecorder {
         })
     }
 
-    /// Cancels recording immediately and removes the temporary file.
+    /// Cancels recording asynchronously off the main thread and removes the temp file.
     pub(crate) fn cancel(mut self) {
         self.keep_file = false;
-        self.stop_child(false);
-        let _ = fs::remove_file(&self.output_path);
+        self.cleaned_up = true;
+        self.signal_async_cancel(true);
     }
 
-    fn stop_child(&mut self, graceful_eos: bool) {
-        if let Some(mut child) = self.child.take() {
-            if graceful_eos {
-                send_sigint(&child);
-                let deadline = Instant::now() + EOS_WAIT_TIMEOUT;
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) => break,
-                        Ok(None) => {
-                            if Instant::now() >= deadline {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                break;
-                            }
-                            std::thread::sleep(Duration::from_millis(25));
-                        }
-                        Err(_) => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            break;
-                        }
-                    }
-                }
-            } else {
-                let _ = child.kill();
-                let _ = child.wait();
+    fn signal_async_cancel(&mut self, remove_file: bool) {
+        let remove_path = remove_file.then(|| self.output_path.clone());
+        if let Some(ctrl_tx) = self.ctrl_tx.take() {
+            if let Err(mpsc::SendError(RecorderCommand::Cancel {
+                remove_path: Some(path),
+            })) = ctrl_tx.send(RecorderCommand::Cancel { remove_path })
+            {
+                spawn_file_removal(path);
             }
+        } else if let Some(path) = remove_path {
+            spawn_file_removal(path);
         }
-
-        if let Some(handle) = self.reader_handle.take() {
-            let _ = handle.join();
-        }
+        // Detach the worker thread so cancel()/Drop never blocks the GTK main thread.
+        self.worker_handle.take();
     }
 }
 
 impl Drop for VoiceRecorder {
     fn drop(&mut self) {
-        self.stop_child(false);
-        if !self.keep_file {
-            let _ = fs::remove_file(&self.output_path);
+        if !self.cleaned_up {
+            self.cleaned_up = true;
+            self.signal_async_cancel(!self.keep_file);
         }
     }
+}
+
+fn spawn_file_removal(path: PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("voice-recorder-cleanup".into())
+        .spawn(move || {
+            let _ = fs::remove_file(path);
+        });
+}
+
+fn build_pipeline(source_name: &str, output_path: &Path) -> Result<gst::Pipeline, String> {
+    let pipeline = gst::Pipeline::new();
+
+    let source = gst::ElementFactory::make(source_name)
+        .build()
+        .map_err(|e| format!("missing element '{source_name}': {e}"))?;
+    let audioconvert = gst::ElementFactory::make("audioconvert")
+        .build()
+        .map_err(|e| format!("missing element 'audioconvert': {e}"))?;
+    let audioresample = gst::ElementFactory::make("audioresample")
+        .build()
+        .map_err(|e| format!("missing element 'audioresample': {e}"))?;
+    let mono_caps = gst::Caps::builder("audio/x-raw")
+        .field("channels", 1i32)
+        .build();
+    let capsfilter = gst::ElementFactory::make("capsfilter")
+        .property("caps", &mono_caps)
+        .build()
+        .map_err(|e| format!("missing element 'capsfilter': {e}"))?;
+    let level = gst::ElementFactory::make("level")
+        .property("interval", 100_000_000u64)
+        .property("post-messages", true)
+        .build()
+        .map_err(|e| format!("missing element 'level': {e}"))?;
+    let opusenc = gst::ElementFactory::make("opusenc")
+        .build()
+        .map_err(|e| format!("missing element 'opusenc': {e}"))?;
+    let oggmux = gst::ElementFactory::make("oggmux")
+        .build()
+        .map_err(|e| format!("missing element 'oggmux': {e}"))?;
+    let location = output_path.to_string_lossy().into_owned();
+    let filesink = gst::ElementFactory::make("filesink")
+        .property("location", &location)
+        .build()
+        .map_err(|e| format!("missing element 'filesink': {e}"))?;
+
+    pipeline
+        .add_many([
+            &source,
+            &audioconvert,
+            &audioresample,
+            &capsfilter,
+            &level,
+            &opusenc,
+            &oggmux,
+            &filesink,
+        ])
+        .map_err(|e| format!("failed to add pipeline elements: {e}"))?;
+
+    gst::Element::link_many([
+        &source,
+        &audioconvert,
+        &audioresample,
+        &capsfilter,
+        &level,
+        &opusenc,
+        &oggmux,
+        &filesink,
+    ])
+    .map_err(|e| format!("failed to link pipeline elements with '{source_name}': {e}"))?;
+
+    Ok(pipeline)
+}
+
+fn start_pipeline_with_source(
+    source_name: &str,
+    output_path: &Path,
+) -> Result<(gst::Pipeline, gst::Bus), String> {
+    let pipeline = build_pipeline(source_name, output_path)?;
+    let bus = pipeline
+        .bus()
+        .ok_or_else(|| format!("pipeline for '{source_name}' has no bus"))?;
+
+    if let Err(err) = pipeline.set_state(gst::State::Ready) {
+        let _ = pipeline.set_state(gst::State::Null);
+        let _ = fs::remove_file(output_path);
+        return Err(format!("{source_name} failed Ready transition: {err}"));
+    }
+
+    if let Err(err) = pipeline.set_state(gst::State::Playing) {
+        let _ = pipeline.set_state(gst::State::Null);
+        let _ = fs::remove_file(output_path);
+        return Err(format!("{source_name} failed Playing transition: {err}"));
+    }
+
+    let (state_res, _cur, _pending) =
+        pipeline.state(Some(gst::ClockTime::from_mseconds(STARTUP_CHECK_TIMEOUT.as_millis() as u64)));
+    let bus_error = bus.pop_filtered(&[gst::MessageType::Error]);
+
+    if state_res.is_err() || bus_error.is_some() {
+        let detail = bus_error
+            .and_then(|msg| match msg.view() {
+                gst::MessageView::Error(err) => Some(err.error().to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| format!("state change returned {state_res:?}"));
+        let _ = pipeline.set_state(gst::State::Null);
+        let _ = fs::remove_file(output_path);
+        return Err(format!("{source_name} startup error: {detail}"));
+    }
+
+    Ok((pipeline, bus))
+}
+
+fn run_recorder_worker(
+    pipeline: gst::Pipeline,
+    bus: gst::Bus,
+    ctrl_rx: mpsc::Receiver<RecorderCommand>,
+    samples: Arc<Mutex<Vec<f64>>>,
+    latest_level_bits: Arc<AtomicU64>,
+) {
+    let poll_time = gst::ClockTime::from_mseconds(BUS_POLL_INTERVAL.as_millis() as u64);
+    let mut errored = false;
+
+    loop {
+        let cmd = if errored {
+            match ctrl_rx.recv() {
+                Ok(cmd) => Some(cmd),
+                Err(_) => Some(RecorderCommand::Cancel { remove_path: None }),
+            }
+        } else {
+            match ctrl_rx.try_recv() {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(RecorderCommand::Cancel { remove_path: None })
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        };
+
+        if let Some(cmd) = cmd {
+            match cmd {
+                RecorderCommand::Stop { reply } => {
+                    if !errored {
+                        let _ = pipeline.send_event(gst::event::Eos::new());
+                        let deadline = Instant::now() + EOS_WAIT_TIMEOUT;
+                        while Instant::now() < deadline {
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            let step_ms = remaining.min(BUS_POLL_INTERVAL).as_millis().max(1) as u64;
+                            let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(step_ms))
+                            else {
+                                continue;
+                            };
+                            match msg.view() {
+                                gst::MessageView::Element(_) => {
+                                    record_level_from_message(&msg, &samples, &latest_level_bits);
+                                }
+                                gst::MessageView::Eos(_) => break,
+                                gst::MessageView::Error(err) => {
+                                    log::warn!(
+                                        "VoiceRecorder error during EOS flush: {} ({:?})",
+                                        err.error(),
+                                        err.debug()
+                                    );
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let _ = pipeline.set_state(gst::State::Null);
+                    let _ = reply.send(());
+                    return;
+                }
+                RecorderCommand::Cancel { remove_path } => {
+                    let _ = pipeline.set_state(gst::State::Null);
+                    if let Some(path) = remove_path {
+                        let _ = fs::remove_file(path);
+                    }
+                    return;
+                }
+            }
+        }
+
+        if let Some(msg) = bus.timed_pop(poll_time) {
+            match msg.view() {
+                gst::MessageView::Element(_) => {
+                    record_level_from_message(&msg, &samples, &latest_level_bits);
+                }
+                gst::MessageView::Error(err) => {
+                    log::warn!(
+                        "VoiceRecorder pipeline error: {} ({:?})",
+                        err.error(),
+                        err.debug()
+                    );
+                    errored = true;
+                    let _ = pipeline.set_state(gst::State::Null);
+                }
+                gst::MessageView::Eos(_) => {
+                    errored = true;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn record_level_from_message(
+    msg: &gst::Message,
+    samples: &Arc<Mutex<Vec<f64>>>,
+    latest_level_bits: &Arc<AtomicU64>,
+) {
+    let Some(structure) = msg.structure() else {
+        return;
+    };
+    if let Some(level) = extract_level_from_structure(structure) {
+        latest_level_bits.store(level.to_bits(), Ordering::Relaxed);
+        if let Ok(mut guard) = samples.lock() {
+            guard.push(level);
+        }
+    }
+}
+
+pub(crate) fn extract_level_from_structure(structure: &gst::StructureRef) -> Option<f64> {
+    if structure.name() != "level" {
+        return None;
+    }
+    let db = extract_max_db_from_field(structure, "rms")
+        .or_else(|| extract_max_db_from_field(structure, "peak"))?;
+    Some(db_to_normalized(db))
+}
+
+fn extract_max_db_from_field(structure: &gst::StructureRef, field: &str) -> Option<f64> {
+    if let Ok(Some(arr)) = structure.get::<Option<gst::glib::ValueArray>>(field) {
+        return max_db_from_values(arr.iter());
+    }
+    if let Ok(arr) = structure.get::<gst::ArrayRef>(field) {
+        return max_db_from_values(arr.iter().map(|v| &**v));
+    }
+    None
+}
+
+fn max_db_from_values<'a>(values: impl IntoIterator<Item = &'a gst::glib::Value>) -> Option<f64> {
+    values
+        .into_iter()
+        .filter_map(|v| v.get::<f64>().ok())
+        .filter(|v| !v.is_nan())
+        .reduce(f64::max)
 }
 
 fn next_recording_path() -> PathBuf {
@@ -276,64 +476,6 @@ fn next_recording_path() -> PathBuf {
     let seq = RECORDING_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     base_dir.join(format!("voice-note-{pid}-{seq}.ogg"))
-}
-
-#[cfg(unix)]
-fn send_sigint(child: &Child) {
-    let pid = child.id() as i32;
-    if pid > 0 {
-        unsafe {
-            let _ = kill(pid, SIGINT);
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn send_sigint(_child: &Child) {}
-
-/// Parses a `gst-launch-1.0 -m` stdout line from the `level` element and returns
-/// a normalized `[0.0, 1.0]` amplitude sample.
-///
-/// Example line:
-/// `Got message #52 from element "level0" (element): level, ..., rms=(GValueArray)< -14.25 >, peak=(GValueArray)< -8.12 >, decay=(GValueArray)< -8.12 >;`
-pub(crate) fn parse_level_line(line: &str) -> Option<f64> {
-    if !line.contains("level,") && !line.contains("level ") {
-        return None;
-    }
-
-    let db = extract_gvalue_array_max(line, "rms=")
-        .or_else(|| extract_gvalue_array_max(line, "peak="))?;
-    Some(db_to_normalized(db))
-}
-
-fn extract_gvalue_array_max(line: &str, field_prefix: &str) -> Option<f64> {
-    let start = line.find(field_prefix)?;
-    let rest = &line[start + field_prefix.len()..];
-    let open = rest.find('<')?;
-    let after_open = &rest[open + 1..];
-    let close = after_open.find('>')?;
-    let inside = &after_open[..close];
-
-    let mut max_db: Option<f64> = None;
-    for token in inside.split(',') {
-        let trimmed = token.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let parsed = match trimmed.to_ascii_lowercase().as_str() {
-            "-inf" | "-infinity" => f64::NEG_INFINITY,
-            "inf" | "+inf" | "infinity" => 0.0,
-            _ => match trimmed.parse::<f64>() {
-                Ok(v) if !v.is_nan() => v,
-                _ => continue,
-            },
-        };
-        max_db = Some(match max_db {
-            Some(prev) => prev.max(parsed),
-            None => parsed,
-        });
-    }
-    max_db
 }
 
 /// Converts a dBFS level (typically `[-60.0, 0.0]`) to a perceptual `[0.0, 1.0]` amplitude.
@@ -352,24 +494,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_level_line_extracts_mono_and_stereo_rms_and_peak() {
-        let mono_line = r#"Got message #52 from element "level0" (element): level, endtime=(guint64)100000000, timestamp=(guint64)0, stream-time=(guint64)0, running-time=(guint64)0, duration=(guint64)100000000, rms=(GValueArray)< -30.0 >, peak=(GValueArray)< -12.0 >, decay=(GValueArray)< -12.0 >;"#;
-        let val = parse_level_line(mono_line).expect("should parse mono level line");
+    fn db_to_normalized_clamps_range() {
+        assert_eq!(db_to_normalized(f64::NEG_INFINITY), 0.0);
+        assert_eq!(db_to_normalized(f64::NAN), 0.0);
+        assert_eq!(db_to_normalized(-75.0), 0.0);
+        assert_eq!(db_to_normalized(-60.0), 0.0);
+        assert!((db_to_normalized(-30.0) - 0.5).abs() < 1e-6);
+        assert!((db_to_normalized(-15.0) - 0.75).abs() < 1e-6);
+        assert_eq!(db_to_normalized(0.0), 1.0);
+        assert_eq!(db_to_normalized(3.5), 1.0);
+    }
+
+    #[test]
+    fn extract_level_from_structure_handles_rms_and_peak_arrays() {
+        gst::init().expect("gst::init in test");
+
+        let mono = gst::Structure::builder("level")
+            .field("rms", gst::Array::new([-30.0f64]))
+            .field("peak", gst::Array::new([-12.0f64]))
+            .build();
+        let val = extract_level_from_structure(&mono).expect("mono rms");
         assert!((val - 0.5).abs() < 1e-6);
 
-        let stereo_line = r#"Got message #53 from element "level0" (element): level, rms=(GValueArray)< -45.0, -15.0 >, peak=(GValueArray)< -10.0, -6.0 >;"#;
-        let val_stereo = parse_level_line(stereo_line).expect("should parse stereo level line");
-        // Max channel is -15 dB => (-15 + 60) / 60 = 0.75
+        let stereo = gst::Structure::builder("level")
+            .field("rms", gst::Array::new([-45.0f64, -15.0f64]))
+            .field("peak", gst::Array::new([-10.0f64, -6.0f64]))
+            .build();
+        let val_stereo = extract_level_from_structure(&stereo).expect("stereo rms");
         assert!((val_stereo - 0.75).abs() < 1e-6);
 
-        let peak_only = r#"Got message #54 from element "level0" (element): level, peak=(GValueArray)< -6.0 >;"#;
-        let val_peak = parse_level_line(peak_only).expect("should fall back to peak");
+        let peak_only = gst::Structure::builder("level")
+            .field("peak", gst::Array::new([-6.0f64]))
+            .build();
+        let val_peak = extract_level_from_structure(&peak_only).expect("peak fallback");
         assert!((val_peak - 0.9).abs() < 1e-6);
 
-        let silence_line = r#"Got message #55 from element "level0" (element): level, rms=(GValueArray)< -inf >, peak=(GValueArray)< -inf >;"#;
-        assert_eq!(parse_level_line(silence_line), Some(0.0));
+        let silence = gst::Structure::builder("level")
+            .field("rms", gst::Array::new([f64::NEG_INFINITY]))
+            .build();
+        assert_eq!(extract_level_from_structure(&silence), Some(0.0));
 
-        let unrelated = r#"Got message #14 from element "level0" (state-changed): GstMessageStateChanged, old-state=(GstState)null;"#;
-        assert_eq!(parse_level_line(unrelated), None);
+        let unrelated = gst::Structure::builder("other")
+            .field("rms", gst::Array::new([-10.0f64]))
+            .build();
+        assert_eq!(extract_level_from_structure(&unrelated), None);
     }
 }

@@ -1,9 +1,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gettextrs::gettext;
+use gst::prelude::*;
 use gtk::glib;
-use gtk::prelude::*;
 
 use crate::model;
 use crate::strings;
@@ -225,34 +230,321 @@ impl PlaybackState {
     }
 }
 
+const AUDIO_POSITION_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Debug)]
+enum AudioCommand {
+    Load {
+        generation: u64,
+        uri: String,
+        rate: f64,
+        autoplay: bool,
+    },
+    Play {
+        generation: u64,
+    },
+    Pause {
+        generation: u64,
+    },
+    Seek {
+        generation: u64,
+        position_us: i64,
+    },
+    SetRate {
+        generation: u64,
+        rate: f64,
+    },
+    Stop {
+        generation: u64,
+    },
+}
+
+impl AudioCommand {
+    fn replaces_source(&self) -> bool {
+        matches!(self, Self::Load { .. } | Self::Stop { .. })
+    }
+}
+
+fn compact_audio_commands(queue: &mut Vec<AudioCommand>) {
+    if let Some(last) = queue.iter().rposition(AudioCommand::replaces_source) {
+        queue.drain(..last);
+    }
+}
+
+#[derive(Debug)]
+enum AudioEvent {
+    Progress {
+        generation: u64,
+        position_us: i64,
+        duration_us: i64,
+    },
+    Ended {
+        generation: u64,
+    },
+    Error {
+        generation: u64,
+        message: String,
+    },
+}
+
+struct AudioEngine {
+    commands: mpsc::Sender<AudioCommand>,
+}
+
+impl AudioEngine {
+    fn send(&self, cmd: AudioCommand) {
+        let _ = self.commands.send(cmd);
+    }
+}
+
+fn make_audio_pipeline() -> Result<gst::Element, String> {
+    gst::init().map_err(|e| format!("Failed to initialize GStreamer: {e}"))?;
+
+    let pipeline = gst::ElementFactory::make("playbin3")
+        .build()
+        .or_else(|_| gst::ElementFactory::make("playbin").build())
+        .map_err(|e| format!("Failed to create playbin pipeline: {e}"))?;
+
+    if let Ok(fakesink) = gst::ElementFactory::make("fakesink").build() {
+        pipeline.set_property("video-sink", &fakesink);
+    }
+
+    #[cfg(test)]
+    if let Ok(sink) = gst::ElementFactory::make("fakesink")
+        .property("sync", true)
+        .build()
+    {
+        pipeline.set_property("audio-sink", &sink);
+    }
+
+    Ok(pipeline)
+}
+
+fn seek_with_rate(pipeline: &gst::Element, position_us: i64, rate: f64) -> bool {
+    let pos = gst::ClockTime::from_useconds(position_us.max(0) as u64);
+    pipeline
+        .seek(
+            rate,
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            gst::SeekType::Set,
+            pos,
+            gst::SeekType::None,
+            gst::ClockTime::NONE,
+        )
+        .is_ok()
+}
+
+fn run_audio_worker(
+    commands: mpsc::Receiver<AudioCommand>,
+    events: async_channel::Sender<AudioEvent>,
+) {
+    let pipeline = match make_audio_pipeline() {
+        Ok(p) => p,
+        Err(message) => {
+            log::error!("{message}");
+            let _ = events.send_blocking(AudioEvent::Error {
+                generation: 0,
+                message,
+            });
+            return;
+        }
+    };
+
+    let loaded_gen = Arc::new(AtomicU64::new(0));
+    if let Some(bus) = pipeline.bus() {
+        bus.set_sync_handler(glib::clone!(
+            #[strong]
+            events,
+            #[strong]
+            loaded_gen,
+            move |_, message| {
+                use gst::MessageView;
+                match message.view() {
+                    MessageView::Eos(_) => {
+                        let _ = events.try_send(AudioEvent::Ended {
+                            generation: loaded_gen.load(Ordering::Acquire),
+                        });
+                    }
+                    MessageView::Error(err) => {
+                        let _ = events.try_send(AudioEvent::Error {
+                            generation: loaded_gen.load(Ordering::Acquire),
+                            message: format!("{} ({:?})", err.error(), err.debug()),
+                        });
+                    }
+                    _ => {}
+                }
+                gst::BusSyncReply::Drop
+            }
+        ));
+    }
+
+    let retries_failed_source = gst::version() < (1, 28, 0, 0)
+        && pipeline
+            .factory()
+            .is_some_and(|factory| factory.name() == "playbin3");
+    let mut start_failed = false;
+    let mut queue: Vec<AudioCommand> = Vec::new();
+    let mut active_gen: u64 = 0;
+    let mut playing = false;
+    let mut prerolled = false;
+    let mut current_rate = 1.0_f64;
+    let mut rate_pending = false;
+
+    loop {
+        if queue.is_empty() {
+            let cmd = if playing {
+                match commands.recv_timeout(AUDIO_POSITION_INTERVAL) {
+                    Ok(cmd) => cmd,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let dur_us = pipeline
+                            .query_duration::<gst::ClockTime>()
+                            .map(|d| d.useconds() as i64)
+                            .unwrap_or(0);
+                        let pos_opt = pipeline
+                            .query_position::<gst::ClockTime>()
+                            .map(|p| p.useconds() as i64);
+
+                        if !prerolled && dur_us > 0 {
+                            prerolled = true;
+                        }
+                        if prerolled && rate_pending {
+                            let pos = pos_opt.unwrap_or(0);
+                            if seek_with_rate(&pipeline, pos, current_rate) {
+                                rate_pending = false;
+                            }
+                        }
+                        if let Some(pos_us) = pos_opt {
+                            let _ = events.send_blocking(AudioEvent::Progress {
+                                generation: active_gen,
+                                position_us: pos_us,
+                                duration_us: dur_us,
+                            });
+                        } else if dur_us > 0 {
+                            let _ = events.send_blocking(AudioEvent::Progress {
+                                generation: active_gen,
+                                position_us: 0,
+                                duration_us: dur_us,
+                            });
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match commands.recv() {
+                    Ok(cmd) => cmd,
+                    Err(_) => break,
+                }
+            };
+            queue.push(cmd);
+        }
+
+        queue.extend(commands.try_iter());
+        compact_audio_commands(&mut queue);
+
+        for cmd in std::mem::take(&mut queue) {
+            match cmd {
+                AudioCommand::Load {
+                    generation,
+                    uri,
+                    rate,
+                    autoplay,
+                } => {
+                    let _ = pipeline.set_state(gst::State::Null);
+                    playing = false;
+                    prerolled = false;
+
+                    if retries_failed_source && start_failed {
+                        pipeline.set_property("uri", &uri);
+                        let _ = pipeline.set_state(gst::State::Paused);
+                        let _ = pipeline.set_state(gst::State::Null);
+                    }
+
+                    active_gen = generation;
+                    current_rate = rate;
+                    rate_pending = (rate - 1.0).abs() >= 0.05;
+                    loaded_gen.store(generation, Ordering::Release);
+                    pipeline.set_property("uri", &uri);
+
+                    let target = if autoplay {
+                        gst::State::Playing
+                    } else {
+                        gst::State::Paused
+                    };
+                    start_failed = pipeline.set_state(target).is_err();
+                    if start_failed {
+                        let _ = events.send_blocking(AudioEvent::Error {
+                            generation,
+                            message: format!("Failed to start audio playback for {uri}"),
+                        });
+                    } else {
+                        playing = autoplay;
+                    }
+                }
+                AudioCommand::Play { generation } if generation == active_gen => {
+                    if pipeline.set_state(gst::State::Playing).is_ok() {
+                        playing = true;
+                    }
+                }
+                AudioCommand::Pause { generation } if generation == active_gen => {
+                    let _ = pipeline.set_state(gst::State::Paused);
+                    playing = false;
+                }
+                AudioCommand::Seek {
+                    generation,
+                    position_us,
+                } if generation == active_gen => {
+                    let _ = seek_with_rate(&pipeline, position_us, current_rate);
+                    let dur_us = pipeline
+                        .query_duration::<gst::ClockTime>()
+                        .map(|d| d.useconds() as i64)
+                        .unwrap_or(0);
+                    let _ = events.send_blocking(AudioEvent::Progress {
+                        generation,
+                        position_us: position_us.max(0),
+                        duration_us: dur_us,
+                    });
+                }
+                AudioCommand::SetRate { generation, rate } if generation == active_gen => {
+                    current_rate = rate;
+                    let pos_us = pipeline
+                        .query_position::<gst::ClockTime>()
+                        .map(|p| p.useconds() as i64)
+                        .unwrap_or(0);
+                    rate_pending = !seek_with_rate(&pipeline, pos_us, rate);
+                }
+                AudioCommand::Stop { generation } => {
+                    let _ = pipeline.set_state(gst::State::Null);
+                    playing = false;
+                    prerolled = false;
+                    rate_pending = false;
+                    active_gen = generation;
+                    loaded_gen.store(generation, Ordering::Release);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let _ = pipeline.set_state(gst::State::Null);
+}
+
 type ListenerCallback = Rc<dyn Fn(&PlaybackSnapshot)>;
 type AutoAdvanceFn = dyn Fn(&MediaTrack) -> bool;
 type AutoAdvanceCallback = Rc<AutoAdvanceFn>;
 
+#[derive(Default)]
 struct ServiceInner {
     state: PlaybackState,
-    media_file: Option<gtk::MediaFile>,
+    engine: Option<AudioEngine>,
+    loaded_track_active: bool,
+    is_ended: bool,
     media_generation: u64,
     external_pause: Option<Rc<dyn Fn()>>,
     active_chat: Option<glib::WeakRef<model::Chat>>,
     auto_advance_cb: Option<AutoAdvanceCallback>,
     listeners: Vec<(u64, ListenerCallback)>,
     next_listener_id: u64,
-}
-
-impl Default for ServiceInner {
-    fn default() -> Self {
-        Self {
-            state: PlaybackState::default(),
-            media_file: None,
-            media_generation: 0,
-            external_pause: None,
-            active_chat: None,
-            auto_advance_cb: None,
-            listeners: Vec::new(),
-            next_listener_id: 1,
-        }
-    }
 }
 
 /// RAII handle that unsubscribes a listener from [`MediaPlaybackService`] on drop.
@@ -338,156 +630,177 @@ impl MediaPlaybackService {
         }
     }
 
-    /// Starts (or resumes) playback of a VoiceNote or Audio track using the shared `gtk::MediaFile`.
-    /// Automatically pauses any previously active voice note, audio, or video note.
-    pub(crate) fn play_audio_track(&self, track: MediaTrack, chat: Option<&model::Chat>) {
-        // If this exact message is already loaded in our managed MediaFile, resume or restart it.
-        let existing_same = {
-            let inner = self.inner.borrow();
-            inner
-                .state
-                .active_track()
-                .map(|t| t.chat_id == track.chat_id && t.message_id == track.message_id)
-                .unwrap_or(false)
-                && inner.media_file.is_some()
-        };
-
-        if existing_same {
-            let media = self.inner.borrow().media_file.clone();
-            if let Some(media) = media {
-                if media.is_ended() {
-                    media.seek(0);
-                }
-                if !media.is_playing() {
-                    media.play();
-                }
-                self.inner.borrow_mut().state.set_playing(true);
-                self.notify_listeners();
-                return;
-            }
+    fn ensure_engine(&self, inner: &mut ServiceInner) -> bool {
+        if inner.engine.is_some() {
+            return true;
         }
 
-        let (prev_media, prev_external, gen, rate) = {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = async_channel::unbounded();
+
+        let spawned = std::thread::Builder::new()
+            .name("telegram-adwaita-audio".into())
+            .spawn(move || run_audio_worker(cmd_rx, evt_tx));
+        if let Err(err) = spawned {
+            log::error!("Failed to spawn audio playback worker: {err}");
+            return false;
+        }
+
+        let service = self.clone();
+        utils::spawn(async move {
+            while let Ok(event) = evt_rx.recv().await {
+                service.handle_audio_event(event);
+            }
+        });
+
+        inner.engine = Some(AudioEngine { commands: cmd_tx });
+        true
+    }
+
+    fn handle_audio_event(&self, event: AudioEvent) {
+        match event {
+            AudioEvent::Progress {
+                generation,
+                position_us,
+                duration_us,
+            } => {
+                let updated = {
+                    let mut inner = self.inner.borrow_mut();
+                    if inner.media_generation != generation
+                        || !inner.loaded_track_active
+                        || inner.is_ended
+                    {
+                        false
+                    } else {
+                        inner.state.update_progress(position_us, duration_us);
+                        true
+                    }
+                };
+                if updated {
+                    self.notify_listeners();
+                }
+            }
+            AudioEvent::Ended { generation } => {
+                let finished = {
+                    let mut inner = self.inner.borrow_mut();
+                    if inner.media_generation != generation || !inner.loaded_track_active {
+                        return;
+                    }
+                    inner.is_ended = true;
+                    if let Some(engine) = inner.engine.as_ref() {
+                        engine.send(AudioCommand::Pause { generation });
+                    }
+                    inner.state.mark_ended()
+                };
+                self.notify_listeners();
+                if let Some(finished_track) = finished {
+                    self.handle_natural_end(finished_track, generation);
+                }
+            }
+            AudioEvent::Error {
+                generation,
+                message,
+            } => {
+                let changed = {
+                    let mut inner = self.inner.borrow_mut();
+                    if generation != 0
+                        && (inner.media_generation != generation || !inner.loaded_track_active)
+                    {
+                        false
+                    } else {
+                        log::warn!("Media playback error: {message}");
+                        inner.state.set_playing(false);
+                        true
+                    }
+                };
+                if changed {
+                    self.notify_listeners();
+                }
+            }
+        }
+    }
+
+    /// Starts (or resumes) playback of a VoiceNote or Audio track on the off-main-thread
+    /// GStreamer audio engine. Automatically pauses any previously active voice note, audio, or video note.
+    pub(crate) fn play_audio_track(&self, track: MediaTrack, chat: Option<&model::Chat>) {
+        let resume_cmds = {
             let mut inner = self.inner.borrow_mut();
-            let prev_media = inner.media_file.take();
+            let existing_same = inner.loaded_track_active
+                && inner
+                    .state
+                    .active_track()
+                    .is_some_and(|t| t.chat_id == track.chat_id && t.message_id == track.message_id)
+                && inner.engine.is_some();
+
+            if existing_same {
+                let gen = inner.media_generation;
+                let was_ended = inner.is_ended;
+                let was_playing = inner.state.snapshot().is_playing;
+                inner.is_ended = false;
+                inner.state.set_playing(true);
+                if let Some(engine) = inner.engine.as_ref() {
+                    if was_ended {
+                        engine.send(AudioCommand::Seek {
+                            generation: gen,
+                            position_us: 0,
+                        });
+                    }
+                    if !was_playing || was_ended {
+                        engine.send(AudioCommand::Play { generation: gen });
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        };
+
+        if resume_cmds {
+            self.notify_listeners();
+            return;
+        }
+
+        let uri = match glib::filename_to_uri(&track.local_path, None) {
+            Ok(uri) => uri.to_string(),
+            Err(err) => {
+                log::warn!("Invalid audio path '{}': {err}", track.local_path);
+                return;
+            }
+        };
+
+        let prev_external = {
+            let mut inner = self.inner.borrow_mut();
             let prev_external = inner.external_pause.take();
             inner.media_generation = inner.media_generation.wrapping_add(1);
             let gen = inner.media_generation;
-            inner.state.start_track(track.clone());
+            inner.state.start_track(track);
+            inner.loaded_track_active = true;
+            inner.is_ended = false;
             inner.active_chat = chat.map(|c| {
                 let weak = glib::WeakRef::new();
                 weak.set(Some(c));
                 weak
             });
             let rate = inner.state.playback_rate();
-            (prev_media, prev_external, gen, rate)
+            if self.ensure_engine(&mut inner) {
+                if let Some(engine) = inner.engine.as_ref() {
+                    engine.send(AudioCommand::Load {
+                        generation: gen,
+                        uri,
+                        rate,
+                        autoplay: true,
+                    });
+                }
+            } else {
+                inner.loaded_track_active = false;
+                inner.state.set_playing(false);
+            }
+            prev_external
         };
 
-        if let Some(prev) = prev_media {
-            prev.pause();
-            prev.clear();
-        }
         if let Some(pause_cb) = prev_external {
             pause_cb();
         }
-
-        let media = gtk::MediaFile::for_filename(&track.local_path);
-        media.set_loop(false);
-        apply_media_rate(&media, rate);
-
-        {
-            let service = self.clone();
-            media.connect_playing_notify(move |media| {
-                let matches = service.inner.borrow().media_generation == gen;
-                if !matches {
-                    return;
-                }
-                service
-                    .inner
-                    .borrow_mut()
-                    .state
-                    .set_playing(media.is_playing());
-                service.notify_listeners();
-            });
-        }
-
-        {
-            let service = self.clone();
-            media.connect_timestamp_notify(move |media| {
-                let matches = service.inner.borrow().media_generation == gen;
-                if !matches {
-                    return;
-                }
-                service
-                    .inner
-                    .borrow_mut()
-                    .state
-                    .update_progress(media.timestamp(), media.duration());
-                service.notify_listeners();
-            });
-        }
-
-        {
-            let service = self.clone();
-            media.connect_duration_notify(move |media| {
-                let matches = service.inner.borrow().media_generation == gen;
-                if !matches {
-                    return;
-                }
-                service
-                    .inner
-                    .borrow_mut()
-                    .state
-                    .update_progress(media.timestamp(), media.duration());
-                service.notify_listeners();
-            });
-        }
-
-        {
-            let service = self.clone();
-            media.connect_ended_notify(move |media| {
-                if !media.is_ended() {
-                    return;
-                }
-                let finished = {
-                    let mut inner = service.inner.borrow_mut();
-                    if inner.media_generation != gen {
-                        return;
-                    }
-                    inner.state.mark_ended()
-                };
-                service.notify_listeners();
-                if let Some(finished_track) = finished {
-                    service.handle_natural_end(finished_track, gen);
-                }
-            });
-        }
-
-        {
-            let service = self.clone();
-            media.connect_error_notify(move |media| {
-                if let Some(err) = media.error() {
-                    let matches = service.inner.borrow().media_generation == gen;
-                    if matches {
-                        log::warn!("Media playback error: {err}");
-                        service.inner.borrow_mut().state.set_playing(false);
-                        service.notify_listeners();
-                    }
-                }
-            });
-        }
-
-        {
-            let mut inner = self.inner.borrow_mut();
-            if inner.media_generation != gen {
-                drop(inner);
-                media.clear();
-                return;
-            }
-            inner.media_file = Some(media.clone());
-        }
-
-        media.play();
         self.notify_listeners();
     }
 
@@ -497,21 +810,22 @@ impl MediaPlaybackService {
     where
         F: Fn() + 'static,
     {
-        let (prev_media, prev_external) = {
+        let prev_external = {
             let mut inner = self.inner.borrow_mut();
-            let prev_media = inner.media_file.take();
             let prev_external = inner.external_pause.take();
             inner.media_generation = inner.media_generation.wrapping_add(1);
+            let gen = inner.media_generation;
+            inner.loaded_track_active = false;
+            inner.is_ended = false;
             inner.active_chat = None;
             inner.state.start_track(track);
             inner.external_pause = Some(Rc::new(pause_cb));
-            (prev_media, prev_external)
+            if let Some(engine) = inner.engine.as_ref() {
+                engine.send(AudioCommand::Stop { generation: gen });
+            }
+            prev_external
         };
 
-        if let Some(prev) = prev_media {
-            prev.pause();
-            prev.clear();
-        }
         if let Some(cb) = prev_external {
             cb();
         }
@@ -563,18 +877,35 @@ impl MediaPlaybackService {
     }
 
     pub(crate) fn toggle_play_pause(&self) {
-        let media = self.inner.borrow().media_file.clone();
-        if let Some(media) = media {
-            if media.is_playing() {
-                media.pause();
-                self.inner.borrow_mut().state.set_playing(false);
-            } else {
-                if media.is_ended() {
-                    media.seek(0);
+        let handled_internal = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.loaded_track_active {
+                let gen = inner.media_generation;
+                if inner.state.snapshot().is_playing {
+                    inner.state.set_playing(false);
+                    if let Some(engine) = inner.engine.as_ref() {
+                        engine.send(AudioCommand::Pause { generation: gen });
+                    }
+                } else {
+                    let was_ended = inner.is_ended;
+                    inner.is_ended = false;
+                    inner.state.set_playing(true);
+                    if let Some(engine) = inner.engine.as_ref() {
+                        if was_ended {
+                            engine.send(AudioCommand::Seek {
+                                generation: gen,
+                                position_us: 0,
+                            });
+                        }
+                        engine.send(AudioCommand::Play { generation: gen });
+                    }
                 }
-                media.play();
-                self.inner.borrow_mut().state.set_playing(true);
+                true
+            } else {
+                false
             }
+        };
+        if handled_internal {
             self.notify_listeners();
             return;
         }
@@ -596,14 +927,17 @@ impl MediaPlaybackService {
     }
 
     pub(crate) fn pause(&self) {
-        let (media, external_pause) = {
+        let external_pause = {
             let mut inner = self.inner.borrow_mut();
             inner.state.set_playing(false);
-            (inner.media_file.clone(), inner.external_pause.clone())
+            if inner.loaded_track_active {
+                let gen = inner.media_generation;
+                if let Some(engine) = inner.engine.as_ref() {
+                    engine.send(AudioCommand::Pause { generation: gen });
+                }
+            }
+            inner.external_pause.clone()
         };
-        if let Some(media) = media {
-            media.pause();
-        }
         if let Some(cb) = external_pause {
             cb();
         }
@@ -611,55 +945,64 @@ impl MediaPlaybackService {
     }
 
     pub(crate) fn seek_fraction(&self, fraction: f64) {
-        let (media, target) = {
+        let seeked = {
             let mut inner = self.inner.borrow_mut();
-            let media = inner.media_file.clone();
-            let mut target = inner.state.seek_fraction(fraction);
-            if target.is_none() {
-                if let Some(ref m) = media {
-                    let dur = m.duration();
-                    if dur > 0 {
-                        let t = (fraction.clamp(0.0, 1.0) * dur as f64) as i64;
-                        inner.state.update_progress(t, dur);
-                        target = Some(t);
-                    }
+            if !inner.loaded_track_active {
+                false
+            } else if let Some(target_us) = inner.state.seek_fraction(fraction) {
+                let gen = inner.media_generation;
+                inner.is_ended = false;
+                if let Some(engine) = inner.engine.as_ref() {
+                    engine.send(AudioCommand::Seek {
+                        generation: gen,
+                        position_us: target_us,
+                    });
                 }
+                true
+            } else {
+                false
             }
-            (media, target)
         };
 
-        if let (Some(media), Some(target_us)) = (media, target) {
-            media.seek(target_us);
+        if seeked {
             self.notify_listeners();
         }
     }
 
     pub(crate) fn cycle_playback_rate(&self) -> f64 {
-        let (rate, media) = {
+        let rate = {
             let mut inner = self.inner.borrow_mut();
             let rate = inner.state.cycle_rate();
-            (rate, inner.media_file.clone())
+            if inner.loaded_track_active {
+                let gen = inner.media_generation;
+                if let Some(engine) = inner.engine.as_ref() {
+                    engine.send(AudioCommand::SetRate {
+                        generation: gen,
+                        rate,
+                    });
+                }
+            }
+            rate
         };
-        if let Some(media) = media {
-            apply_media_rate(&media, rate);
-        }
         self.notify_listeners();
         rate
     }
 
     pub(crate) fn stop(&self) {
-        let (prev_media, prev_external) = {
+        let prev_external = {
             let mut inner = self.inner.borrow_mut();
             inner.media_generation = inner.media_generation.wrapping_add(1);
+            let gen = inner.media_generation;
+            inner.loaded_track_active = false;
+            inner.is_ended = false;
             inner.active_chat = None;
             inner.state.stop();
-            (inner.media_file.take(), inner.external_pause.take())
+            if let Some(engine) = inner.engine.as_ref() {
+                engine.send(AudioCommand::Stop { generation: gen });
+            }
+            inner.external_pause.take()
         };
 
-        if let Some(media) = prev_media {
-            media.pause();
-            media.clear();
-        }
         if let Some(cb) = prev_external {
             cb();
         }
@@ -698,56 +1041,38 @@ impl MediaPlaybackService {
         let Some(chat) = chat else {
             return;
         };
+        let Some(chat) = chat.session().and_then(|s| s.try_chat(finished.chat_id)) else {
+            return;
+        };
 
         let service = self.clone();
         let target_kind = finished.kind;
-        let chat_id = finished.chat_id;
         let finished_msg_id = finished.message_id;
-        let client_id = chat.session_().client_().id();
 
         utils::spawn(async move {
-            let result = tdlib::functions::get_chat_history(
-                chat_id,
-                finished_msg_id,
-                -2,
-                3,
-                true,
-                client_id,
-            )
-            .await;
+            let Ok(messages) = chat.get_chat_history(0, 100).await else {
+                return;
+            };
 
             // Abort auto-advance if the user already started/stopped something else.
             if service.inner.borrow().media_generation != expected_gen {
                 return;
             }
 
-            let Ok(tdlib::enums::Messages::Messages(data)) = result else {
-                return;
-            };
-
             // Pick the immediate next message chronologically (smallest id > finished_msg_id).
-            let next_td_msg = data
-                .messages
+            let next_msg = messages
                 .into_iter()
-                .flatten()
-                .filter(|m| m.id > finished_msg_id)
-                .min_by_key(|m| m.id);
+                .filter(|m| m.id() > finished_msg_id)
+                .min_by_key(|m| m.id());
 
-            let Some(next_td_msg) = next_td_msg else {
+            let Some(next_msg) = next_msg else {
                 return;
             };
 
-            let next_msg = model::Message::new(&chat, next_td_msg);
             if let Some(next_track) = track_from_downloaded_message(&next_msg, target_kind) {
                 service.play_audio_track(next_track, Some(&chat));
             }
         });
-    }
-}
-
-fn apply_media_rate(media: &gtk::MediaFile, rate: f64) {
-    if media.find_property("rate").is_some() {
-        media.set_property("rate", rate);
     }
 }
 
@@ -948,5 +1273,36 @@ mod tests {
         assert!(paused_second.get());
         assert!(service.snapshot().track.is_none());
         assert!(notifications.get() >= 4);
+    }
+
+    #[test]
+    fn compact_audio_commands_drops_superseded_before_last_source_change() {
+        let mut queue = vec![
+            AudioCommand::Load {
+                generation: 1,
+                uri: "file:///a.ogg".into(),
+                rate: 1.0,
+                autoplay: true,
+            },
+            AudioCommand::Play { generation: 1 },
+            AudioCommand::Seek {
+                generation: 1,
+                position_us: 500_000,
+            },
+            AudioCommand::Load {
+                generation: 2,
+                uri: "file:///b.ogg".into(),
+                rate: 1.5,
+                autoplay: true,
+            },
+            AudioCommand::SetRate {
+                generation: 2,
+                rate: 2.0,
+            },
+        ];
+        compact_audio_commands(&mut queue);
+        assert_eq!(queue.len(), 2);
+        assert!(matches!(queue[0], AudioCommand::Load { generation: 2, .. }));
+        assert!(matches!(queue[1], AudioCommand::SetRate { generation: 2, .. }));
     }
 }

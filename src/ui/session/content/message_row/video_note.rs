@@ -88,10 +88,12 @@ mod imp {
         pub(super) thumb_generation: Cell<u64>,
         pub(super) is_downloading: Cell<bool>,
         pub(super) is_muted: Cell<bool>,
+        pub(super) media_loaded: Cell<bool>,
         pub(super) duration_secs: Cell<i64>,
         pub(super) active_ids: Cell<Option<(i64, i64)>>,
         pub(super) local_path: RefCell<Option<String>>,
-        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
+        pub(super) thumb_paintable: RefCell<Option<gdk::Paintable>>,
+        pub(super) media_file: RefCell<Option<ui::PlayerStream>>,
 
         pub(super) picture: RefCell<Option<gtk::Picture>>,
         pub(super) duration_label: RefCell<Option<gtk::Label>>,
@@ -126,7 +128,13 @@ mod imp {
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
             let obj = self.obj();
             match pspec.name() {
-                "message" => obj.set_message(value.get().unwrap()),
+                "message" => {
+                    if let Ok(Some(msg)) = value.get::<Option<model::Message>>() {
+                        obj.set_message(&msg);
+                    } else {
+                        obj.unbind();
+                    }
+                }
                 _ => unimplemented!(),
             }
         }
@@ -145,6 +153,9 @@ mod imp {
 
         fn dispose(&self) {
             self.obj().unbind();
+            if let Some(media) = self.media_file.take() {
+                media.unload();
+            }
             utils::unparent_children(&*self.obj());
         }
     }
@@ -232,9 +243,14 @@ impl MessageVideoNote {
         if let Some((chat_id, message_id)) = imp.active_ids.take() {
             MediaPlaybackService::global().notify_external_stopped(chat_id, message_id);
         }
-        if let Some(media) = imp.media_file.take() {
-            media.pause();
-            media.clear();
+        if imp.media_loaded.replace(false) {
+            if let Some(media) = imp.media_file.borrow().as_ref() {
+                media.unload();
+            }
+        }
+        if let Some(pic) = imp.picture.borrow().as_ref() {
+            let thumb = imp.thumb_paintable.borrow();
+            pic.set_paintable(thumb.as_ref());
         }
     }
 
@@ -401,7 +417,7 @@ impl MessageVideoNote {
 
         if file_id != 0
             && imp.displayed_file_id.get() == file_id
-            && imp.media_file.borrow().is_some()
+            && imp.media_loaded.get()
         {
             self.update_controls_state();
             return;
@@ -443,8 +459,12 @@ impl MessageVideoNote {
                 if let Some(tex) =
                     texture_cache::get_cached_file(thumb.file.id, VIDEO_NOTE_THUMB_SIZE)
                 {
-                    if let Some(pic) = imp.picture.borrow().as_ref() {
-                        pic.set_paintable(Some(&tex));
+                    let paintable: gdk::Paintable = tex.upcast();
+                    imp.thumb_paintable.replace(Some(paintable.clone()));
+                    if !imp.media_loaded.get() {
+                        if let Some(pic) = imp.picture.borrow().as_ref() {
+                            pic.set_paintable(Some(&paintable));
+                        }
                     }
                     return;
                 }
@@ -454,8 +474,12 @@ impl MessageVideoNote {
         let minithumb = minithumbnail
             .as_ref()
             .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
-        if let Some(pic) = imp.picture.borrow().as_ref() {
-            pic.set_paintable(minithumb.as_ref());
+        let mini_paintable = minithumb.map(|t| t.upcast::<gdk::Paintable>());
+        imp.thumb_paintable.replace(mini_paintable.clone());
+        if !imp.media_loaded.get() {
+            if let Some(pic) = imp.picture.borrow().as_ref() {
+                pic.set_paintable(mini_paintable.as_ref());
+            }
         }
 
         let Some(thumb) = thumbnail else {
@@ -486,11 +510,13 @@ impl MessageVideoNote {
                     .await
                     {
                         let imp = obj.imp();
-                        if imp.thumb_generation.get() == thumb_gen
-                            && imp.media_file.borrow().is_none()
-                        {
-                            if let Some(pic) = imp.picture.borrow().as_ref() {
-                                pic.set_paintable(Some(&tex));
+                        if imp.thumb_generation.get() == thumb_gen {
+                            let paintable: gdk::Paintable = tex.upcast();
+                            imp.thumb_paintable.replace(Some(paintable.clone()));
+                            if !imp.media_loaded.get() {
+                                if let Some(pic) = imp.picture.borrow().as_ref() {
+                                    pic.set_paintable(Some(&paintable));
+                                }
                             }
                         }
                     }
@@ -515,11 +541,13 @@ impl MessageVideoNote {
                         .await
                         {
                             let imp = obj.imp();
-                            if imp.thumb_generation.get() == thumb_gen
-                                && imp.media_file.borrow().is_none()
-                            {
-                                if let Some(pic) = imp.picture.borrow().as_ref() {
-                                    pic.set_paintable(Some(&tex));
+                            if imp.thumb_generation.get() == thumb_gen {
+                                let paintable: gdk::Paintable = tex.upcast();
+                                imp.thumb_paintable.replace(Some(paintable.clone()));
+                                if !imp.media_loaded.get() {
+                                    if let Some(pic) = imp.picture.borrow().as_ref() {
+                                        pic.set_paintable(Some(&paintable));
+                                    }
                                 }
                             }
                         }
@@ -531,23 +559,27 @@ impl MessageVideoNote {
 
     fn toggle_play_pause(&self) {
         let imp = self.imp();
-        let media = imp.media_file.borrow().clone();
-        if let Some(media) = media {
-            if media.is_playing() {
-                media.pause();
-                if let Some((chat_id, message_id)) = imp.active_ids.get() {
-                    MediaPlaybackService::global().notify_external_paused(chat_id, message_id);
+        if imp.media_loaded.get() {
+            if let Some(media) = imp.media_file.borrow().clone() {
+                if media.error().is_none() {
+                    if media.is_playing() {
+                        media.pause();
+                        if let Some((chat_id, message_id)) = imp.active_ids.get() {
+                            MediaPlaybackService::global()
+                                .notify_external_paused(chat_id, message_id);
+                        }
+                    } else {
+                        let path = imp.local_path.borrow().clone().unwrap_or_default();
+                        self.register_with_service(&path);
+                        if media.is_ended() {
+                            media.seek(0);
+                        }
+                        media.play();
+                    }
+                    self.update_controls_state();
+                    return;
                 }
-            } else {
-                let path = imp.local_path.borrow().clone().unwrap_or_default();
-                self.register_with_service(&path);
-                if media.is_ended() {
-                    media.seek(0);
-                }
-                media.play();
             }
-            self.update_controls_state();
-            return;
         }
 
         if imp.is_downloading.get() {
@@ -601,19 +633,21 @@ impl MessageVideoNote {
         ));
     }
 
-    fn load_and_play(&self, path: &str) {
+    fn ensure_player_stream(&self) -> ui::PlayerStream {
         let imp = self.imp();
-        self.register_with_service(path);
+        if let Some(media) = imp.media_file.borrow().as_ref() {
+            return media.clone();
+        }
 
-        let media = gtk::MediaFile::for_filename(path);
-        media.set_loop(false);
-        media.set_muted(imp.is_muted.get());
+        let media = ui::PlayerStream::new();
 
         media.connect_playing_notify(clone!(
             #[weak(rename_to = obj)]
             self,
             move |_| {
-                obj.update_controls_state();
+                if obj.imp().media_loaded.get() {
+                    obj.update_controls_state();
+                }
             }
         ));
 
@@ -621,7 +655,8 @@ impl MessageVideoNote {
             #[weak(rename_to = obj)]
             self,
             move |media| {
-                if media.is_playing() {
+                let imp = obj.imp();
+                if imp.media_loaded.get() && media.is_playing() {
                     let rem = (media.duration() - media.timestamp()) / 1_000_000;
                     obj.update_duration_label(rem);
                 }
@@ -632,8 +667,8 @@ impl MessageVideoNote {
             #[weak(rename_to = obj)]
             self,
             move |media| {
-                if media.is_ended() {
-                    let imp = obj.imp();
+                let imp = obj.imp();
+                if imp.media_loaded.get() && media.is_ended() {
                     if let Some((chat_id, message_id)) = imp.active_ids.take() {
                         MediaPlaybackService::global().notify_external_stopped(chat_id, message_id);
                     }
@@ -644,11 +679,41 @@ impl MessageVideoNote {
             }
         ));
 
+        media.connect_error_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                if let Some(err) = media.error() {
+                    log::warn!("Video note playback error: {err}");
+                    let imp = obj.imp();
+                    if imp.media_loaded.get() {
+                        if let Some((chat_id, message_id)) = imp.active_ids.take() {
+                            MediaPlaybackService::global()
+                                .notify_external_stopped(chat_id, message_id);
+                        }
+                        obj.update_controls_state();
+                    }
+                }
+            }
+        ));
+
+        imp.media_file.replace(Some(media.clone()));
+        media
+    }
+
+    fn load_and_play(&self, path: &str) {
+        let imp = self.imp();
+        self.register_with_service(path);
+
+        let media = self.ensure_player_stream();
+        media.set_looped(false);
+        media.set_muted(imp.is_muted.get());
+        imp.media_loaded.set(true);
+
         if let Some(pic) = imp.picture.borrow().as_ref() {
             pic.set_paintable(Some(&media));
         }
-        imp.media_file.replace(Some(media.clone()));
-        media.play();
+        media.play_path(std::path::Path::new(path));
         self.update_controls_state();
     }
 
@@ -666,12 +731,12 @@ impl MessageVideoNote {
     fn update_controls_state(&self) {
         let imp = self.imp();
         let is_downloading = imp.is_downloading.get();
-        let is_playing = imp
-            .media_file
-            .borrow()
-            .as_ref()
-            .map(|m| m.is_playing())
-            .unwrap_or(false);
+        let is_playing = imp.media_loaded.get()
+            && imp
+                .media_file
+                .borrow()
+                .as_ref()
+                .is_some_and(|m| m.is_playing());
         let is_muted = imp.is_muted.get();
 
         if let Some(spinner) = imp.spinner.borrow().as_ref() {

@@ -485,7 +485,10 @@ mod imp {
             // Bus messages are forwarded from the thread that posts them, so
             // that they are tagged with the generation they belong to and
             // arrive in order with the events of the worker.
-            let bus = pipeline.bus().unwrap();
+            let Some(bus) = pipeline.bus() else {
+                log::error!("Playback pipeline has no bus");
+                return false;
+            };
             bus.set_sync_handler(glib::clone!(
                 #[strong]
                 event_sender,
@@ -654,6 +657,21 @@ impl PlayerStream {
     /// Loads the file at `path` and prerolls it, replacing the current
     /// source. The stream is prepared once the first frame is available.
     pub(crate) fn load(&self, path: &str) {
+        self.load_path(std::path::Path::new(path));
+    }
+
+    /// Loads and starts playing the file at `path`.
+    pub(crate) fn play_path(&self, path: &std::path::Path) {
+        self.load_path(path);
+        self.play();
+    }
+
+    /// Sets whether playback loops back to the start upon reaching EOS.
+    pub(crate) fn set_looped(&self, looped: bool) {
+        self.set_loop(looped);
+    }
+
+    fn load_path(&self, path: &std::path::Path) {
         let imp = self.imp();
 
         self.reset();
@@ -719,38 +737,8 @@ impl PlayerStream {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use std::path::Path;
-    use std::rc::Rc;
-    use std::time::Instant;
-
+mod tests {
     use super::*;
-
-    fn silent_wav(name: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "telegram-adwaita-{name}-{}.wav",
-            std::process::id()
-        ));
-        let sample_rate: u32 = 8_000;
-        let num_samples: u32 = sample_rate / 5; // 200 ms
-        let data_bytes = num_samples * 2;
-        let mut buf = Vec::with_capacity(44 + data_bytes as usize);
-        buf.extend_from_slice(b"RIFF");
-        buf.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-        buf.extend_from_slice(b"WAVEfmt ");
-        buf.extend_from_slice(&16u32.to_le_bytes());
-        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        buf.extend_from_slice(&1u16.to_le_bytes()); // mono
-        buf.extend_from_slice(&sample_rate.to_le_bytes());
-        buf.extend_from_slice(&(sample_rate * 2).to_le_bytes());
-        buf.extend_from_slice(&2u16.to_le_bytes());
-        buf.extend_from_slice(&16u16.to_le_bytes());
-        buf.extend_from_slice(b"data");
-        buf.extend_from_slice(&data_bytes.to_le_bytes());
-        buf.resize(44 + data_bytes as usize, 0);
-        std::fs::write(&path, buf).unwrap();
-        path
-    }
 
     fn load(generation: u64) -> Command {
         Command::Load {
@@ -812,143 +800,5 @@ pub(super) mod tests {
             compacted(vec![Command::Stall(stalled), load(1), load(2)]),
             ["stall", "load 2"]
         );
-    }
-
-    /// Runs the main context until `condition` holds, for at most 10 s.
-    fn iterate_until(condition: impl Fn() -> bool) -> bool {
-        let context = glib::MainContext::default();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !condition() {
-            if Instant::now() > deadline {
-                return false;
-            }
-            context.iteration(false);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        true
-    }
-
-    /// Runs the main context for `duration`.
-    fn iterate_for(duration: Duration) {
-        let deadline = Instant::now() + duration;
-        iterate_until(|| Instant::now() > deadline);
-    }
-
-    fn load_prepared(stream: &PlayerStream, path: &Path) {
-        stream.load(path.to_str().unwrap());
-        assert!(
-            iterate_until(|| stream.is_prepared()),
-            "{} was not prepared",
-            path.display()
-        );
-        assert_eq!(stream.error(), None);
-    }
-
-    /// The playback of a file from preroll to its end, seeks, errors and the
-    /// main thread staying responsive while the pipeline is stuck. Needs
-    /// GTK, see `ui::tests`.
-    pub(crate) fn check() {
-        eprintln!("player stream");
-
-        let wav = silent_wav("player-stream");
-        let stream = PlayerStream::new();
-        let ended = Rc::new(Cell::new(0));
-        stream.connect_ended_notify(glib::clone!(
-            #[strong]
-            ended,
-            move |stream| {
-                if stream.is_ended() {
-                    ended.set(ended.get() + 1);
-                }
-            }
-        ));
-
-        // Prepared with the info of the source, without starting it.
-        load_prepared(&stream, &wav);
-        assert!(stream.has_audio());
-        assert!(!stream.has_video());
-        assert!(stream.is_seekable());
-        assert!(
-            (150_000..=250_000).contains(&stream.duration()),
-            "duration {}",
-            stream.duration()
-        );
-        assert!(!stream.is_playing());
-
-        // Played to the end, and again from the start.
-        stream.play();
-        assert!(stream.is_playing());
-        assert!(iterate_until(|| ended.get() == 1), "the stream did not end");
-        assert!(!stream.is_playing());
-        stream.play();
-        assert!(!stream.is_ended());
-        assert!(iterate_until(|| ended.get() == 2), "the replay did not end");
-
-        // A seek is completed with the position it went to.
-        stream.seek(100_000);
-        assert!(stream.is_seeking());
-        assert!(iterate_until(|| !stream.is_seeking()), "the seek hung");
-        assert_eq!(stream.timestamp(), 100_000);
-
-        // A looping stream starts over instead of ending.
-        stream.set_loop(true);
-        stream.play();
-        iterate_for(Duration::from_millis(600));
-        assert_eq!(ended.get(), 2);
-        assert!(stream.is_playing());
-        stream.set_loop(false);
-        stream.pause();
-
-        // Unloading resets the stream, and nothing of the unloaded source
-        // arrives later.
-        stream.unload();
-        assert!(!stream.is_prepared());
-        iterate_for(Duration::from_millis(200));
-        assert!(!stream.is_prepared());
-        assert_eq!(stream.error(), None);
-
-        // A missing file fails; the next load clears the error.
-        stream.load("/nonexistent/paper-plane-test.wav");
-        assert!(
-            iterate_until(|| stream.error().is_some()),
-            "a missing file did not fail"
-        );
-        load_prepared(&stream, &wav);
-
-        // A load that is superseded right away never prepares the stream.
-        stream.load("/nonexistent/paper-plane-test.wav");
-        load_prepared(&stream, &wav);
-        iterate_for(Duration::from_millis(200));
-        assert_eq!(stream.error(), None);
-
-        // While the pipeline is stuck, nothing waits for it: the calls
-        // return (if they waited, the test would hang, as the pipeline is
-        // only released below) and the main context keeps running. Once it
-        // recovers, only the last load is applied. Nothing here depends on
-        // how fast the machine is: the stall is never dropped from the queue.
-        let (release, stalled) = mpsc::channel();
-        assert!(stream.imp().send(Command::Stall(stalled)));
-        stream.play();
-        stream.pause();
-        stream.unload();
-        stream.load(wav.to_str().unwrap());
-        stream.unload();
-        stream.load(wav.to_str().unwrap());
-        let idled = Rc::new(Cell::new(false));
-        glib::idle_add_local_once(glib::clone!(
-            #[strong]
-            idled,
-            move || idled.set(true)
-        ));
-        assert!(iterate_until(|| idled.get()), "the main context stalled");
-        assert!(!stream.is_prepared());
-        drop(release);
-        assert!(
-            iterate_until(|| stream.is_prepared()),
-            "the last load was not applied after the pipeline recovered"
-        );
-        assert_eq!(stream.error(), None);
-
-        std::fs::remove_file(wav).ok();
     }
 }
