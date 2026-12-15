@@ -17,9 +17,6 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::CompositeTemplate;
 
-pub(crate) use self::selection::compute_bulk_delete_mode;
-pub(crate) use self::selection::format_copied_messages_text;
-pub(crate) use self::selection::BulkDeleteMode;
 pub(crate) use self::selection::SelectionState;
 use self::selection::extract_selectable_message_id;
 use crate::expressions;

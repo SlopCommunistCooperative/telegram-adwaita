@@ -27,7 +27,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::gio;
-use gtk::glib;
 use gtk::prelude::*;
 
 #[cfg(feature = "webapps")]
@@ -413,7 +412,7 @@ impl MiniAppHost {
     pub(super) async fn run_storage_task(
         &self,
         task: StorageTask,
-    ) -> Result<Option<(&'static str, serde_json::Value)>, glib::JoinError> {
+    ) -> Result<Option<(&'static str, serde_json::Value)>, String> {
         let storage = self.storage.clone();
         gio::spawn_blocking(move || {
             crate::ui::session::content::web_app_bridge::handle_storage_event(
@@ -421,6 +420,7 @@ impl MiniAppHost {
             )
         })
         .await
+        .map_err(|_| "Mini App storage worker panicked".to_string())
     }
 
     pub(super) async fn close_web_app(&self, launch_id: i64) -> Result<(), tdlib::types::Error> {

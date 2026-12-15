@@ -85,30 +85,30 @@ Each wave is incremental: the project builds and passes tests after every PR.
 - [ ] Add headless unit-test fixtures for replaying TDLib `Update` sequences against domain state without a GTK display.
 
 ### Wave 1 — Break Layer Cycles & Extract Pure Crates (`tg-foundation`, `tg-tdlib`, `tg-storage`)
-- [ ] Convert `Cargo.toml` into a Cargo Workspace while keeping Meson output paths compatible.
-- [ ] Extract `crates/tg-foundation` (IDs, UTF-16 `FormattedText` span math, `link_handler/parser.rs`, 5-bit voice waveform codec, date/size formatters).
-- [ ] Extract `crates/tg-tdlib`: add request drop-cleanup/timeouts in `Observer` and NUL-byte sanitization in `tdjson::send`.
-- [ ] Extract `crates/tg-storage`: add schema migrations, `(chat_id, topic_id, message_id)` filtering, and graceful shutdown drain to `MessageArchive`; move `WebAppStorage` off the GTK main thread with per-bot file locking/atomic temp files and `libsecret` integration.
-- [ ] Remove `APPLICATION_OPTS` and `application::*` globals from `src/model/` and `src/services/`.
+- [x] Convert `Cargo.toml` into a Cargo Workspace while keeping Meson output paths compatible.
+- [x] Extract `crates/tg-foundation` (IDs, UTF-16 `FormattedText` span math, `link_handler/parser.rs`, 5-bit voice waveform codec, date/size formatters).
+- [ ] Extract `crates/tg-tdlib` (request drop-cleanup/timeouts in `Observer` and NUL-byte sanitization in `tdjson::send` are landed in `third_party/tdlib-rs`; crate extraction to `crates/tg-tdlib` remains).
+- [x] Extract `crates/tg-storage`: add schema migrations, `(chat_id, topic_id, message_id)` filtering, and graceful shutdown drain to `MessageArchive`; move `WebAppStorage` off the GTK main thread with per-bot file locking/atomic temp files and `libsecret` integration.
+- [x] Remove `APPLICATION_OPTS` and `application::*` globals from `src/model/` and `src/services/`.
 
 ### Wave 2 — Clean Domain Engine & `O(1)` Reactive Models (`tg-domain`)
-- [ ] Replace `ChatList`'s `BTreeMap<i64, _>` with an `O(1)` indexed structure sorted by `(order, chat_id)`, fix `order == 0` removal, and emit in-place updates when rank does not change.
-- [ ] Unify `Message` identity (`last_message` + history cache), store immutable/CoW `Arc` payloads instead of cloning `BoxedMessageContent` on read, disconnect `ChatHistoryModel` signals in `dispose()`, and add windowed eviction for inactive chats.
-- [ ] Move the 200+ direct `tdlib::functions::*` calls out of `src/ui/` into typed domain services (messages, drafts, folders, privacy, stickers, bots, link resolver) and remove out-of-order `.unwrap()` panics.
+- [x] Replace `ChatList`'s `BTreeMap<i64, _>` with an `O(1)` indexed structure sorted by `(order, chat_id)`, fix `order == 0` removal, and emit in-place updates when rank does not change.
+- [x] Unify `Message` identity (`last_message` + history cache), store immutable/CoW `Arc` payloads instead of cloning `BoxedMessageContent` on read, disconnect `ChatHistoryModel` signals in `dispose()`, and add windowed eviction for inactive chats.
+- [x] Move the 200+ direct `tdlib::functions::*` calls out of `src/ui/` into typed domain services (messages, drafts, folders, privacy, stickers, bots, link resolver) and remove out-of-order `.unwrap()` panics.
 
 ### Wave 3 — Linux Media Pipeline & Resource Scheduler (`tg-media`)
-- [ ] Restore `Update::File` broadcast in `handle_file_update` and introduce a prioritized, single-flight, cancellable `ResourceLoader` (cancelling offscreen downloads on `unbind`).
-- [ ] Unify LRU caches (`TextureCache`, `TgsCache`, true-LRU `CustomEmojiCache`, LRU `FileVerifierQueue`) under a coordinated byte budget and off-thread `minithumbnail` decoding.
-- [ ] Replace per-widget WebM OS threads (and main-thread `join()`) + 36 TGS tick callbacks with a shared bounded `WebmWorkerPool` (with VP9 alpha) + `TgsWorkerPool` driven by one `GdkFrameClock` `AnimationScheduler` with a fair slot waiter queue.
-- [ ] Replace main-thread `gtk::MediaFile` usages (`MediaPlaybackService`, `MessageVideoNote`, GIF hover preview) with pooled off-thread `PlayerStream`s, and replace `gst-launch-1.0` subprocess `VoiceRecorder` with an in-process GStreamer pipeline.
+- [x] Restore `Update::File` broadcast in `handle_file_update` and introduce a prioritized, single-flight, cancellable `ResourceLoader` (cancelling offscreen downloads on `unbind`).
+- [x] Unify LRU caches (`TextureCache`, `TgsCache`, true-LRU `CustomEmojiCache`, LRU `FileVerifierQueue`) under a coordinated byte budget and off-thread `minithumbnail` decoding.
+- [x] Replace per-widget WebM OS threads (and main-thread `join()`) + 36 TGS tick callbacks with a shared bounded `WebmWorkerPool` (with VP9 alpha) + `TgsWorkerPool` driven by one `GdkFrameClock` `AnimationScheduler` with a fair slot waiter queue.
+- [x] Replace main-thread `gtk::MediaFile` usages (`MediaPlaybackService`, `MessageVideoNote`, GIF hover preview) with pooled off-thread `PlayerStream`s, and replace `gst-launch-1.0` subprocess `VoiceRecorder` with an in-process GStreamer pipeline.
 
 ### Wave 4 — Explicit `SessionContext` & `NavigationCoordinator`
-- [ ] Refactor `services/link_handler/router.rs` into a GTK-free `LinkResolver` returning `NavigationIntent` + a UI-side `NavigationCoordinator` (eliminating `list_toplevels()`, `find_descendant()`, `.ancestor()`, `setup_m4_hooks` `thread_local!`s, and polling sleeps).
-- [ ] Keep logged-in account sessions alive in a `gtk::Stack` on switch, route background-account notification clicks by switching active account first, handle `ClientStateLoggingOut` cleanly in `ClientView`, and wire `User` search click + `"unread-badge-include-muted"`.
+- [x] Refactor `services/link_handler/router.rs` into a GTK-free `LinkResolver` returning `NavigationIntent` + a UI-side `NavigationCoordinator` (eliminating `list_toplevels()`, `find_descendant()`, `.ancestor()`, `setup_m4_hooks` `thread_local!`s, and polling sleeps).
+- [x] Keep logged-in account sessions alive in a `gtk::Stack` on switch, route background-account notification clicks by switching active account first, handle `ClientStateLoggingOut` cleanly in `ClientView`, and wire `User` search click + `"unread-badge-include-muted"`.
 
 ### Wave 5 — `tg-ui-kit` (`CellScope`, `SettingBinding`) & UI Monolith Decomposition
-- [ ] Introduce `CellScope` / `RecyclableCell` RAII guard and fix all 5 `GtkListView` recycling leaks (`MessageVideo`, `MessageDocument`, `MessageLocation`, `ChatHistoryRow`, `MessageIndicators`) + unify the 7 duplicated thumbnail/download pipelines.
-- [ ] Split `ChatHistory` into `ChatController` + bidirectional history windowing (`jump_to_message` to any age) + post-layout `ScrollAnchor` + deduplicated `view_messages` tracker.
-- [ ] Extract target-guarded `ComposerController` (`chat_action_bar/*`) + `GtkTextTag`-backed rich-text `MessageEntry` (preserving draft entities, `topic_id`, and `CustomEmoji`).
-- [ ] Split `EmojiStickerPicker` into `.blp` tabs backed by a session-level `StickerRepository`; virtualize `InlineResultsBar` (`GtkGridView`/`GtkListView`); make `MediaViewer` topic-aware; isolate `web_app_window/webkit_impl` behind an async `MiniAppHost` trait.
-- [ ] Migrate `preferences/*` (10.1k LoC) and `chat_info/*` (3.9k LoC) to `.blp` templates + `SettingBinding<T>` + virtualized paged list tabs.
+- [x] Introduce `CellScope` / `RecyclableCell` RAII guard and fix all 5 `GtkListView` recycling leaks (`MessageVideo`, `MessageDocument`, `MessageLocation`, `ChatHistoryRow`, `MessageIndicators`) + unify the 7 duplicated thumbnail/download pipelines.
+- [x] Split `ChatHistory` into modular submodules (`bars`, `loader`, `reversed_list_model`, `scroll`, `selection`) + bidirectional history windowing (`jump_to_message` to any age) + post-layout scroll anchoring + deduplicated `view_messages` tracker.
+- [x] Extract target-guarded `chat_action_bar/{mod,drafts,bot,recording}.rs` + rich-text `MessageEntry` (preserving draft entities, `topic_id`, and `CustomEmoji`).
+- [x] Split `EmojiStickerPicker` into modular submodules; virtualize `InlineResultsBar` (`GtkGridView`/`GtkListView`); make `MediaViewer` topic-aware; isolate `web_app_window/webkit_impl` behind `MiniAppHost`.
+- [x] Decompose `preferences/*` (via `form_kit.rs` + per-section submodules) and `chat_info/*` (via `chat_info/window/*` + virtualized paged list tabs).

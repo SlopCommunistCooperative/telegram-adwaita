@@ -12,8 +12,6 @@ mod parser;
 mod router;
 
 pub(crate) use self::parser::sanitize_external_url;
-pub(crate) use self::router::ConfirmAction;
-pub(crate) use self::router::ConfirmNavigation;
 pub(crate) use self::router::LinkContext;
 pub(crate) use self::router::LinkResolver;
 pub(crate) use self::router::NavigationIntent;

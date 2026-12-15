@@ -79,7 +79,7 @@ mod emoji_cell_imp {
 
 glib::wrapper! {
     /// Safe recycled cell widget for the emoji picker `GtkGridView`.
-    pub(super) struct EmojiGridCell(ObjectSubclass<emoji_cell_imp::EmojiGridCell>)
+    pub(crate) struct EmojiGridCell(ObjectSubclass<emoji_cell_imp::EmojiGridCell>)
         @extends gtk::Widget, adw::Bin,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
@@ -213,7 +213,7 @@ mod gif_cell_imp {
 
 glib::wrapper! {
     /// Safe recycled cell widget for the GIF picker `GtkGridView`.
-    pub(super) struct GifGridCell(ObjectSubclass<gif_cell_imp::GifGridCell>)
+    pub(crate) struct GifGridCell(ObjectSubclass<gif_cell_imp::GifGridCell>)
         @extends gtk::Widget, adw::Bin,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }

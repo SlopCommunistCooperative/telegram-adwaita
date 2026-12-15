@@ -1,7 +1,7 @@
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
-use glib::clone;
+use gtk::glib::{self, clone};
 
 use super::selection::compute_bulk_delete_mode;
 use super::selection::format_copied_messages_text;

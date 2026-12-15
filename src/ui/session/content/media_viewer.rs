@@ -589,7 +589,7 @@ impl MediaViewer {
             glib::Propagation::Proceed,
             move |_, uri| {
                 if let Some(session) = obj.imp().session.upgrade() {
-                    crate::services::link_handler::open_url(&obj, &session, uri.to_owned());
+                    crate::ui::navigation::open_url(&obj, &session, uri.to_owned());
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed

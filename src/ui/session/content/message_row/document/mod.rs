@@ -270,7 +270,7 @@ impl MessageDocument {
                 imp.file_box.add_css_class("with-thumbnail");
 
                 let session = message.chat_().session_();
-                super::super::cell_scope::load_thumbnail_preview(
+                crate::ui::session::content::message_row::cell_scope::load_thumbnail_preview(
                     &imp.scope,
                     data.document.minithumbnail,
                     data.document.thumbnail,

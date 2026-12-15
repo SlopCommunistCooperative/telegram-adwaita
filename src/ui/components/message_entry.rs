@@ -844,7 +844,9 @@ fn restore_custom_emojis_after_markdown(
         });
     }
 
-    parsed.entities.sort_by_key(|e| (e.offset, e.length));
+    parsed
+        .entities
+        .sort_by_key(|e| (e.offset, std::cmp::Reverse(e.length)));
     parsed
 }
 

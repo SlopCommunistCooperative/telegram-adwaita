@@ -339,6 +339,7 @@ impl super::ChatHistory {
             }
         }
     }
+}
 
 #[cfg(test)]
 mod scroll_tests {

@@ -80,7 +80,7 @@ mod imp {
 
     #[derive(Debug, Default)]
     pub(crate) struct MessageVideoNote {
-        pub(super) scope: super::cell_scope::CellScope,
+        pub(super) scope: super::super::cell_scope::CellScope,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) displayed_file_id: Cell<i32>,
         pub(super) is_downloading: Cell<bool>,

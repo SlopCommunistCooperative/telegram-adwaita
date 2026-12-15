@@ -163,7 +163,8 @@ impl LinkDomain {
         parameter: String,
     ) -> TdResult<()> {
         tdlib::functions::send_bot_start_message(bot_user_id, chat_id, parameter, self.client_id)
-            .await
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn search_sticker_set(

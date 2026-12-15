@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
-use gtk::glib::clone;
+use gtk::glib::{self, clone};
 
 use super::super::{form_kit, PreferencesDialog};
 use super::subpages;

@@ -54,7 +54,7 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/video.ui")]
     pub(crate) struct MessageVideo {
-        pub(super) scope: super::cell_scope::CellScope,
+        pub(super) scope: super::super::cell_scope::CellScope,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) is_animation: Cell<bool>,
         pub(super) displayed_file_id: Cell<i32>,
