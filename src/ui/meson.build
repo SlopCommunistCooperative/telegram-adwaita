@@ -24,7 +24,6 @@ blueprints = custom_target('blueprints',
 
     'session/contacts_window/row.blp',
     'session/content/chat_action_bar.blp',
-    'session/content/chat_info_window.blp',
     'session/content/event_row.blp',
     'session/content/message_menu.blp',
     'session/content/message_row/base.blp',
