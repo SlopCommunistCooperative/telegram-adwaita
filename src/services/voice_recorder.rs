@@ -89,9 +89,8 @@ impl VoiceRecorder {
                     match child.try_wait() {
                         Ok(Some(status)) => {
                             let _ = fs::remove_file(&output_path);
-                            last_err = Some(format!(
-                                "{source} exited immediately with status {status}"
-                            ));
+                            last_err =
+                                Some(format!("{source} exited immediately with status {status}"));
                             log::info!(
                                 "VoiceRecorder source '{source}' exited early ({status}), trying fallback"
                             );
@@ -136,9 +135,9 @@ impl VoiceRecorder {
             }
         }
 
-        Err(VoiceRecorderError::SpawnFailed(
-            last_err.unwrap_or_else(|| "no working audio source found".to_string()),
-        ))
+        Err(VoiceRecorderError::SpawnFailed(last_err.unwrap_or_else(
+            || "no working audio source found".to_string(),
+        )))
     }
 
     fn spawn_with_source(source: &str, output_path: &Path) -> std::io::Result<Child> {
@@ -359,17 +358,14 @@ fn resample_samples(samples: &[f64], max_samples: usize) -> Vec<f64> {
         let end = (((i + 1) * samples.len()) / max_samples)
             .max(start + 1)
             .min(samples.len());
-        let peak = samples[start..end]
-            .iter()
-            .copied()
-            .fold(0.0_f64, f64::max);
+        let peak = samples[start..end].iter().copied().fold(0.0_f64, f64::max);
         out.push(peak);
     }
     out
 }
 
 /// Encodes normalized `[0.0, 1.0]` amplitude samples into TDLib's 5-bit packed waveform format
-/// (at most 100 samples, packed LSB-first matching `voice_note::decode_waveform_bars`).
+/// (at most 100 samples, packed LSB-first: sample `i` occupies bits `5*i .. 5*i+5`).
 pub(crate) fn pack_waveform(samples: &[f64]) -> Vec<u8> {
     if samples.is_empty() {
         return Vec::new();
@@ -405,10 +401,28 @@ pub(crate) fn pack_waveform(samples: &[f64]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::MessageVoiceNote;
 
-    fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
-        MessageVoiceNote::decode_waveform_bars(base64_waveform, target_bars)
+    /// Pure inverse of [`pack_waveform`]: unpacks TDLib's LSB-first 5-bit waveform into
+    /// normalized `[0.0, 1.0]` samples. Kept local so this service has no `crate::ui` dependency.
+    fn unpack_waveform(bytes: &[u8]) -> Vec<f64> {
+        let sample_count = (bytes.len() * 8) / 5;
+        (0..sample_count)
+            .map(|i| {
+                let bit_offset = i * 5;
+                let byte_idx = bit_offset / 8;
+                let lo = u16::from(bytes[byte_idx]);
+                let hi = u16::from(bytes.get(byte_idx + 1).copied().unwrap_or(0));
+                let word = lo | (hi << 8);
+                f64::from((word >> (bit_offset % 8)) & 0x1F) / 31.0
+            })
+            .collect()
+    }
+
+    fn decode_base64_waveform(base64_waveform: &str, sample_count: usize) -> Vec<f64> {
+        let mut samples = unpack_waveform(&glib::base64_decode(base64_waveform));
+        // Trailing padding bits may decode as an extra (zero) sample.
+        samples.truncate(sample_count);
+        samples
     }
 
     #[test]
@@ -416,22 +430,20 @@ mod tests {
         // Two samples: 31 (1.0) and 15 (15/31) -> 0b11111 | (0b01111 << 5) = 0x01FF -> [0xFF, 0x01]
         let packed = pack_waveform(&[1.0, 15.0 / 31.0]);
         assert_eq!(packed, vec![0xFF, 0x01]);
+        let unpacked = unpack_waveform(&packed);
+        assert!((unpacked[0] - 1.0).abs() < 1e-9);
+        assert!((unpacked[1] - 15.0 / 31.0).abs() < 1e-9);
     }
 
     #[test]
-    fn pack_waveform_round_trips_with_voice_note_unpacker() {
-        let input: Vec<f64> = (0..40)
-            .map(|i| {
-                // Keep values >= 0.16 because decode_waveform_bars floors bars at 0.12 for visibility
-                0.16 + 0.84 * (i as f64 / 39.0)
-            })
-            .collect();
+    fn pack_waveform_round_trips_with_local_unpacker() {
+        let input: Vec<f64> = (0..40).map(|i| i as f64 / 39.0).collect();
 
         let packed = pack_waveform(&input);
         assert_eq!(packed.len(), (40 * 5usize).div_ceil(8));
 
         let b64 = glib::base64_encode(&packed);
-        let decoded = decode_waveform_bars(&b64, input.len());
+        let decoded = decode_base64_waveform(&b64, input.len());
         assert_eq!(decoded.len(), input.len());
 
         // 5-bit quantization step is 1/31 (~0.0323), so round-trip error must stay within half a step (+epsilon).
@@ -444,20 +456,30 @@ mod tests {
     }
 
     #[test]
+    fn every_5bit_level_round_trips_exactly() {
+        let levels: Vec<f64> = (0..=31).map(|q| f64::from(q) / 31.0).collect();
+        let unpacked = unpack_waveform(&pack_waveform(&levels));
+        for (q, (orig, dec)) in levels.iter().zip(unpacked.iter()).enumerate() {
+            assert!((orig - dec).abs() < 1e-9, "level {q}: {orig} != {dec}");
+        }
+    }
+
+    #[test]
     fn pack_waveform_downsamples_long_recordings_to_100_samples() {
         let long_input: Vec<f64> = (0..500).map(|i| (i % 10) as f64 / 9.0).collect();
         let packed = pack_waveform(&long_input);
         assert_eq!(packed.len(), (100 * 5usize).div_ceil(8)); // 63 bytes max
+        assert_eq!(unpack_waveform(&packed).len(), 100);
     }
 
     #[test]
     fn pack_waveform_handles_empty_and_non_finite() {
         assert!(pack_waveform(&[]).is_empty());
+        assert!(unpack_waveform(&[]).is_empty());
         let packed = pack_waveform(&[f64::NAN, f64::NEG_INFINITY, 2.0, -0.5]);
         let b64 = glib::base64_encode(&packed);
-        let decoded = decode_waveform_bars(&b64, 4);
-        assert_eq!(decoded.len(), 4);
-        assert!((decoded[2] - 1.0).abs() < 1e-6);
+        let decoded = decode_base64_waveform(&b64, 4);
+        assert_eq!(decoded, vec![0.0, 0.0, 1.0, 0.0]);
     }
 
     #[test]

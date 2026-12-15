@@ -159,7 +159,10 @@ impl Decoder {
     }
 }
 
-fn collect_paired_frames(color: &mut Decoder, mut alpha: Option<&mut Decoder>) -> Vec<DecodedFrame> {
+fn collect_paired_frames(
+    color: &mut Decoder,
+    mut alpha: Option<&mut Decoder>,
+) -> Vec<DecodedFrame> {
     let mut color_iter = ptr::null();
     let mut alpha_iter = ptr::null();
     let mut frames = Vec::new();
@@ -376,6 +379,9 @@ fn error_message(result: vpx_sys::vpx_codec_err_t) -> String {
 // 3 + VPX_CODEC_ABI_VERSION (4) + VPX_IMAGE_ABI_VERSION (5)
 const VPX_DECODER_ABI_VERSION: c_int = 12;
 
+/// How many decoded frames may wait for the UI before the worker blocks.
+const FRAME_QUEUE_CAPACITY: usize = 3;
+
 /// A message from a worker thread to its widget.
 enum WorkerMessage {
     Frame {
@@ -501,8 +507,8 @@ fn run_worker(
         return;
     };
 
-    let has_alpha = container.track.alpha_mode
-        || container.blocks.iter().any(|block| block.alpha.is_some());
+    let has_alpha =
+        container.track.alpha_mode || container.blocks.iter().any(|block| block.alpha.is_some());
 
     loop {
         let mut color_decoder = match Decoder::new(codec) {
@@ -819,10 +825,8 @@ fn run_gstreamer_worker(
                                 break 'playback;
                             }
                             gst::MessageView::Error(err) => {
-                                let detail = format!(
-                                    "Failed to decode WebM via GStreamer: {}",
-                                    err.error()
-                                );
+                                let detail =
+                                    format!("Failed to decode WebM via GStreamer: {}", err.error());
                                 stop_pipeline(&pipeline, frame_rx);
                                 send_failed(detail);
                                 return;
@@ -859,7 +863,10 @@ mod imp {
         pub(super) is_playing: Cell<bool>,
         pub(super) picture: OnceLock<gtk::Picture>,
         pub(super) commands: RefCell<Option<mpsc::Sender<WorkerCommand>>>,
-        pub(super) worker: RefCell<Option<std::thread::JoinHandle<()>>>,
+        /// The receiving end of the current worker's frame channel. Closing it
+        /// makes a worker blocked on a full channel (`send_blocking`) return
+        /// immediately, so it exits without being joined on the GTK thread.
+        pub(super) frames: RefCell<Option<async_channel::Receiver<WorkerMessage>>>,
         pub(super) generation: Cell<u64>,
         pub(super) failed: Cell<bool>,
     }
@@ -947,14 +954,22 @@ impl WebmAnimation {
         self.start();
     }
 
+    /// Signals the current worker to shut down WITHOUT waiting for it.
+    ///
+    /// Called from `dispose()` and `replay()` on the GTK main thread, so it
+    /// must never `join()`: the worker may be mid-decode or tearing down a
+    /// GStreamer pipeline. Instead it is told to stop (`Stop` + dropping the
+    /// command sender, which also wakes a paused worker) and its frame channel
+    /// is closed (which wakes a worker blocked on backpressure). The detached
+    /// thread then releases its decoder/pipeline on its own.
     fn stop_worker(&self) {
         let imp = self.imp();
         imp.generation.set(imp.generation.get().wrapping_add(1));
         if let Some(commands) = imp.commands.take() {
             let _ = commands.send(WorkerCommand::Stop);
         }
-        if let Some(handle) = imp.worker.take() {
-            let _ = handle.join();
+        if let Some(frames) = imp.frames.take() {
+            frames.close();
         }
     }
 
@@ -978,17 +993,26 @@ impl WebmAnimation {
         imp.generation.set(gen);
 
         let (commands, command_receiver) = mpsc::channel();
-        imp.commands.replace(Some(commands));
 
-        let (sender, receiver) = async_channel::unbounded::<WorkerMessage>();
+        // Bounded: the worker blocks once FRAME_QUEUE_CAPACITY decoded frames
+        // are waiting, instead of ballooning RAM when the UI falls behind.
+        let (sender, receiver) = async_channel::bounded::<WorkerMessage>(FRAME_QUEUE_CAPACITY);
         let path = PathBuf::from(self.path());
         let looped = self.looped();
 
-        let handle = std::thread::Builder::new()
+        // The thread is detached on purpose (see `stop_worker`).
+        let spawned = std::thread::Builder::new()
             .name("webm-animation".to_owned())
-            .spawn(move || run_worker(path, looped, command_receiver, sender))
-            .expect("failed to spawn a WebM animation thread");
-        imp.worker.replace(Some(handle));
+            .spawn(move || run_worker(path, looped, command_receiver, sender));
+        if let Err(e) = spawned {
+            log::warn!("Failed to spawn a WebM animation thread: {e}");
+            imp.failed.set(true);
+            self.set_is_playing(false);
+            self.emit_by_name::<()>("error", &[]);
+            return;
+        }
+        imp.commands.replace(Some(commands));
+        imp.frames.replace(Some(receiver.clone()));
         self.set_is_playing(true);
 
         let obj = self.downgrade();
@@ -1014,11 +1038,9 @@ impl WebmAnimation {
                             &glib::Bytes::from_owned(rgba),
                             width as usize * 4,
                         );
-                        obj.imp()
-                            .picture
-                            .get()
-                            .unwrap()
-                            .set_paintable(Some(&texture));
+                        if let Some(picture) = obj.imp().picture.get() {
+                            picture.set_paintable(Some(&texture));
+                        }
                     }
                     WorkerMessage::Done => {
                         // Keep the last frame on screen.
@@ -1029,6 +1051,7 @@ impl WebmAnimation {
                         log::warn!("WebM animation failed: {error}");
                         obj.imp().failed.set(true);
                         obj.imp().commands.replace(None);
+                        obj.imp().frames.replace(None);
                         obj.set_is_playing(false);
                         obj.emit_by_name::<()>("error", &[]);
                         break;
@@ -1060,7 +1083,7 @@ mod tests {
     /// decoded frames (width, height, RGBA length).
     fn decode_all(path: PathBuf) -> Result<Vec<(i32, i32, usize)>, String> {
         let (_commands_sender, commands) = mpsc::channel();
-        let (sender, receiver) = async_channel::unbounded();
+        let (sender, receiver) = async_channel::bounded(FRAME_QUEUE_CAPACITY);
 
         let worker = std::thread::spawn(move || run_worker(path, false, commands, sender));
 
@@ -1199,6 +1222,37 @@ mod tests {
     fn missing_file_is_reported() {
         let error = decode_all(fixture("missing.webm")).unwrap_err();
         assert!(error.contains("Failed to open"), "{error}");
+    }
+
+    /// A looping worker whose consumer stops reading must block on the bounded
+    /// frame queue (no unbounded RAM growth), and must exit promptly once the
+    /// queue is closed, as `stop_worker` does instead of joining it.
+    #[test]
+    fn looping_worker_applies_backpressure_and_stops_when_closed() {
+        let (commands_sender, commands) = mpsc::channel();
+        let (sender, receiver) = async_channel::bounded(FRAME_QUEUE_CAPACITY);
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            run_worker(fixture("vp8.webm"), true, commands, sender);
+            let _ = done_tx.send(());
+        });
+
+        // Wait until the queue is full: the worker is now blocked on it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while receiver.len() < FRAME_QUEUE_CAPACITY && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(receiver.len(), FRAME_QUEUE_CAPACITY);
+        assert!(done_rx.try_recv().is_err(), "a looping worker exited early");
+
+        // Shut down like `stop_worker`: Stop + close, without joining.
+        let _ = commands_sender.send(WorkerCommand::Stop);
+        receiver.close();
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "the worker did not exit after its frame queue was closed"
+        );
     }
 
     #[test]

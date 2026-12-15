@@ -62,6 +62,15 @@ fn private_user_id(chat: &tdlib::types::Chat) -> Option<UserId> {
     }
 }
 
+/// Short grace for an `updateNewChat` that a `getChat` reply overtook on the main loop.
+const CHAT_UPDATE_GRACE_TICKS: u32 = 10;
+const CHAT_UPDATE_GRACE_TICK: Duration = Duration::from_millis(20);
+/// How long to wait for a selected chat's history to be shown before jumping in it.
+const HISTORY_WAIT_TICKS: u32 = 30;
+const HISTORY_WAIT_TICK: Duration = Duration::from_millis(100);
+/// Time for a freshly shown history to load its first page before a jump.
+const HISTORY_SETTLE_DELAY: Duration = Duration::from_millis(300);
+
 // ---------------------------------------------------------------------------
 // Mini Apps hook
 // ---------------------------------------------------------------------------
@@ -337,15 +346,31 @@ impl Ctx {
 
     // ---- chat helpers ----------------------------------------------------
 
-    /// Waits (briefly) until TDLib's `updateNewChat` has reached the model.
+    /// Returns the model chat once TDLib's `updateNewChat` has reached the session.
+    ///
+    /// Instead of blindly polling, this asks TDLib for the chat: TDLib sends
+    /// `updateNewChat` before it answers `getChat`, so the chat is known once the
+    /// reply arrives. Only if the reply overtook the update on the main loop is a
+    /// few short ticks of grace given.
     async fn wait_for_chat(&self, chat_id: ChatId) -> Option<model::Chat> {
-        for _ in 0..40 {
+        if let Some(chat) = self.session.try_chat(chat_id) {
+            return Some(chat);
+        }
+        if let Err(err) = tdlib::functions::get_chat(chat_id, self.client_id()).await {
+            log::warn!("getChat({chat_id}) failed: {err:?}");
+            return None;
+        }
+        for _ in 0..CHAT_UPDATE_GRACE_TICKS {
             if let Some(chat) = self.session.try_chat(chat_id) {
                 return Some(chat);
             }
-            glib::timeout_future(Duration::from_millis(50)).await;
+            glib::timeout_future(CHAT_UPDATE_GRACE_TICK).await;
         }
-        None
+        let chat = self.session.try_chat(chat_id);
+        if chat.is_none() {
+            log::warn!("Chat {chat_id} did not reach the session");
+        }
+        chat
     }
 
     /// Selects the chat in the sidebar / content area.
@@ -374,15 +399,20 @@ impl Ctx {
         if message_id <= 0 {
             return;
         }
-        for _ in 0..30 {
+        // There is no "history ready" signal to await: wait (bounded) for the selected
+        // chat's history to be shown, then let its first page settle before jumping.
+        for _ in 0..HISTORY_WAIT_TICKS {
             if let Some(history) = self.find_history(Some(chat_id)) {
-                // Give the history model a moment to load its first page.
-                glib::timeout_future(Duration::from_millis(300)).await;
-                history.jump_to_message(message_id);
+                glib::timeout_future(HISTORY_SETTLE_DELAY).await;
+                // The user may have switched chats while we waited.
+                if history.chat().is_some_and(|chat| chat.id() == chat_id) {
+                    history.jump_to_message(message_id);
+                }
                 return;
             }
-            glib::timeout_future(Duration::from_millis(100)).await;
+            glib::timeout_future(HISTORY_WAIT_TICK).await;
         }
+        log::warn!("Chat {chat_id} was not shown; cannot jump to message {message_id}");
     }
 
     fn show_profile(&self, chat: &model::Chat) {
@@ -734,10 +764,6 @@ impl Ctx {
                     return;
                 }
                 // Make sure TDLib has handed the chat object to us.
-                if let Err(err) = tdlib::functions::get_chat(info.chat_id, self.client_id()).await {
-                    self.error_toast(&gettext("Could not open the chat"), &err);
-                    return;
-                }
                 if self.open_chat(info.chat_id).await.is_none() {
                     self.toast(&gettext("Could not open the chat"));
                     return;
@@ -935,4 +961,3 @@ impl Ctx {
         }
     }
 }
-

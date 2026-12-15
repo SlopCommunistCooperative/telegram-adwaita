@@ -34,6 +34,7 @@ mod imp {
     pub(crate) struct Search {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) search_generation: Cell<u64>,
+        pub(super) activate_generation: Cell<u64>,
         pub(super) debounce_source: RefCell<Option<glib::SourceId>>,
         #[template_child]
         pub(super) toolbar_view: TemplateChild<adw::ToolbarView>,
@@ -61,7 +62,9 @@ mod imp {
                 "sidebar-search.clear-recent-chats",
                 None,
                 |widget, _, _| async move {
-                    let session = widget.session().unwrap();
+                    let Some(session) = widget.session() else {
+                        return;
+                    };
                     if let Err(e) =
                         tdlib::functions::clear_recently_found_chats(session.client_().id()).await
                     {
@@ -154,6 +157,16 @@ impl Search {
         self.imp().session.upgrade()
     }
 
+    /// Types `query` into the search entry, which starts a (debounced) search.
+    pub(crate) fn set_query(&self, query: &str) {
+        self.imp().search_entry.set_text(query);
+    }
+
+    /// The current results: `Section` headers, `model::Chat`s and `model::User`s.
+    pub(crate) fn results(&self) -> Option<gio::ListModel> {
+        self.imp().selection.model()
+    }
+
     pub(crate) fn set_session(&self, session: Option<&model::ClientStateSession>) {
         if self.session().as_ref() == session {
             return;
@@ -244,11 +257,13 @@ impl Search {
                 if obj.imp().search_generation.get() != generation {
                     return;
                 }
-                obj.imp().stack.set_visible_child_name(if list.n_items() > 0 {
-                    "results"
-                } else {
-                    "empty"
-                });
+                obj.imp()
+                    .stack
+                    .set_visible_child_name(if list.n_items() > 0 {
+                        "results"
+                    } else {
+                        "empty"
+                    });
             }
         ));
 
@@ -448,31 +463,71 @@ impl Search {
 
     #[template_callback]
     async fn list_activate(&self, position: u32) {
-        let item = self.imp().selection.item(position).unwrap();
-        let session = self.session().unwrap();
-        let sidebar = utils::ancestor::<_, ui::Sidebar>(self);
+        let Some(item) = self.imp().selection.item(position) else {
+            return;
+        };
+        let Some(session) = self.session() else {
+            return;
+        };
+        let client_id = session.client_().id();
 
-        if let Some(chat) = item.downcast_ref::<model::Chat>() {
-            sidebar.set_selected_chat(Some(chat));
+        // Only the latest activation may select a chat once its lookup finished.
+        let imp = self.imp();
+        let generation = imp.activate_generation.get().wrapping_add(1);
+        imp.activate_generation.set(generation);
 
-            if let Err(e) =
-                tdlib::functions::add_recently_found_chat(chat.id(), session.client_().id()).await
-            {
-                log::warn!("Failed to add recently found chat: {:?}", e);
-            }
+        let chat = if let Some(chat) = item.downcast_ref::<model::Chat>() {
+            Some(chat.clone())
         } else if let Some(user) = item.downcast_ref::<model::User>() {
-            // TODO
-            // session.select_chat(chat);
-
-            if let Err(e) =
-                tdlib::functions::add_recently_found_chat(user.id(), session.client_().id()).await
+            // Contacts are listed as users: open (or create) their private chat.
+            let result = tdlib::functions::create_private_chat(user.id(), false, client_id).await;
+            if imp.activate_generation.get() != generation
+                || self.session().as_ref() != Some(&session)
             {
-                log::warn!("Failed to add recently found chat: {:?}", e);
+                return;
+            }
+            match result {
+                Ok(tdlib::enums::Chat::Chat(data)) => {
+                    let chat = session.try_chat(data.id);
+                    if chat.is_none() {
+                        log::warn!("Private chat {} is not known to the session yet", data.id);
+                    }
+                    chat
+                }
+                Err(e) => {
+                    log::warn!("Failed to create private chat with {}: {e:?}", user.id());
+                    None
+                }
             }
         } else {
             log::warn!("Unexpected item type: {:?}", item);
-        }
+            None
+        };
 
+        let Some(chat) = chat else {
+            return;
+        };
+
+        self.select_chat(&chat);
         self.emit_by_name::<()>("close", &[]);
+
+        if let Err(e) = tdlib::functions::add_recently_found_chat(chat.id(), client_id).await {
+            log::warn!("Failed to add recently found chat: {:?}", e);
+        }
+    }
+
+    /// Shows `chat` in the sidebar's session, which also reveals the content page
+    /// when the split view is collapsed (see `ui::Session`).
+    fn select_chat(&self, chat: &model::Chat) {
+        match self
+            .ancestor(ui::Sidebar::static_type())
+            .and_downcast::<ui::Sidebar>()
+        {
+            Some(sidebar) => sidebar.set_selected_chat(Some(chat)),
+            None => log::warn!(
+                "Search is not inside a sidebar; cannot select chat {}",
+                chat.id()
+            ),
+        }
     }
 }

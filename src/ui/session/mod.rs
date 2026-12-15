@@ -6,6 +6,7 @@ mod row;
 mod sidebar;
 mod switcher;
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
@@ -17,7 +18,9 @@ use gtk::CompositeTemplate;
 
 pub(crate) use self::contacts_window::ContactsWindow;
 pub(crate) use self::contacts_window::Row as ContactRow;
-pub(crate) use self::player_stream::PlayerStream;
+pub(crate) use self::content::bot_hooks;
+pub(crate) use self::content::copy_message_link;
+pub(crate) use self::content::message_topic_from_id;
 #[allow(unused_imports)]
 pub(crate) use self::content::web_app_bridge;
 pub(crate) use self::content::web_app_window;
@@ -25,7 +28,6 @@ pub(crate) use self::content::Background;
 pub(crate) use self::content::ChatActionBar;
 pub(crate) use self::content::ChatHistory;
 pub(crate) use self::content::ChatHistoryRow;
-pub(crate) use self::content::bot_hooks;
 pub(crate) use self::content::ChatInfoWindow;
 pub(crate) use self::content::ChatSearchBar;
 pub(crate) use self::content::Content;
@@ -64,8 +66,7 @@ pub(crate) use self::content::MessageVideoNote;
 pub(crate) use self::content::MessageVoiceNote;
 pub(crate) use self::content::PinnedMessageBar;
 pub(crate) use self::content::SendMediaWindow;
-pub(crate) use self::content::copy_message_link;
-pub(crate) use self::content::message_topic_from_id;
+pub(crate) use self::player_stream::PlayerStream;
 pub(crate) use self::preferences::PreferencesDialog;
 pub(crate) use self::row::Row;
 pub(crate) use self::sidebar::Avatar as SidebarAvatar;
@@ -97,6 +98,8 @@ mod imp {
     #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/mod.ui")]
     pub(crate) struct Session {
         pub(super) model: glib::WeakRef<model::ClientStateSession>,
+        /// Bumped by every `select_chat` so a slow chat lookup can't override a newer selection.
+        pub(super) select_generation: Cell<u64>,
         #[template_child]
         pub(super) split_view: TemplateChild<adw::NavigationSplitView>,
         #[template_child]
@@ -187,6 +190,24 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            // Any selection of a chat (chat list, search, contacts, links, notifications)
+            // must reveal the content page when the split view is collapsed.
+            let split_view = self.split_view.downgrade();
+            self.sidebar.connect_selected_chat_notify(move |sidebar| {
+                if sidebar.selected_chat().is_none() {
+                    return;
+                }
+                if let Some(split_view) = split_view.upgrade() {
+                    if split_view.is_collapsed() {
+                        split_view.set_show_content(true);
+                    }
+                }
+            });
+        }
     }
 
     impl WidgetImpl for Session {}
@@ -210,29 +231,67 @@ impl Session {
         self.imp().model.upgrade()
     }
 
+    /// Selects the chat `id`, which may also be the id of a user (e.g. from the contacts),
+    /// whose private chat is then created.
     pub(crate) fn select_chat(&self, id: ChatId) {
-        match self.model().unwrap().try_chat(id) {
-            Some(chat) => self.imp().sidebar.set_selected_chat(Some(&chat)),
-            None => utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                async move {
-                    match tdlib::functions::create_private_chat(
-                        id,
-                        true,
-                        obj.model().unwrap().client_().id(),
-                    )
-                    .await
-                    {
-                        Ok(tdlib::enums::Chat::Chat(data)) => obj
-                            .imp()
-                            .sidebar
-                            .set_selected_chat(obj.model().unwrap().try_chat(data.id).as_ref()),
-                        Err(e) => log::warn!("Failed to create private chat: {:?}", e),
-                    }
-                }
-            )),
+        let imp = self.imp();
+        let generation = imp.select_generation.get().wrapping_add(1);
+        imp.select_generation.set(generation);
+
+        let Some(model) = self.model() else {
+            log::warn!("Cannot select chat {id}: the session is gone");
+            return;
+        };
+
+        if let Some(chat) = model.try_chat(id) {
+            self.show_chat(&chat);
+            return;
         }
+
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let client_id = model.client_().id();
+                let chat_id = match tdlib::functions::get_chat(id, client_id).await {
+                    Ok(tdlib::enums::Chat::Chat(data)) => Some(data.id),
+                    // Positive ids that aren't chats yet are user ids without a private chat.
+                    Err(_) if id > 0 => {
+                        match tdlib::functions::create_private_chat(id, true, client_id).await {
+                            Ok(tdlib::enums::Chat::Chat(data)) => Some(data.id),
+                            Err(e) => {
+                                log::warn!("Failed to create private chat {id}: {e:?}");
+                                None
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to get chat {id}: {e:?}");
+                        None
+                    }
+                };
+
+                // A newer selection, or another account, took over while we waited.
+                if obj.imp().select_generation.get() != generation
+                    || obj.model().as_ref() != Some(&model)
+                {
+                    return;
+                }
+                let Some(chat_id) = chat_id else {
+                    return;
+                };
+                match model.try_chat(chat_id) {
+                    Some(chat) => obj.show_chat(&chat),
+                    None => log::warn!("Chat {chat_id} is not known to the session yet"),
+                }
+            }
+        ));
+    }
+
+    fn show_chat(&self, chat: &model::Chat) {
+        let imp = self.imp();
+        imp.sidebar.set_selected_chat(Some(chat));
+        imp.split_view.set_show_content(true);
     }
 
     pub(crate) fn handle_paste_action(&self) {

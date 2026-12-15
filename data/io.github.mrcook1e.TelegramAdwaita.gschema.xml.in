@@ -117,5 +117,26 @@
       <summary>Message Archive Retention (Days)</summary>
       <description>Number of days to keep archived messages locally (0 means forever)</description>
     </key>
+    <key name="auto-download-media" type="b">
+      <default>true</default>
+      <summary>Automatically Download Media</summary>
+      <description>Download photos and other media in chat history automatically; when disabled, media is downloaded only when clicked</description>
+    </key>
+    <key name="run-in-background" type="b">
+      <default>true</default>
+      <summary>Run in Background</summary>
+      <description>Keep the application running to receive notifications after the main window is closed</description>
+    </key>
+    <key name="forum-topics-position" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="left"/>
+        <choice value="top"/>
+        <choice value="hidden"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Forum Topics Position</summary>
+      <description>Where the topics of a forum are shown beside its messages (auto: on the left when there is room, at the top otherwise)</description>
+    </key>
   </schema>
 </schemalist>

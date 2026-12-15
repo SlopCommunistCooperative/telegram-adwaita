@@ -1,3 +1,4 @@
+use adw::prelude::BinExt;
 use glib::closure;
 use glib::subclass::InitializingObject;
 use glib::Properties;
@@ -75,18 +76,51 @@ impl From<&crate::model::Client> for ClientView {
 }
 
 impl ClientView {
+    /// The `ui::Session` currently shown for this client, if it is logged in.
+    ///
+    /// The child is (re)built synchronously from the client's `state`, so this
+    /// is valid immediately after the view was created or the state changed.
+    pub(crate) fn session(&self) -> Option<ui::Session> {
+        self.imp().bin.child().and_downcast::<ui::Session>()
+    }
+
     fn setup_expressions(&self) {
         Self::this_expression("model")
             .chain_property::<crate::model::Client>("state")
-            .chain_closure::<gtk::Widget>(closure!(|_: Self, state: glib::Object| {
-                if let Some(state) = state.downcast_ref::<model::ClientStateAuth>() {
-                    ui::Login::from(state).upcast::<gtk::Widget>()
-                } else if let Some(state) = state.downcast_ref::<model::ClientStateSession>() {
-                    ui::Session::from(state).upcast::<gtk::Widget>()
-                } else {
-                    panic!();
+            .chain_closure::<gtk::Widget>(closure!(|_: Self, state: Option<glib::Object>| {
+                match state {
+                    Some(state) => {
+                        if let Some(state) = state.downcast_ref::<model::ClientStateAuth>() {
+                            ui::Login::from(state).upcast::<gtk::Widget>()
+                        } else if let Some(state) =
+                            state.downcast_ref::<model::ClientStateSession>()
+                        {
+                            ui::Session::from(state).upcast::<gtk::Widget>()
+                        } else {
+                            // `ClientStateLoggingOut` or any other transitional state:
+                            // never panic, show a neutral busy placeholder instead.
+                            transitional_placeholder()
+                        }
+                    }
+                    None => transitional_placeholder(),
                 }
             }))
             .bind(&*self.imp().bin, "child", Some(self));
     }
+}
+
+/// A centered spinner shown while the client is between states (e.g. logging out).
+fn transitional_placeholder() -> gtk::Widget {
+    let spinner = adw::Spinner::builder()
+        .width_request(32)
+        .height_request(32)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    adw::Bin::builder()
+        .child(&spinner)
+        .hexpand(true)
+        .vexpand(true)
+        .build()
+        .upcast()
 }

@@ -29,6 +29,9 @@ mod imp {
         pub(super) active_client: glib::WeakRef<model::Client>,
         #[property(get)]
         pub(super) last_used_session: RefCell<Option<String>>,
+        /// The view currently shown for `active_client`, kept typed so that
+        /// `select_chat` can reach its `ui::Session` without walking the widget tree.
+        pub(super) active_view: RefCell<Option<ui::ClientView>>,
         #[template_child]
         pub(super) animated_bin: TemplateChild<ui::AnimatedBin>,
     }
@@ -79,6 +82,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.active_view.replace(None);
             self.animated_bin.unparent();
         }
     }
@@ -110,7 +114,10 @@ mod imp {
         fn on_notify_active_client(&self) {
             let obj = &*self.obj();
 
-            let client = obj.active_client().unwrap();
+            let Some(client) = obj.active_client() else {
+                self.active_view.replace(None);
+                return;
+            };
 
             client.set_active(true);
             obj.set_active_client_online();
@@ -124,7 +131,9 @@ mod imp {
                 }
             }
 
-            self.animated_bin.set_child(&ui::ClientView::from(&client));
+            let view = ui::ClientView::from(&client);
+            self.animated_bin.set_child(&view);
+            self.active_view.replace(Some(view));
         }
     }
 }
@@ -152,7 +161,7 @@ impl ClientManagerView {
 
         match active_client {
             Some(client) => self.set_active_client(&client),
-            None => self.add_new_client(APPLICATION_OPTS.get().unwrap().test_dc),
+            None => self.add_new_client(APPLICATION_OPTS.get().is_some_and(|opts| opts.test_dc)),
         }
     }
 
@@ -164,34 +173,51 @@ impl ClientManagerView {
             self,
             async move {
                 if let Some(client) = obj.active_client() {
-                    client
-                        .set_online(
-                            obj.root()
-                                .and_downcast::<gtk::Window>()
-                                .unwrap()
-                                .is_active(),
-                        )
-                        .await;
+                    let is_active = obj
+                        .root()
+                        .and_downcast::<gtk::Window>()
+                        .is_some_and(|window| window.is_active());
+                    client.set_online(is_active).await;
                 }
             }
         ));
     }
 
-    pub(crate) fn select_chat(&self, client_id: ClientId, chat_id: ChatId) {
-        if self
-            .active_client()
-            .filter(|client| client.id() == client_id)
-            .is_some()
-        {
-            let mut child = self.first_child();
-            while let Some(ref c) = child {
-                if let Some(session) = c.downcast_ref::<ui::Session>() {
-                    session.select_chat(chat_id);
-                    break;
-                }
+    /// The client of `client_manager` with the given TDLib client id.
+    fn client_by_id(&self, client_id: ClientId) -> Option<model::Client> {
+        let manager = self.client_manager();
+        (0..manager.n_items())
+            .filter_map(|position| manager.item(position).and_downcast::<model::Client>())
+            .find(|client| client.id() == client_id)
+    }
 
-                child = c.first_child();
-            }
+    /// The `ui::Session` of the active account, if it is logged in.
+    pub(crate) fn active_session(&self) -> Option<ui::Session> {
+        self.imp()
+            .active_view
+            .borrow()
+            .as_ref()
+            .and_then(ui::ClientView::session)
+    }
+
+    /// Opens `chat_id` of the account `client_id`, e.g. when a desktop notification is
+    /// clicked. A background account is switched to first, so its chat can be shown.
+    pub(crate) fn select_chat(&self, client_id: ClientId, chat_id: ChatId) {
+        let Some(client) = self.client_by_id(client_id) else {
+            log::warn!("Cannot select chat {chat_id}: no account with client id {client_id}");
+            return;
+        };
+
+        if self.active_client().as_ref() != Some(&client) {
+            // Builds the account's `ClientView` (and its `Session`) synchronously.
+            self.set_active_client(&client);
+        }
+
+        match self.active_session() {
+            Some(session) => session.select_chat(chat_id),
+            None => log::warn!(
+                "Cannot select chat {chat_id}: account with client id {client_id} is not logged in"
+            ),
         }
     }
 }
