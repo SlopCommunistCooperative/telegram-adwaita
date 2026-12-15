@@ -29,6 +29,8 @@ mod imp {
         pub(super) topic_id: Cell<Option<i32>>,
         pub(super) is_loading: Cell<bool>,
         pub(super) list: RefCell<VecDeque<model::ChatHistoryItem>>,
+        pub(super) new_message_handler: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) deleted_message_handler: RefCell<Option<glib::SignalHandlerId>>,
     }
 
     #[glib::object_subclass]
@@ -54,6 +56,20 @@ mod imp {
             match pspec.name() {
                 "chat" => obj.chat().to_value(),
                 _ => unimplemented!(),
+            }
+        }
+
+        fn dispose(&self) {
+            let chat = self.chat.upgrade();
+            if let Some(handler_id) = self.new_message_handler.take() {
+                if let Some(chat) = chat.as_ref() {
+                    chat.disconnect(handler_id);
+                }
+            }
+            if let Some(handler_id) = self.deleted_message_handler.take() {
+                if let Some(chat) = chat.as_ref() {
+                    chat.disconnect(handler_id);
+                }
             }
         }
     }
@@ -94,7 +110,7 @@ impl ChatHistoryModel {
         obj.imp().chat.set(Some(chat));
         obj.imp().topic_id.set(topic_id);
 
-        chat.connect_new_message(clone!(
+        let new_message_handler = chat.connect_new_message(clone!(
             #[weak]
             obj,
             move |_, message| {
@@ -105,13 +121,20 @@ impl ChatHistoryModel {
                 obj.push_front(message);
             }
         ));
-        chat.connect_deleted_message(clone!(
+        let deleted_message_handler = chat.connect_deleted_message(clone!(
             #[weak]
             obj,
             move |_, message| {
                 obj.remove(message);
             }
         ));
+
+        obj.imp()
+            .new_message_handler
+            .replace(Some(new_message_handler));
+        obj.imp()
+            .deleted_message_handler
+            .replace(Some(deleted_message_handler));
 
         obj
     }

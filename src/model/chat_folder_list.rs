@@ -133,7 +133,7 @@ impl ChatFolderList {
     pub(crate) fn get_or_create(&self, id: ChatFolderId) -> model::ChatList {
         let mut list = self.imp().list.borrow_mut();
         list.iter()
-            .find(|chat_list| chat_list.list_type().chat_folder_id().unwrap() == id)
+            .find(|chat_list| chat_list.list_type().chat_folder_id() == Some(id))
             .cloned()
             .unwrap_or_else(|| {
                 let chat_list = model::ChatList::new(
@@ -163,7 +163,7 @@ impl ChatFolderList {
             .iter()
             .cloned()
             .enumerate()
-            .find(|(_, chat_list)| chat_list.list_type().chat_folder_id().unwrap() == id)
+            .find(|(_, chat_list)| chat_list.list_type().chat_folder_id() == Some(id))
         {
             Some((old_position, chat_list)) => {
                 if position as usize != old_position {
@@ -202,11 +202,7 @@ impl ChatFolderList {
 
     fn delegate_items_changed(&self, position: u32, removed: u32, added: u32) {
         self.items_changed(
-            if (position as i32) < self.main_chat_list_position() {
-                position
-            } else {
-                position + 1
-            },
+            map_folder_position(position, self.main_chat_list_position()),
             removed,
             added,
         );
@@ -216,32 +212,23 @@ impl ChatFolderList {
         if let tdlib::enums::Update::ChatFolders(update) = update {
             let imp = self.imp();
 
-            let mut order = self.imp().list.borrow_mut();
+            let next_ids: Vec<ChatFolderId> =
+                update.chat_folders.iter().map(|info| info.id).collect();
+            let removed_positions = {
+                let order = imp.list.borrow();
+                let current_ids: Vec<Option<ChatFolderId>> = order
+                    .iter()
+                    .map(|chat_list| chat_list.list_type().chat_folder_id())
+                    .collect();
+                removed_positions_descending(&current_ids, &next_ids)
+            };
 
-            let mut removed_positions = Vec::new();
-            order
-                .iter()
-                .map(|chat_list| chat_list.list_type().chat_folder_id().unwrap())
-                .collect::<Vec<_>>()
-                .iter()
-                .enumerate()
-                .for_each(|(position, old_id)| {
-                    if !update
-                        .chat_folders
-                        .iter()
-                        .map(|info| info.id)
-                        .any(|new_id| &new_id == old_id)
-                    {
-                        order.remove(position);
-                        removed_positions.push(position);
-                    }
-                });
-
-            drop(order);
-
-            removed_positions.into_iter().for_each(|position| {
+            // Remove in reverse index order so earlier indices stay valid and each
+            // `items_changed` emission observes `old_len - 1 == n_items()` synchronously.
+            for position in removed_positions {
+                imp.list.borrow_mut().remove(position);
                 self.delegate_items_changed(position as u32, 1, 0);
-            });
+            }
 
             update
                 .chat_folders
@@ -256,5 +243,92 @@ impl ChatFolderList {
 
             imp.set_main_chat_list_position(update.main_chat_list_position);
         }
+    }
+}
+
+fn map_folder_position(position: u32, main_chat_list_position: i32) -> u32 {
+    if (position as i32) < main_chat_list_position {
+        position
+    } else {
+        position + 1
+    }
+}
+
+fn removed_positions_descending(
+    current_ids: &[Option<ChatFolderId>],
+    next_ids: &[ChatFolderId],
+) -> Vec<usize> {
+    current_ids
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, old_id)| match old_id {
+            Some(id) => !next_ids.contains(id),
+            None => true,
+        })
+        .map(|(position, _)| position)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apply_removals<F>(
+        folders: &mut Vec<ChatFolderId>,
+        next_ids: &[ChatFolderId],
+        main_pos: i32,
+        mut emit: F,
+    ) where
+        F: FnMut(u32, u32, u32, usize, usize),
+    {
+        let current_ids: Vec<Option<ChatFolderId>> = folders.iter().map(|&id| Some(id)).collect();
+        let positions = removed_positions_descending(&current_ids, next_ids);
+        for pos in positions {
+            let old_len = folders.len() + 1;
+            folders.remove(pos);
+            let new_len = folders.len() + 1;
+            let mapped = map_folder_position(pos as u32, main_pos);
+            emit(mapped, 1, 0, old_len, new_len);
+        }
+    }
+
+    #[test]
+    fn multi_removal_removes_all_missing_folders_without_index_shift() {
+        let mut folders = vec![10, 20, 30, 40, 50];
+        let next = vec![20, 40];
+        let mut events = Vec::new();
+
+        apply_removals(&mut folders, &next, 0, |pos, rem, add, old_len, new_len| {
+            assert_eq!(old_len - rem as usize + add as usize, new_len);
+            events.push((pos, rem, add));
+        });
+
+        assert_eq!(folders, vec![20, 40]);
+        // Removed indices 4 (50), 2 (30), 0 (10), shifted +1 because main_pos == 0.
+        assert_eq!(events, vec![(5, 1, 0), (3, 1, 0), (1, 1, 0)]);
+    }
+
+    #[test]
+    fn multi_removal_adjacent_and_all_folders() {
+        let mut folders = vec![1, 2, 3, 4];
+        let mut events = Vec::new();
+
+        // Remove two adjacent leading folders while main_pos is 2.
+        apply_removals(&mut folders, &[3, 4], 2, |pos, rem, add, old_len, new_len| {
+            assert_eq!(old_len - rem as usize + add as usize, new_len);
+            events.push((pos, rem, add));
+        });
+        assert_eq!(folders, vec![3, 4]);
+        assert_eq!(events, vec![(1, 1, 0), (0, 1, 0)]);
+
+        // Remove all remaining folders.
+        events.clear();
+        apply_removals(&mut folders, &[], 0, |pos, rem, add, old_len, new_len| {
+            assert_eq!(old_len - rem as usize + add as usize, new_len);
+            events.push((pos, rem, add));
+        });
+        assert!(folders.is_empty());
+        assert_eq!(events, vec![(2, 1, 0), (1, 1, 0)]);
     }
 }

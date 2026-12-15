@@ -96,12 +96,14 @@ pub fn receive_timeout(timeout: f64) -> Option<(Update, i32)> {
 #[cfg(not(feature = "build-script"))]
 pub(crate) async fn send_request(client_id: i32, mut request: Value) -> Value {
     let extra = EXTRA_COUNTER.fetch_add(1, Ordering::Relaxed);
-    request["@extra"] = serde_json::to_value(extra).unwrap();
+    request["@extra"] = Value::from(extra);
 
-    let receiver = OBSERVER.subscribe(extra);
+    let (receiver, mut guard) = OBSERVER.subscribe(extra);
     tdjson::send(client_id, request.to_string());
 
-    receiver.await.unwrap_or_else(|_| {
+    let result = receiver.await;
+    guard.disarm();
+    result.unwrap_or_else(|_| {
         serde_json::json!({
             "@type": "error",
             "code": -1,

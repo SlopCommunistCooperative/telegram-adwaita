@@ -16,7 +16,6 @@ use glib::subclass::Signal;
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
-use indexmap::map::Entry;
 use indexmap::IndexMap;
 
 use crate::model;
@@ -248,33 +247,33 @@ impl ClientManager {
     }
 
     pub(crate) fn handle_update(&self, update: tdlib::enums::Update, id: ClientId) {
-        let mut list = self.imp().0.borrow_mut();
-        if let Entry::Occupied(entry) = list.entry(id) {
-            if let tdlib::enums::Update::NotificationGroup(group) = update {
-                let session = entry
-                    .get()
-                    .state()
-                    .and_downcast::<model::ClientStateSession>()
-                    .unwrap();
+        let client = {
+            let list = self.imp().0.borrow();
+            list.get(&id).cloned()
+        };
+        let Some(client) = client else {
+            return;
+        };
 
+        if let tdlib::enums::Update::NotificationGroup(group) = update {
+            if let Some(session) = client.state().and_downcast::<model::ClientStateSession>() {
                 self.emit_by_name::<()>(
                     "update-notification-group",
                     &[&model::BoxedUpdateNotificationGroup(group), &session],
                 );
             } else {
-                let client = entry.get().to_owned();
-                drop(list);
-
-                if matches!(
-                    &update,
-                    tdlib::enums::Update::AuthorizationState(state)
-                        if state.authorization_state == tdlib::enums::AuthorizationState::Closed)
-                {
-                    client.remove();
-                } else {
-                    client.handle_update(update);
-                }
+                log::warn!(
+                    "Ignoring NotificationGroup update for client {id} before session is ready"
+                );
             }
+        } else if matches!(
+            &update,
+            tdlib::enums::Update::AuthorizationState(state)
+                if state.authorization_state == tdlib::enums::AuthorizationState::Closed
+        ) {
+            client.remove();
+        } else {
+            client.handle_update(update);
         }
     }
 

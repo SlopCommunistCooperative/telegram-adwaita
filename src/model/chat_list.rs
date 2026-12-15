@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::cell::RefMut;
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use gettextrs::gettext;
@@ -42,8 +42,7 @@ mod imp {
     #[derive(Debug, Properties, Default)]
     #[properties(wrapper_type = super::ChatList)]
     pub(crate) struct ChatList {
-        // order -> item
-        pub(super) list: RefCell<BTreeMap<i64, model::ChatListItem>>,
+        pub(super) list: RefCell<OrderedChatList<model::ChatListItem>>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -109,9 +108,8 @@ mod imp {
         fn item(&self, position: u32) -> Option<glib::Object> {
             self.list
                 .borrow()
-                .iter()
-                .nth(position as usize)
-                .map(|(_, c)| c.upcast_ref())
+                .get(position as usize)
+                .map(|c| c.upcast_ref())
                 .cloned()
         }
     }
@@ -137,14 +135,17 @@ impl ChatList {
         self.n_items()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn session_(&self) -> model::ClientStateSession {
         self.session().unwrap()
     }
 
     pub(crate) fn fetch(&self) {
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-            let result = tdlib::functions::load_chats(Some(obj.list_type().0), 20, obj.session_().client_().id())
-                .await;
+            let Some(client_id) = obj.session().and_then(|s| s.client()).map(|c| c.id()) else {
+                return;
+            };
+            let result = tdlib::functions::load_chats(Some(obj.list_type().0), 20, client_id).await;
 
             if let Err(err) = result {
                 // Error 404 means that all chats have been loaded
@@ -162,69 +163,326 @@ impl ChatList {
         chat: &model::Chat,
         position: &tdlib::types::ChatPosition,
     ) {
+        let chat_id = chat.id();
         let imp = self.imp();
-        let mut list = imp.list.borrow_mut();
 
-        match find_chat_item_position(&list, chat.id()) {
-            Some((old_pos, old_order)) => {
-                let item = list.remove(&old_order).unwrap();
+        let existing_item = {
+            let list = imp.list.borrow();
+            list.get_by_chat_id(chat_id).cloned()
+        };
 
-                drop(list);
-                self.items_changed(old_pos as u32, 1, 0);
+        match existing_item {
+            Some(item) => {
+                if position.order == 0 {
+                    let removed_pos = imp.list.borrow_mut().remove(chat_id).map(|(pos, _)| pos);
+                    if let Some(pos) = removed_pos {
+                        self.items_changed(pos as u32, 1, 0);
+                    }
+                    return;
+                }
 
-                if position.order != 0 {
-                    item.update(position);
+                // Update item properties before re-ranking so signal observers see
+                // consistent state without holding a mutable borrow on `imp.list`.
+                item.update(position);
 
-                    self.insert_item(imp.list.borrow_mut(), item, position.order);
+                let mut list = imp.list.borrow_mut();
+                let Some(old_pos) = list.index_of(chat_id) else {
+                    return;
+                };
+
+                if list.can_stay_in_place(old_pos, chat_id, position.order) {
+                    list.set_order(old_pos, position.order);
+                    return;
+                }
+
+                if let Some((removed_pos, removed_item)) = list.remove(chat_id) {
+                    drop(list);
+                    self.items_changed(removed_pos as u32, 1, 0);
+
+                    let insert_pos = imp
+                        .list
+                        .borrow_mut()
+                        .insert(chat_id, position.order, removed_item);
+                    self.items_changed(insert_pos as u32, 0, 1);
                 }
             }
-            None => self.insert_item(
-                list,
-                model::ChatListItem::new(chat, position),
-                position.order,
-            ),
+            None => {
+                if position.order == 0 {
+                    return;
+                }
+
+                let item = model::ChatListItem::new(chat, position);
+                let insert_pos = imp.list.borrow_mut().insert(chat_id, position.order, item);
+                self.items_changed(insert_pos as u32, 0, 1);
+            }
         }
-    }
-
-    fn insert_item(
-        &self,
-        mut list: RefMut<BTreeMap<i64, model::ChatListItem>>,
-        item: model::ChatListItem,
-        order: i64,
-    ) {
-        let client_id = item.chat().unwrap().id();
-
-        // Invert the sign to have a descending order
-        list.insert(-order, item);
-
-        let position = find_chat_item_position(&list, client_id).unwrap().0;
-
-        drop(list);
-        self.items_changed(position as u32, 0, 1);
     }
 
     pub(crate) async fn delete(&self) -> anyhow::Result<()> {
         match self.list_type().0 {
             tdlib::enums::ChatList::Folder(tdlib::types::ChatListFolder { chat_folder_id }) => {
-                tdlib::functions::delete_chat_folder(
-                    chat_folder_id,
-                    Vec::new(),
-                    self.session_().client_().id(),
-                )
-                .await
-                .map_err(|e| anyhow::Error::msg(e.message))
+                let Some(client_id) = self.session().and_then(|s| s.client()).map(|c| c.id())
+                else {
+                    return Err(anyhow::Error::msg(gettext("Session is no longer active.")));
+                };
+                tdlib::functions::delete_chat_folder(chat_folder_id, Vec::new(), client_id)
+                    .await
+                    .map_err(|e| anyhow::Error::msg(e.message))
             }
             _ => Err(anyhow::Error::msg(gettext("Only folders can be deleted."))),
         }
     }
 }
 
-fn find_chat_item_position(
-    list: &RefMut<BTreeMap<i64, model::ChatListItem>>,
+#[derive(Debug, Clone)]
+struct ChatListEntry<T> {
     chat_id: ChatId,
-) -> Option<(usize, i64)> {
-    list.iter()
-        .enumerate()
-        .find(|(_, (_, item))| item.chat().unwrap().id() == chat_id)
-        .map(|(pos, (order, _))| (pos, *order))
+    order: i64,
+    item: T,
+}
+
+impl<T> ChatListEntry<T> {
+    fn key(&self) -> (i64, ChatId) {
+        (self.order, self.chat_id)
+    }
+}
+
+fn cmp_desc(a: (i64, ChatId), b: (i64, ChatId)) -> Ordering {
+    b.cmp(&a)
+}
+
+#[derive(Debug)]
+struct OrderedChatList<T> {
+    items: Vec<ChatListEntry<T>>,
+    positions: HashMap<ChatId, usize>,
+}
+
+impl<T> Default for OrderedChatList<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            positions: HashMap::new(),
+        }
+    }
+}
+
+impl<T> OrderedChatList<T> {
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn get(&self, position: usize) -> Option<&T> {
+        self.items.get(position).map(|entry| &entry.item)
+    }
+
+    fn index_of(&self, chat_id: ChatId) -> Option<usize> {
+        self.positions.get(&chat_id).copied()
+    }
+
+    fn get_by_chat_id(&self, chat_id: ChatId) -> Option<&T> {
+        self.index_of(chat_id)
+            .and_then(|idx| self.items.get(idx))
+            .map(|entry| &entry.item)
+    }
+
+    fn can_stay_in_place(&self, idx: usize, chat_id: ChatId, new_order: i64) -> bool {
+        let new_key = (new_order, chat_id);
+        let after_prev = idx == 0 || cmp_desc(self.items[idx - 1].key(), new_key) == Ordering::Less;
+        let before_next = idx + 1 >= self.items.len()
+            || cmp_desc(new_key, self.items[idx + 1].key()) == Ordering::Less;
+        after_prev && before_next
+    }
+
+    fn set_order(&mut self, idx: usize, order: i64) {
+        if let Some(entry) = self.items.get_mut(idx) {
+            entry.order = order;
+        }
+    }
+
+    fn refresh_positions_from(&mut self, start: usize) {
+        for idx in start..self.items.len() {
+            self.positions.insert(self.items[idx].chat_id, idx);
+        }
+    }
+
+    fn insert(&mut self, chat_id: ChatId, order: i64, item: T) -> usize {
+        // Guard against duplicate chat IDs by removing any stale entry first.
+        if self.positions.contains_key(&chat_id) {
+            self.remove(chat_id);
+        }
+
+        let target = (order, chat_id);
+        let idx = match self
+            .items
+            .binary_search_by(|probe| cmp_desc(probe.key(), target))
+        {
+            Ok(idx) | Err(idx) => idx,
+        };
+
+        self.items
+            .insert(idx, ChatListEntry { chat_id, order, item });
+        self.refresh_positions_from(idx);
+        idx
+    }
+
+    fn remove(&mut self, chat_id: ChatId) -> Option<(usize, T)> {
+        let idx = self.positions.remove(&chat_id)?;
+        let entry = self.items.remove(idx);
+        self.refresh_positions_from(idx);
+        Some((idx, entry.item))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DummyItem {
+        chat_id: ChatId,
+        is_pinned: bool,
+    }
+
+    /// Mirrors `ChatList::update_chat_position` while recording emitted
+    /// `(pos, removed, added)` changes and asserting synchronous `ListModel` invariants.
+    fn apply_update(
+        list: &mut OrderedChatList<DummyItem>,
+        chat_id: ChatId,
+        order: i64,
+        is_pinned: bool,
+        events: &mut Vec<(u32, u32, u32)>,
+    ) {
+        let mut emit = |old_len: usize, new_len: usize, pos: usize, removed: u32, added: u32| {
+            assert_eq!(
+                old_len - removed as usize + added as usize,
+                new_len,
+                "items_changed invariant violated"
+            );
+            events.push((pos as u32, removed, added));
+        };
+
+        if let Some(old_pos) = list.index_of(chat_id) {
+            if order == 0 {
+                let old_len = list.len();
+                let (pos, _) = list.remove(chat_id).unwrap();
+                emit(old_len, list.len(), pos, 1, 0);
+                return;
+            }
+
+            list.items[old_pos].item.is_pinned = is_pinned;
+            if list.can_stay_in_place(old_pos, chat_id, order) {
+                list.set_order(old_pos, order);
+                return;
+            }
+
+            let old_len = list.len();
+            let (removed_pos, item) = list.remove(chat_id).unwrap();
+            emit(old_len, list.len(), removed_pos, 1, 0);
+
+            let mid_len = list.len();
+            let insert_pos = list.insert(chat_id, order, item);
+            emit(mid_len, list.len(), insert_pos, 0, 1);
+        } else if order != 0 {
+            let old_len = list.len();
+            let insert_pos = list.insert(chat_id, order, DummyItem { chat_id, is_pinned });
+            emit(old_len, list.len(), insert_pos, 0, 1);
+        }
+    }
+
+    fn assert_consistent(list: &OrderedChatList<DummyItem>) {
+        assert_eq!(list.positions.len(), list.items.len());
+        for (idx, entry) in list.items.iter().enumerate() {
+            assert_eq!(list.positions.get(&entry.chat_id), Some(&idx));
+            assert_eq!(list.get(idx), Some(&entry.item));
+            if idx > 0 {
+                assert_eq!(
+                    cmp_desc(list.items[idx - 1].key(), entry.key()),
+                    Ordering::Less,
+                    "list not strictly sorted descending at index {idx}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sorts_descending_by_order_and_breaks_ties_by_descending_chat_id() {
+        let mut list = OrderedChatList::default();
+        let mut events = Vec::new();
+
+        apply_update(&mut list, 10, 100, false, &mut events);
+        apply_update(&mut list, 30, 100, false, &mut events);
+        apply_update(&mut list, 20, 100, false, &mut events);
+        apply_update(&mut list, 5, 200, true, &mut events);
+        apply_update(&mut list, 99, 50, false, &mut events);
+
+        assert_consistent(&list);
+        let ordered_ids: Vec<ChatId> = (0..list.len())
+            .map(|i| list.get(i).unwrap().chat_id)
+            .collect();
+        assert_eq!(ordered_ids, vec![5, 30, 20, 10, 99]);
+        assert_eq!(
+            events,
+            vec![(0, 0, 1), (0, 0, 1), (1, 0, 1), (0, 0, 1), (4, 0, 1)]
+        );
+    }
+
+    #[test]
+    fn order_zero_never_inserts_absent_chat_and_removes_present_chat() {
+        let mut list = OrderedChatList::default();
+        let mut events = Vec::new();
+
+        // Absent chat with order == 0 must be a complete no-op.
+        apply_update(&mut list, 42, 0, false, &mut events);
+        assert_eq!(list.len(), 0);
+        assert!(events.is_empty());
+
+        apply_update(&mut list, 1, 100, false, &mut events);
+        apply_update(&mut list, 2, 200, false, &mut events);
+        apply_update(&mut list, 3, 50, false, &mut events);
+        events.clear();
+
+        // Present chat with order == 0 is removed cleanly.
+        apply_update(&mut list, 1, 0, false, &mut events);
+        assert_consistent(&list);
+        assert_eq!(events, vec![(1, 1, 0)]);
+        assert_eq!(
+            (0..list.len())
+                .map(|i| list.get(i).unwrap().chat_id)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+    }
+
+    #[test]
+    fn rank_stable_update_emits_no_items_changed_and_updates_item() {
+        let mut list = OrderedChatList::default();
+        let mut events = Vec::new();
+
+        apply_update(&mut list, 1, 300, false, &mut events);
+        apply_update(&mut list, 2, 200, false, &mut events);
+        apply_update(&mut list, 3, 100, false, &mut events);
+        events.clear();
+
+        // Middle chat order increases to 250 and becomes pinned, but remains at index 1.
+        apply_update(&mut list, 2, 250, true, &mut events);
+        assert_consistent(&list);
+        assert!(events.is_empty());
+        assert!(list.get(1).unwrap().is_pinned);
+
+        // Top chat order increases to 500, remains at index 0.
+        apply_update(&mut list, 1, 500, true, &mut events);
+        assert_consistent(&list);
+        assert!(events.is_empty());
+
+        // Bottom chat jumps to top (order 600): emits remove at 2 then insert at 0.
+        apply_update(&mut list, 3, 600, false, &mut events);
+        assert_consistent(&list);
+        assert_eq!(events, vec![(2, 1, 0), (0, 0, 1)]);
+        assert_eq!(
+            (0..list.len())
+                .map(|i| list.get(i).unwrap().chat_id)
+                .collect::<Vec<_>>(),
+            vec![3, 1, 2]
+        );
+    }
 }

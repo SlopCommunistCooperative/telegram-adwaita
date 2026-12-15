@@ -285,20 +285,22 @@ impl Client {
                 AuthorizationState::LoggingOut => {
                     log::info!("Logging out client {}", self.id());
                 }
-                _ => self
-                    .state()
-                    .and_downcast::<model::ClientStateAuth>()
-                    .unwrap()
-                    .handle_update(state),
-            },
-            _ => {
-                let state = self.state().unwrap();
-
-                match state.downcast_ref::<model::ClientStateSession>() {
-                    Some(state) => state.handle_update(update),
-                    None => self.imp().queued_updates.borrow_mut().push_back(update),
+                _ => {
+                    if let Some(auth_state) = self.state().and_downcast::<model::ClientStateAuth>() {
+                        auth_state.handle_update(state);
+                    } else {
+                        log::warn!(
+                            "Ignoring AuthorizationState update {:?} for client {} because state is not ClientStateAuth",
+                            state.authorization_state,
+                            self.id()
+                        );
+                    }
                 }
-            }
+            },
+            _ => match self.state().and_downcast::<model::ClientStateSession>() {
+                Some(state) => state.handle_update(update),
+                None => self.imp().queued_updates.borrow_mut().push_back(update),
+            },
         }
     }
 }
