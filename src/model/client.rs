@@ -14,7 +14,6 @@ use crate::config;
 use crate::model;
 use crate::types::ClientId;
 use crate::utils;
-use crate::APPLICATION_OPTS;
 
 /// A struct for storing information about a session's database.
 #[derive(Clone, Debug)]
@@ -163,13 +162,24 @@ impl Client {
 
         let database_info = &self.database_info().0;
 
-        let database_directory = utils::data_dir()
-            .join(&database_info.directory_base_name)
-            .to_str()
-            .expect("Data directory path is not a valid unicode string")
-            .into();
+        let (data_dir, client_id, client_secret) = self
+            .client_manager()
+            .map(|manager| {
+                let config = manager.config();
+                (config.data_dir, config.client_id, config.client_secret)
+            })
+            .unwrap_or_else(|| {
+                (
+                    utils::data_dir(),
+                    utils::client_id(),
+                    utils::client_secret().into_owned(),
+                )
+            });
 
-        let application_opts = APPLICATION_OPTS.get().unwrap();
+        let database_directory = data_dir
+            .join(&database_info.directory_base_name)
+            .to_string_lossy()
+            .into_owned();
 
         tdlib::functions::set_tdlib_parameters(
             database_info.use_test_dc,
@@ -180,8 +190,8 @@ impl Client {
             true,
             true,
             true,
-            application_opts.client_id,
-            application_opts.client_secret.to_string(),
+            client_id,
+            client_secret,
             system_language_code,
             "Desktop".into(),
             String::new(),
@@ -236,7 +246,11 @@ impl Client {
     }
 
     pub(crate) fn remove(&self) {
-        let database_path = utils::data_dir().join(self.database_info().0.directory_base_name);
+        let data_dir = self
+            .client_manager()
+            .map(|manager| manager.data_dir())
+            .unwrap_or_else(utils::data_dir);
+        let database_path = data_dir.join(self.database_info().0.directory_base_name);
         if fs::metadata(&database_path).is_ok() {
             if let Err(e) = fs::remove_dir_all(&database_path) {
                 log::error!("Error on on removing database directory {database_path:?}: {e}");

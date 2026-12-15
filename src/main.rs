@@ -21,7 +21,6 @@ use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::OnceLock;
 
 use gettextrs::gettext;
 use gettextrs::LocaleCategory;
@@ -31,9 +30,7 @@ use gtk::prelude::*;
 use temp_dir::TempDir;
 
 use self::application::Application;
-
-pub(crate) static APPLICATION_OPTS: OnceLock<ApplicationOptions> = OnceLock::new();
-pub(crate) static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
+use self::utils::ApplicationOptions;
 
 fn main() -> glib::ExitCode {
     ensure_uninstalled_gsettings_schema_dir();
@@ -159,7 +156,7 @@ fn main() -> glib::ExitCode {
                 }
             };
 
-            APPLICATION_OPTS.set(application_opts).unwrap();
+            utils::init_application_options(application_opts);
 
             ControlFlow::Continue(())
         }
@@ -170,7 +167,7 @@ fn main() -> glib::ExitCode {
     let temp_dir = TempDir::with_prefix("telegram-adwaita");
     match &temp_dir {
         Ok(temp_dir) => {
-            TEMP_DIR.set(temp_dir.path().to_path_buf()).unwrap();
+            utils::init_temp_dir(temp_dir.path().to_path_buf());
         }
         Err(e) => {
             log::warn!("Error creating temp directory: {e:?}");
@@ -178,25 +175,6 @@ fn main() -> glib::ExitCode {
     }
 
     app.run()
-}
-
-/// Global options for the application
-#[derive(Debug)]
-pub(crate) struct ApplicationOptions {
-    pub(crate) data_dir: PathBuf,
-    pub(crate) test_dc: bool,
-    pub(crate) client_id: i32,
-    pub(crate) client_secret: Cow<'static, str>,
-}
-impl Default for ApplicationOptions {
-    fn default() -> Self {
-        Self {
-            data_dir: glib::user_data_dir().join("telegram-adwaita"),
-            test_dc: Default::default(),
-            client_id: config::TG_API_ID,
-            client_secret: Cow::Borrowed(config::TG_API_HASH),
-        }
-    }
 }
 
 fn load_resource(

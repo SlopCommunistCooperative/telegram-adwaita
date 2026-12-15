@@ -475,15 +475,15 @@ impl Message {
 
     /// Lazily formats and caches the localized message time string.
     pub(crate) fn formatted_time(&self) -> &str {
-        let mode = crate::application::time_format_mode();
+        let mode = utils::time_format_mode();
         let idx = (mode as usize).min(2);
         self.imp().cached_times[idx].get_or_init(|| {
             glib::DateTime::from_unix_utc(self.date() as i64)
                 .and_then(|t| t.to_local())
                 .and_then(|t| {
                     let fmt = match mode {
-                        crate::application::TIME_FORMAT_24H => "%H:%M".to_string(),
-                        crate::application::TIME_FORMAT_12H => "%l:%M %p".to_string(),
+                        utils::TIME_FORMAT_24H => "%H:%M".to_string(),
+                        utils::TIME_FORMAT_12H => "%l:%M %p".to_string(),
                         // Translators: This is a time representation, without seconds.
                         // Here you may want to change to a 24-hours representation, based on your locale.
                         // You can use this site to learn more: https://www.strfti.me/

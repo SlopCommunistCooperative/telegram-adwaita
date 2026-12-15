@@ -152,7 +152,11 @@ impl ClientStateSession {
             .get_or_init(|| {
                 let archive = if let Some(client) = self.client() {
                     let db_dir = client.database_info().0.directory_base_name;
-                    let path = utils::data_dir()
+                    let data_dir = client
+                        .client_manager()
+                        .map(|manager| manager.data_dir())
+                        .unwrap_or_else(utils::data_dir);
+                    let path = data_dir
                         .join(db_dir)
                         .join("message-archive.sqlite");
                     model::MessageArchive::open(path)

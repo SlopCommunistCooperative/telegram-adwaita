@@ -1,6 +1,9 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::future::Future;
 use std::ops::Deref;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 use gtk::gdk;
@@ -12,8 +15,116 @@ use regex::Regex;
 use thiserror::Error;
 
 use crate::config;
-use crate::APPLICATION_OPTS;
-use crate::TEMP_DIR;
+
+pub(crate) const TIME_FORMAT_SYSTEM: u8 = 0;
+pub(crate) const TIME_FORMAT_24H: u8 = 1;
+pub(crate) const TIME_FORMAT_12H: u8 = 2;
+
+static TIME_FORMAT_MODE: AtomicU8 = AtomicU8::new(TIME_FORMAT_SYSTEM);
+static AUTOPLAY_ANIMATIONS: AtomicBool = AtomicBool::new(true);
+static SEND_WITH_CTRL_ENTER: AtomicBool = AtomicBool::new(false);
+
+type TimeFormatListener = Box<dyn FnMut(bool) -> bool>;
+
+thread_local! {
+    static TIME_FORMAT_LISTENERS: RefCell<Vec<TimeFormatListener>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn time_format_mode() -> u8 {
+    TIME_FORMAT_MODE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_time_format_mode(mode: u8) {
+    TIME_FORMAT_MODE.store(mode, Ordering::Relaxed);
+    notify_time_format_listeners();
+}
+
+pub(crate) fn parse_time_format(value: &str) -> u8 {
+    match value {
+        "24h" => TIME_FORMAT_24H,
+        "12h" => TIME_FORMAT_12H,
+        _ => TIME_FORMAT_SYSTEM,
+    }
+}
+
+pub(crate) fn subscribe_time_format_changed<T: IsA<glib::Object>>(
+    obj: &T,
+    f: impl Fn(&T) + 'static,
+) {
+    let weak = obj.downgrade();
+    TIME_FORMAT_LISTENERS.with(|listeners| {
+        let mut list = listeners.borrow_mut();
+        list.retain_mut(|cb| cb(false));
+        list.push(Box::new(move |invoke| {
+            let Some(obj) = weak.upgrade() else {
+                return false;
+            };
+            if invoke {
+                f(&obj);
+            }
+            true
+        }));
+    });
+}
+
+fn notify_time_format_listeners() {
+    let mut current =
+        TIME_FORMAT_LISTENERS.with(|listeners| std::mem::take(&mut *listeners.borrow_mut()));
+    current.retain_mut(|cb| cb(true));
+    TIME_FORMAT_LISTENERS.with(|listeners| {
+        let mut list = listeners.borrow_mut();
+        current.append(&mut *list);
+        *list = current;
+    });
+}
+
+pub(crate) fn autoplay_animations() -> bool {
+    AUTOPLAY_ANIMATIONS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_autoplay_animations(autoplay: bool) {
+    AUTOPLAY_ANIMATIONS.store(autoplay, Ordering::Relaxed);
+}
+
+pub(crate) fn send_with_ctrl_enter() -> bool {
+    SEND_WITH_CTRL_ENTER.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_send_with_ctrl_enter(enabled: bool) {
+    SEND_WITH_CTRL_ENTER.store(enabled, Ordering::Relaxed);
+}
+
+/// Global options for the application, initialized by `main()` from CLI/env
+/// and falling back to safe defaults when running in unit tests.
+#[derive(Debug, Clone)]
+pub(crate) struct ApplicationOptions {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) test_dc: bool,
+    pub(crate) client_id: i32,
+    pub(crate) client_secret: Cow<'static, str>,
+}
+
+impl Default for ApplicationOptions {
+    fn default() -> Self {
+        Self {
+            data_dir: glib::user_data_dir().join("telegram-adwaita"),
+            test_dc: false,
+            client_id: config::TG_API_ID,
+            client_secret: Cow::Borrowed(config::TG_API_HASH),
+        }
+    }
+}
+
+static APPLICATION_OPTS: OnceLock<ApplicationOptions> = OnceLock::new();
+static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn init_application_options(opts: ApplicationOptions) {
+    let _ = APPLICATION_OPTS.set(opts);
+}
+
+pub(crate) fn init_temp_dir(path: PathBuf) {
+    let _ = TEMP_DIR.set(path);
+}
 
 fn protocol_re() -> &'static Regex {
     static PROTOCOL_RE: OnceLock<Regex> = OnceLock::new();
@@ -368,13 +479,44 @@ pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {
 }
 
 /// Returns the application data directory (e.g. ~/.local/share/telegram-adwaita).
-pub(crate) fn data_dir() -> &'static PathBuf {
-    &APPLICATION_OPTS.get().unwrap().data_dir
+/// Falls back to the XDG user data directory when `main()` has not initialized options.
+pub(crate) fn data_dir() -> PathBuf {
+    APPLICATION_OPTS
+        .get()
+        .map(|opts| opts.data_dir.clone())
+        .unwrap_or_else(|| glib::user_data_dir().join("telegram-adwaita"))
 }
 
-/// Returns the application temp directory (e.g. /tmp/telegram-adwaita).
+/// Returns the application temp directory (e.g. /tmp/telegram-adwaita) if initialized by `main()`.
 pub(crate) fn temp_dir() -> Option<&'static PathBuf> {
     TEMP_DIR.get()
+}
+
+/// Returns the application temp directory, falling back to `std::env::temp_dir()`.
+#[allow(dead_code)]
+pub(crate) fn temp_dir_or_default() -> PathBuf {
+    TEMP_DIR.get().cloned().unwrap_or_else(std::env::temp_dir)
+}
+
+/// Returns whether the test Telegram data center is enabled for first-account login.
+pub(crate) fn use_test_dc() -> bool {
+    APPLICATION_OPTS.get().is_some_and(|opts| opts.test_dc)
+}
+
+/// Returns the configured Telegram API client ID, falling back to the built-in default.
+pub(crate) fn client_id() -> i32 {
+    APPLICATION_OPTS
+        .get()
+        .map(|opts| opts.client_id)
+        .unwrap_or(config::TG_API_ID)
+}
+
+/// Returns the configured Telegram API client secret, falling back to the built-in default.
+pub(crate) fn client_secret() -> Cow<'static, str> {
+    APPLICATION_OPTS
+        .get()
+        .map(|opts| opts.client_secret.clone())
+        .unwrap_or(Cow::Borrowed(config::TG_API_HASH))
 }
 
 /// Spawn a future on the default `MainContext`
@@ -707,5 +849,47 @@ mod tests {
         let markup = parse_formatted_text(formatted);
         assert_valid_pango(&markup);
         assert_eq!(markup, "hi");
+    }
+
+    #[test]
+    fn runtime_paths_and_options_work_without_main_init() {
+        let data = data_dir();
+        assert!(data.ends_with("telegram-adwaita"));
+
+        let temp = temp_dir_or_default();
+        assert!(!temp.as_os_str().is_empty());
+
+        let _ = temp_dir();
+        assert!(!use_test_dc());
+        assert_eq!(client_id(), config::TG_API_ID);
+        assert_eq!(client_secret().as_ref(), config::TG_API_HASH);
+    }
+
+    #[test]
+    fn runtime_preferences_work_without_main_init() {
+        static PREF_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = PREF_LOCK.lock().unwrap();
+
+        assert_eq!(time_format_mode(), TIME_FORMAT_SYSTEM);
+        assert!(autoplay_animations());
+        assert!(!send_with_ctrl_enter());
+
+        assert_eq!(parse_time_format("24h"), TIME_FORMAT_24H);
+        assert_eq!(parse_time_format("12h"), TIME_FORMAT_12H);
+        assert_eq!(parse_time_format("system"), TIME_FORMAT_SYSTEM);
+
+        set_time_format_mode(TIME_FORMAT_24H);
+        assert_eq!(time_format_mode(), TIME_FORMAT_24H);
+
+        set_autoplay_animations(false);
+        assert!(!autoplay_animations());
+
+        set_send_with_ctrl_enter(true);
+        assert!(send_with_ctrl_enter());
+
+        // Restore defaults so process-wide atomics remain clean.
+        set_time_format_mode(TIME_FORMAT_SYSTEM);
+        set_autoplay_animations(true);
+        set_send_with_ctrl_enter(false);
     }
 }

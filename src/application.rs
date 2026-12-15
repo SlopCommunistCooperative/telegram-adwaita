@@ -1,5 +1,4 @@
-use std::cell::{OnceCell, RefCell};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::cell::OnceCell;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -10,71 +9,13 @@ use gtk::glib;
 
 use crate::config;
 use crate::ui;
+use crate::utils;
 
-pub(crate) const TIME_FORMAT_SYSTEM: u8 = 0;
-pub(crate) const TIME_FORMAT_24H: u8 = 1;
-pub(crate) const TIME_FORMAT_12H: u8 = 2;
-
-static TIME_FORMAT_MODE: AtomicU8 = AtomicU8::new(TIME_FORMAT_SYSTEM);
-static AUTOPLAY_ANIMATIONS: AtomicBool = AtomicBool::new(true);
-static SEND_WITH_CTRL_ENTER: AtomicBool = AtomicBool::new(false);
-
-type TimeFormatListener = Box<dyn FnMut(bool) -> bool>;
-
-thread_local! {
-    static TIME_FORMAT_LISTENERS: RefCell<Vec<TimeFormatListener>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(crate) fn time_format_mode() -> u8 {
-    TIME_FORMAT_MODE.load(Ordering::Relaxed)
-}
-
-pub(crate) fn subscribe_time_format_changed<T: IsA<glib::Object>>(
-    obj: &T,
-    f: impl Fn(&T) + 'static,
-) {
-    let weak = obj.downgrade();
-    TIME_FORMAT_LISTENERS.with(|listeners| {
-        let mut list = listeners.borrow_mut();
-        list.retain_mut(|cb| cb(false));
-        list.push(Box::new(move |invoke| {
-            let Some(obj) = weak.upgrade() else {
-                return false;
-            };
-            if invoke {
-                f(&obj);
-            }
-            true
-        }));
-    });
-}
-
-fn notify_time_format_listeners() {
-    let mut current =
-        TIME_FORMAT_LISTENERS.with(|listeners| std::mem::take(&mut *listeners.borrow_mut()));
-    current.retain_mut(|cb| cb(true));
-    TIME_FORMAT_LISTENERS.with(|listeners| {
-        let mut list = listeners.borrow_mut();
-        current.append(&mut *list);
-        *list = current;
-    });
-}
-
-pub(crate) fn autoplay_animations() -> bool {
-    AUTOPLAY_ANIMATIONS.load(Ordering::Relaxed)
-}
-
-pub(crate) fn send_with_ctrl_enter() -> bool {
-    SEND_WITH_CTRL_ENTER.load(Ordering::Relaxed)
-}
-
-fn parse_time_format(value: &str) -> u8 {
-    match value {
-        "24h" => TIME_FORMAT_24H,
-        "12h" => TIME_FORMAT_12H,
-        _ => TIME_FORMAT_SYSTEM,
-    }
-}
+pub(crate) use crate::utils::{
+    autoplay_animations, send_with_ctrl_enter, set_autoplay_animations, set_send_with_ctrl_enter,
+    set_time_format_mode, subscribe_time_format_changed, time_format_mode, TIME_FORMAT_12H,
+    TIME_FORMAT_24H, TIME_FORMAT_SYSTEM,
+};
 
 mod imp {
     use super::*;
@@ -266,12 +207,9 @@ impl Application {
         let settings = gio::Settings::new(config::APP_ID);
 
         Self::apply_color_scheme(&settings.string("color-scheme"));
-        TIME_FORMAT_MODE.store(
-            parse_time_format(&settings.string("time-format")),
-            Ordering::Relaxed,
-        );
-        AUTOPLAY_ANIMATIONS.store(settings.boolean("autoplay-animations"), Ordering::Relaxed);
-        SEND_WITH_CTRL_ENTER.store(settings.boolean("send-with-ctrl-enter"), Ordering::Relaxed);
+        set_time_format_mode(utils::parse_time_format(&settings.string("time-format")));
+        set_autoplay_animations(settings.boolean("autoplay-animations"));
+        set_send_with_ctrl_enter(settings.boolean("send-with-ctrl-enter"));
 
         let provider = gtk::CssProvider::new();
         Self::apply_message_font_scale(&provider, settings.int("message-font-scale"));
@@ -297,17 +235,13 @@ impl Application {
             ),
         );
         settings.connect_changed(Some("time-format"), |settings, _| {
-            TIME_FORMAT_MODE.store(
-                parse_time_format(&settings.string("time-format")),
-                Ordering::Relaxed,
-            );
-            notify_time_format_listeners();
+            set_time_format_mode(utils::parse_time_format(&settings.string("time-format")));
         });
         settings.connect_changed(Some("autoplay-animations"), |settings, _| {
-            AUTOPLAY_ANIMATIONS.store(settings.boolean("autoplay-animations"), Ordering::Relaxed);
+            set_autoplay_animations(settings.boolean("autoplay-animations"));
         });
         settings.connect_changed(Some("send-with-ctrl-enter"), |settings, _| {
-            SEND_WITH_CTRL_ENTER.store(settings.boolean("send-with-ctrl-enter"), Ordering::Relaxed);
+            set_send_with_ctrl_enter(settings.boolean("send-with-ctrl-enter"));
         });
 
         let _ = imp.font_scale_provider.set(provider);

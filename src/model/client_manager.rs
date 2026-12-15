@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -13,6 +14,7 @@ static ACTIVE_CLIENT_IDS: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 use gio::subclass::prelude::*;
 use glib::clone;
 use glib::subclass::Signal;
+use glib::Properties;
 use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
@@ -21,13 +23,37 @@ use indexmap::IndexMap;
 use crate::model;
 use crate::types::ClientId;
 use crate::utils;
-use crate::APPLICATION_OPTS;
+
+#[derive(Clone, Debug, glib::Boxed)]
+#[boxed_type(name = "ClientManagerConfig")]
+pub(crate) struct ClientManagerConfig {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) use_test_dc: bool,
+    pub(crate) client_id: i32,
+    pub(crate) client_secret: String,
+}
+
+impl Default for ClientManagerConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: utils::data_dir(),
+            use_test_dc: utils::use_test_dc(),
+            client_id: utils::client_id(),
+            client_secret: utils::client_secret().into_owned(),
+        }
+    }
+}
 
 mod imp {
     use super::*;
 
-    #[derive(Debug, Default)]
-    pub(crate) struct ClientManager(pub(super) RefCell<IndexMap<i32, model::Client>>);
+    #[derive(Debug, Default, Properties)]
+    #[properties(wrapper_type = super::ClientManager)]
+    pub(crate) struct ClientManager {
+        pub(super) clients: RefCell<IndexMap<i32, model::Client>>,
+        #[property(get, set, construct_only)]
+        pub(super) config: RefCell<ClientManagerConfig>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for ClientManager {
@@ -37,6 +63,16 @@ mod imp {
     }
 
     impl ObjectImpl for ClientManager {
+        fn properties() -> &'static [glib::ParamSpec] {
+            Self::derived_properties()
+        }
+        fn set_property(&self, id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            self.derived_set_property(id, value, pspec)
+        }
+        fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            self.derived_property(id, pspec)
+        }
+
         fn signals() -> &'static [Signal] {
             static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
             SIGNALS.get_or_init(|| {
@@ -61,6 +97,7 @@ mod imp {
             self.parent_constructed();
 
             let obj = &*self.obj();
+            let config = obj.config();
 
             // ####################################################################################
             // # Start the tdlib thread.                                                          #
@@ -70,11 +107,11 @@ mod imp {
             // ####################################################################################
             // # Load the sessions from the data directory.                                       #
             // ####################################################################################
-            match analyze_data_dir() {
+            match analyze_data_dir(&config.data_dir) {
                 Err(e) => panic!("Could not initialize data directory: {e}"),
                 Ok(database_infos) => {
                     if database_infos.is_empty() {
-                        obj.add_new_client(APPLICATION_OPTS.get().unwrap().test_dc);
+                        obj.add_new_client(config.use_test_dc);
                     } else {
                         let remove_if_auth = database_infos.len() > 1;
                         database_infos.into_iter().for_each(|database_info| {
@@ -92,11 +129,11 @@ mod imp {
         }
 
         fn n_items(&self) -> u32 {
-            self.0.borrow().len() as u32
+            self.clients.borrow().len() as u32
         }
 
         fn item(&self, position: u32) -> Option<glib::Object> {
-            self.0
+            self.clients
                 .borrow()
                 .get_index(position as usize)
                 .map(|(_, client)| client.to_owned().upcast())
@@ -115,10 +152,25 @@ impl Default for ClientManager {
 }
 
 impl ClientManager {
+    #[allow(dead_code)]
+    pub(crate) fn with_config(data_dir: PathBuf, use_test_dc: bool) -> Self {
+        let config = ClientManagerConfig {
+            data_dir,
+            use_test_dc,
+            client_id: utils::client_id(),
+            client_secret: utils::client_secret().into_owned(),
+        };
+        glib::Object::builder().property("config", config).build()
+    }
+
+    pub(crate) fn data_dir(&self) -> PathBuf {
+        self.config().data_dir
+    }
+
     /// Function that returns all currently logged in users.
     pub(crate) fn sessions(&self) -> Vec<model::ClientStateSession> {
         self.imp()
-            .0
+            .clients
             .borrow()
             .values()
             .cloned()
@@ -136,7 +188,7 @@ impl ClientManager {
     }
 
     pub(crate) fn first_client(&self) -> Option<model::Client> {
-        self.imp().0.borrow().values().next().cloned()
+        self.imp().clients.borrow().values().next().cloned()
     }
 
     pub(crate) fn client_by_directory_base_name(
@@ -144,7 +196,7 @@ impl ClientManager {
         directory_base_name: &str,
     ) -> Option<model::Client> {
         self.imp()
-            .0
+            .clients
             .borrow()
             .values()
             .find(|client| directory_base_name == client.database_info().0.directory_base_name)
@@ -154,10 +206,11 @@ impl ClientManager {
     /// This function is used to add a new session for a so far unknown account. This means it will
     /// go through the login process.
     pub(crate) fn add_new_client(&self, use_test_dc: bool) -> model::Client {
+        let data_dir = self.data_dir();
         self.add_client(
             tdlib::create_client(),
             model::DatabaseInfo {
-                directory_base_name: generate_database_dir_base_name(),
+                directory_base_name: generate_database_dir_base_name(&data_dir),
                 use_test_dc,
             },
             false,
@@ -171,7 +224,7 @@ impl ClientManager {
         remove_if_auth: bool,
     ) -> model::Client {
         let client = model::Client::new(self, remove_if_auth, id, database_info);
-        let (position, _) = self.imp().0.borrow_mut().insert_full(
+        let (position, _) = self.imp().clients.borrow_mut().insert_full(
             id,
             // Important: Here, we basically say that we just want to wait for
             // `AuthorizationState::Ready` and skip the login process.
@@ -233,7 +286,7 @@ impl ClientManager {
     }
 
     pub(crate) fn remove_client(&self, client: &model::Client) {
-        let mut list = self.imp().0.borrow_mut();
+        let mut list = self.imp().clients.borrow_mut();
         if let Some((position, _, _)) = list.swap_remove_full(&client.id()) {
             drop(list);
             if let Ok(mut active) = ACTIVE_CLIENT_IDS.lock() {
@@ -248,7 +301,7 @@ impl ClientManager {
 
     pub(crate) fn handle_update(&self, update: tdlib::enums::Update, id: ClientId) {
         let client = {
-            let list = self.imp().0.borrow();
+            let list = self.imp().clients.borrow();
             list.get(&id).cloned()
         };
         let Some(client) = client else {
@@ -347,15 +400,15 @@ impl ClientManager {
 ///
 /// If the data directory exists, information about the sessions is gathered. This is reading the
 /// recently used sessions file and checking the individual session's database directory.
-fn analyze_data_dir() -> Result<Vec<model::DatabaseInfo>, anyhow::Error> {
-    if !utils::data_dir().exists() {
+fn analyze_data_dir(data_dir: &Path) -> Result<Vec<model::DatabaseInfo>, anyhow::Error> {
+    if !data_dir.exists() {
         // Create the Telegrand data directory if it does not exist and return.
-        fs::create_dir_all(utils::data_dir())?;
+        fs::create_dir_all(data_dir)?;
         return Ok(Vec::new());
     }
 
     // All directories with the result of reading the session info file.
-    let database_infos = fs::read_dir(utils::data_dir())?
+    let database_infos = fs::read_dir(data_dir)?
         // Remove entries with error
         .filter_map(|res| res.ok())
         // Only consider directories.
@@ -370,13 +423,7 @@ fn analyze_data_dir() -> Result<Vec<model::DatabaseInfo>, anyhow::Error> {
             None
         })
         .map(|(entry, use_test_dc)| model::DatabaseInfo {
-            directory_base_name: entry
-                .path()
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned(),
+            directory_base_name: entry.file_name().to_string_lossy().into_owned(),
             use_test_dc,
         })
         .collect::<Vec<_>>();
@@ -387,7 +434,7 @@ fn analyze_data_dir() -> Result<Vec<model::DatabaseInfo>, anyhow::Error> {
 /// This function generates a new database directory name based on the current UNIX system time
 /// (e.g. db1638487692420). In the very unlikely case that a name is already taken it tries to
 /// append a number at the end.
-fn generate_database_dir_base_name() -> String {
+fn generate_database_dir_base_name(data_dir: &Path) -> String {
     let database_dir_base_name = format!(
         "db{}",
         SystemTime::now()
@@ -397,10 +444,10 @@ fn generate_database_dir_base_name() -> String {
     );
 
     // Just to be sure!
-    if utils::data_dir().join(&database_dir_base_name).exists() {
+    if data_dir.join(&database_dir_base_name).exists() {
         (2..)
             .map(|count| format!("{database_dir_base_name}_{count}"))
-            .find(|alternative_base_name| !utils::data_dir().join(alternative_base_name).exists())
+            .find(|alternative_base_name| !data_dir.join(alternative_base_name).exists())
             .unwrap()
     } else {
         database_dir_base_name

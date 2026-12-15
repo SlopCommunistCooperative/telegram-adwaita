@@ -12,7 +12,6 @@ use crate::types::ChatId;
 use crate::types::ClientId;
 use crate::ui;
 use crate::utils;
-use crate::APPLICATION_OPTS;
 
 mod imp {
     use super::*;
@@ -161,7 +160,7 @@ impl ClientManagerView {
 
         match active_client {
             Some(client) => self.set_active_client(&client),
-            None => self.add_new_client(APPLICATION_OPTS.get().is_some_and(|opts| opts.test_dc)),
+            None => self.add_new_client(utils::use_test_dc()),
         }
     }
 

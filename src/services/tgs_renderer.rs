@@ -834,7 +834,7 @@ impl TgsPlayer {
         if self.animation.is_static() || !widget.is_mapped() {
             return false;
         }
-        if !manual && !crate::application::autoplay_animations() {
+        if !manual && !utils::autoplay_animations() {
             return false;
         }
 
@@ -874,7 +874,7 @@ impl TgsPlayer {
 
             let (frame_idx, should_spawn, gen) = {
                 let mut state = inner.borrow_mut();
-                if !state.manual_play && !crate::application::autoplay_animations() {
+                if !state.manual_play && !utils::autoplay_animations() {
                     state.tick_id = None;
                     state.active_slot = None;
                     state.start_time_us = None;
