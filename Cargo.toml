@@ -16,6 +16,8 @@ local-tdlib = ["tdlib/local-tdlib"]
 static-tdlib = ["tdlib/static"]
 # Telegram Mini Apps (WebKitGTK 6.0 / `webkit6`). Without it the launch helpers only show a toast.
 webapps = ["dep:webkit6"]
+# Offscreen/windowed UI showcase generator (`--capture-showcase`).
+showcase = []
 
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_8"] }
@@ -50,12 +52,14 @@ webkit6 = { version = "0.6", optional = true }
 
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.build-override]
 opt-level = 0
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = 0
 
 [profile.release]
 lto = "thin"

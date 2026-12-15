@@ -14,6 +14,7 @@ mod i18n;
 mod link_handler;
 mod media_playback;
 mod model;
+#[cfg(feature = "showcase")]
 mod showcase;
 mod strings;
 mod texture_cache;
@@ -91,14 +92,23 @@ fn main() -> glib::ExitCode {
             ));
 
             if let Some(out_dir) = dict.lookup::<String>("capture-showcase").unwrap() {
-                let path = PathBuf::from(out_dir);
-                return match showcase::run_capture_showcase(&path) {
-                    Ok(()) => ControlFlow::Break(glib::ExitCode::SUCCESS),
-                    Err(e) => {
-                        eprintln!("Failed to capture showcase: {e:?}");
-                        ControlFlow::Break(glib::ExitCode::FAILURE)
-                    }
-                };
+                #[cfg(feature = "showcase")]
+                {
+                    let path = PathBuf::from(out_dir);
+                    return match showcase::run_capture_showcase(&path) {
+                        Ok(()) => ControlFlow::Break(glib::ExitCode::SUCCESS),
+                        Err(e) => {
+                            eprintln!("Failed to capture showcase: {e:?}");
+                            ControlFlow::Break(glib::ExitCode::FAILURE)
+                        }
+                    };
+                }
+                #[cfg(not(feature = "showcase"))]
+                {
+                    let _ = out_dir;
+                    eprintln!("--capture-showcase requires building with `--features showcase`");
+                    return ControlFlow::Break(glib::ExitCode::FAILURE);
+                }
             }
 
             let log_level = match dict.lookup::<String>("log-level").unwrap() {
