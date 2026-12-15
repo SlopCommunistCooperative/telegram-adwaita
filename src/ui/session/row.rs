@@ -94,13 +94,16 @@ impl Row {
 
     pub(crate) async fn log_out(&self) {
         if let Some(session) = self.session() {
+            let Some(me) = session.me() else {
+                return;
+            };
             let dialog = adw::AlertDialog::builder()
                 .heading_use_markup(true)
                 .heading(gettext_f(
                     "Log out <i>{display_name}</i>",
                     &[(
                         "display_name",
-                        &strings::user_display_name(&session.me_(), true),
+                        &strings::user_display_name(&me, true),
                     )],
                 ))
                 .body(gettext("Are you sure you want to log out?"))
@@ -115,13 +118,16 @@ impl Row {
             dialog.set_response_appearance("log-out", adw::ResponseAppearance::Destructive);
 
             if dialog.choose_future(Some(self)).await == "log-out" {
+                let Some(client) = session.client() else {
+                    return;
+                };
                 let imp = self.imp();
 
                 imp.stack.set_visible_child(&imp.spinner.get());
                 imp.spinner.set_spinning(true);
 
                 self.action_set_enabled("session-row.log-out-client", false);
-                if let Err(e) = session.client_().log_out().await {
+                if let Err(e) = client.log_out().await {
                     utils::show_toast(
                         self,
                         gettext_f("Failed to log out: {error}", &[("error", &e.message)]),

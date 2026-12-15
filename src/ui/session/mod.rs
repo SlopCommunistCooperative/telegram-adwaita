@@ -123,22 +123,10 @@ mod imp {
                 "session.show-preferences",
             );
             klass.install_action("session.show-preferences", None, move |widget, _, _| {
-                let preferences = ui::PreferencesDialog::new(widget);
-                preferences.present(Some(widget));
+                widget.show_preferences(None);
             });
             klass.install_action("session.show-contacts", None, move |widget, _, _| {
-                let parent = widget.root().and_then(|r| r.downcast().ok());
-                let contacts = ui::ContactsWindow::new(parent.as_ref(), widget.clone());
-
-                contacts.connect_contact_activated(clone!(
-                    #[weak]
-                    widget,
-                    move |_, user_id| {
-                        widget.select_chat(user_id);
-                    }
-                ));
-
-                contacts.present();
+                widget.show_contacts();
             });
 
             klass.add_binding_action(
@@ -291,5 +279,28 @@ impl Session {
         let imp = self.imp();
         imp.split_view.set_show_content(false);
         imp.sidebar.begin_chats_search();
+    }
+
+    pub(crate) fn show_contacts(&self) {
+        let parent = self.root().and_then(|r| r.downcast().ok());
+        let contacts = ui::ContactsWindow::new(parent.as_ref(), self.clone());
+
+        contacts.connect_contact_activated(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, user_id| {
+                obj.select_chat(user_id);
+            }
+        ));
+
+        contacts.present();
+    }
+
+    pub(crate) fn show_preferences(&self, page: Option<&str>) {
+        let preferences = ui::PreferencesDialog::new(self);
+        if let Some(page) = page {
+            preferences.set_visible_page_name(page);
+        }
+        preferences.present(Some(self));
     }
 }

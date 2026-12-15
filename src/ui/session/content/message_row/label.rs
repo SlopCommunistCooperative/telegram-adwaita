@@ -167,7 +167,7 @@ impl MessageLabel {
     }
 
     /// Handles `activate-link` of the inner label. Returns `Stop` when the link has been
-    /// routed through `link_handler::open_url`; falls back to GTK's default handling when
+    /// routed through `navigation::open_url`; falls back to GTK's default handling when
     /// the label is not inside a session (so no TDLib client is available).
     fn handle_activate_link(&self, uri: &str) -> glib::Propagation {
         let session = self
@@ -177,7 +177,7 @@ impl MessageLabel {
 
         match session {
             Some(session) => {
-                crate::services::link_handler::open_url(self, &session, uri.to_owned());
+                ui::navigation::open_url(self, &session, uri.to_owned());
                 glib::Propagation::Stop
             }
             None => glib::Propagation::Proceed,

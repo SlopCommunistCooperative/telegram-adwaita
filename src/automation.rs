@@ -471,7 +471,13 @@ impl Application {
             .reactions()
             .iter()
             .any(|r| r.is_chosen && reaction_label(&r.reaction_type) == label.trim());
-        let client_id = chat.session_().client_().id();
+        let Some(session) = chat.session() else {
+            return;
+        };
+        let client_id = session.client_id();
+        if client_id == 0 || session.client().is_none() {
+            return;
+        }
         let chat_id = chat.id();
         utils::spawn(async move {
             let result = if chosen {
@@ -557,7 +563,13 @@ impl Application {
             return;
         };
         history.clear_selection();
-        let client_id = chat.session_().client_().id();
+        let Some(session) = chat.session() else {
+            return;
+        };
+        let client_id = session.client_id();
+        if client_id == 0 || session.client().is_none() {
+            return;
+        }
         let from_chat_id = chat.id();
         utils::spawn(async move {
             if let Err(e) = tdlib::functions::forward_messages(

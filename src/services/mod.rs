@@ -1,4 +1,3 @@
-pub(crate) mod automation;
 pub(crate) mod file_verifier;
 pub(crate) mod link_handler;
 pub(crate) mod media_playback;

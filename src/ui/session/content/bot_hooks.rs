@@ -1,19 +1,7 @@
-//! Integration hooks used by the bot UI (inline keyboards, reply keyboards, command menu).
+//! Integration helpers used by the bot UI (inline keyboards, reply keyboards, command menu).
 //!
-//! The bot widgets never talk directly to the link handler or to the Mini Apps
-//! (WebApp) window. Instead they go through the two hooks in this module, which
-//! the application wires at start-up:
-//!
-//! * [`set_url_opener`]: opens an arbitrary URL (e.g. `t.me` links are routed to
-//!   the in-app link handler, everything else to the default browser).
-//! * [`set_web_app_launcher`]: opens a Telegram Mini App.
-//!
-//! Without a registered hook, sensible fallbacks are used (the system URI
-//! launcher for URLs, and the system browser for Mini Apps), so the widgets stay
-//! functional on their own.
-
-use std::cell::RefCell;
-use std::rc::Rc;
+//! Routes URL clicks and Mini App launches directly through [`crate::ui::navigation`]
+//! and provides shared confirmation, dialog, and widget-lookup helpers.
 
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -46,47 +34,31 @@ pub(crate) struct BotWebAppRequest {
     pub(crate) source: BotWebAppSource,
 }
 
-type UrlOpener = Rc<dyn Fn(&gtk::Widget, &str)>;
-type WebAppLauncher = Rc<dyn Fn(&gtk::Widget, BotWebAppRequest)>;
-
-thread_local! {
-    static URL_OPENER: RefCell<Option<UrlOpener>> = const { RefCell::new(None) };
-    static WEB_APP_LAUNCHER: RefCell<Option<WebAppLauncher>> = const { RefCell::new(None) };
-}
-
-/// Registers the function used to open URLs coming from bot buttons.
-#[allow(dead_code)]
-pub(crate) fn set_url_opener(opener: impl Fn(&gtk::Widget, &str) + 'static) {
-    URL_OPENER.with(|slot| *slot.borrow_mut() = Some(Rc::new(opener)));
-}
-
-/// Registers the function used to launch Telegram Mini Apps from bot buttons.
-#[allow(dead_code)]
-pub(crate) fn set_web_app_launcher(launcher: impl Fn(&gtk::Widget, BotWebAppRequest) + 'static) {
-    WEB_APP_LAUNCHER.with(|slot| *slot.borrow_mut() = Some(Rc::new(launcher)));
-}
-
-/// Opens `url`, going through the registered opener if any.
+/// Opens `url`, routing Telegram links through `ui::navigation` when inside a session
+/// or falling back to the desktop URI launcher externally.
 pub(crate) fn open_url(widget: &impl IsA<gtk::Widget>, url: &str) {
     let url = url.trim();
     if url.is_empty() {
         return;
     }
 
-    let opener = URL_OPENER.with(|slot| slot.borrow().clone());
-    match opener {
-        Some(opener) => opener(widget.upcast_ref(), url),
-        None => open_url_externally(widget, url),
+    let session = widget
+        .ancestor(ui::Session::static_type())
+        .and_downcast::<ui::Session>()
+        .and_then(|s| s.model());
+
+    match session {
+        Some(session) => ui::navigation::open_url(widget, &session, url.to_owned()),
+        None => {
+            let parent = widget.root().and_downcast::<gtk::Window>();
+            ui::navigation::open_external_url(parent.as_ref(), url);
+        }
     }
 }
 
-/// Launches a Mini App, going through the registered launcher if any.
+/// Launches a Mini App via `ui::navigation`.
 pub(crate) fn open_web_app(widget: &impl IsA<gtk::Widget>, request: BotWebAppRequest) {
-    let launcher = WEB_APP_LAUNCHER.with(|slot| slot.borrow().clone());
-    match launcher {
-        Some(launcher) => launcher(widget.upcast_ref(), request),
-        None => open_url_externally(widget, &request.url),
-    }
+    ui::navigation::launch_bot_web_app(widget, request);
 }
 
 /// Opens a URL in the default application using `gtk::UriLauncher`.

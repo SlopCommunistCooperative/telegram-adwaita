@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use glib::clone;
 use glib::Properties;
@@ -28,11 +29,11 @@ mod imp {
         pub(super) active_client: glib::WeakRef<model::Client>,
         #[property(get)]
         pub(super) last_used_session: RefCell<Option<String>>,
-        /// The view currently shown for `active_client`, kept typed so that
-        /// `select_chat` can reach its `ui::Session` without walking the widget tree.
-        pub(super) active_view: RefCell<Option<ui::ClientView>>,
+        /// Cached live `ui::ClientView` per account (`ClientId`) so switching
+        /// accounts preserves scroll position, open chat, and search state.
+        pub(super) views: RefCell<HashMap<ClientId, ui::ClientView>>,
         #[template_child]
-        pub(super) animated_bin: TemplateChild<ui::AnimatedBin>,
+        pub(super) stack: TemplateChild<gtk::Stack>,
     }
 
     #[glib::object_subclass]
@@ -71,8 +72,9 @@ mod imp {
                 #[weak]
                 obj,
                 move |_, client| {
+                    obj.imp().remove_client_view(client.id());
                     if Some(client) == obj.active_client().as_ref() {
-                        obj.restore_last_session()
+                        obj.restore_last_session();
                     }
                 }
             ));
@@ -81,8 +83,8 @@ mod imp {
         }
 
         fn dispose(&self) {
-            self.active_view.replace(None);
-            self.animated_bin.unparent();
+            self.views.borrow_mut().clear();
+            self.stack.unparent();
         }
     }
 
@@ -109,12 +111,17 @@ mod imp {
             obj.notify_active_client();
         }
 
+        fn remove_client_view(&self, client_id: ClientId) {
+            if let Some(view) = self.views.borrow_mut().remove(&client_id) {
+                self.stack.remove(&view);
+            }
+        }
+
         #[template_callback]
         fn on_notify_active_client(&self) {
             let obj = &*self.obj();
 
             let Some(client) = obj.active_client() else {
-                self.active_view.replace(None);
                 return;
             };
 
@@ -130,9 +137,30 @@ mod imp {
                 }
             }
 
-            let view = ui::ClientView::from(&client);
-            self.animated_bin.set_child(&view);
-            self.active_view.replace(Some(view));
+            let client_id = client.id();
+            let view = {
+                let mut views = self.views.borrow_mut();
+                let stale = views
+                    .get(&client_id)
+                    .is_some_and(|v| v.model().as_ref() != Some(&client));
+                if stale {
+                    if let Some(old_view) = views.remove(&client_id) {
+                        self.stack.remove(&old_view);
+                    }
+                }
+
+                views
+                    .entry(client_id)
+                    .or_insert_with(|| {
+                        let created = ui::ClientView::from(&client);
+                        let page_name = client_id.to_string();
+                        self.stack.add_named(&created, Some(&page_name));
+                        created
+                    })
+                    .clone()
+            };
+
+            self.stack.set_visible_child(&view);
         }
     }
 }
@@ -192,10 +220,11 @@ impl ClientManagerView {
 
     /// The `ui::Session` of the active account, if it is logged in.
     pub(crate) fn active_session(&self) -> Option<ui::Session> {
+        let client_id = self.active_client()?.id();
         self.imp()
-            .active_view
+            .views
             .borrow()
-            .as_ref()
+            .get(&client_id)
             .and_then(ui::ClientView::session)
     }
 

@@ -6,5 +6,7 @@ template $PaplClientManagerView {
 
     notify::active-client => $on_notify_active_client() swapped;
 
-    $PaplAnimatedBin animated_bin { }
+    Stack stack {
+        transition-type: crossfade;
+    }
 }

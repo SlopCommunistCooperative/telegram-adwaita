@@ -1,14 +1,8 @@
-//! Unified deep-link router for `tg://` and `t.me/...` links.
+//! Unified deep-link resolver for `tg://` and `t.me/...` links.
 //!
-//! Entry points:
-//!
-//! * [`open_url`] — opens *any* URL clicked inside the application. Telegram links are
-//!   resolved with `getInternalLinkType` and routed to the right UI action, everything else
-//!   is handed to the desktop's default handler (via `gtk::UriLauncher`).
-//! * [`dispatch_internal_link_type`] — for callers that already hold a resolved
-//!   `tdlib::enums::InternalLinkType` (keyboard buttons, Mini Apps `web_app_open_tg_link`).
-//! * [`set_web_app_launcher`] — hook registered at integration time by the Mini Apps module,
-//!   so that this module has no compile-time dependency on the web view window.
+//! Pure, GTK-widget-free resolution layer that turns URLs and TDLib
+//! `InternalLinkType` values into typed [`NavigationIntent`] outcomes for
+//! the UI navigation coordinator to execute on the GTK main thread.
 //!
 //! Reference: Unigram `MessageHelper.GetInternalLinkType` / `OpenTelegramUrl`.
 
@@ -17,7 +11,10 @@
 mod parser;
 mod router;
 
-pub(crate) use self::router::open_external_url;
-pub(crate) use self::router::open_url;
-pub(crate) use self::router::set_web_app_launcher;
+pub(crate) use self::parser::sanitize_external_url;
+pub(crate) use self::router::ConfirmAction;
+pub(crate) use self::router::ConfirmNavigation;
+pub(crate) use self::router::LinkContext;
+pub(crate) use self::router::LinkResolver;
+pub(crate) use self::router::NavigationIntent;
 pub(crate) use self::router::WebAppRequest;

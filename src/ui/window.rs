@@ -147,7 +147,7 @@ impl Window {
             .client_manager()
             .sessions()
             .into_iter()
-            .find(|s| s.client_().id() == client_id)
+            .find(|s| s.client_id() == client_id)
             .and_then(|s| s.try_chat(chat_id));
 
         utils::spawn(async move {
@@ -366,7 +366,10 @@ fn handle_notification_group(
         return;
     };
 
-    let client_id = session.client_().id();
+    let client_id = session.client_id();
+    if client_id == 0 || session.client().is_none() {
+        return;
+    }
     let id = chat_notification_id(client_id, chat.id());
 
     if notification_group.total_count == 0 {

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
@@ -36,6 +37,7 @@ mod imp {
         pub(super) single_flight_downloads: RefCell<SingleFlightDownloads>,
         pub(super) message_archive: OnceCell<model::MessageArchive>,
         pub(super) archive_settings: OnceCell<gio::Settings>,
+        pub(super) client_id: Cell<i32>,
 
         #[property(get, set, construct_only)]
         pub(super) client: glib::WeakRef<model::Client>,
@@ -81,14 +83,21 @@ mod imp {
             self.parent_constructed();
 
             let obj = &*self.obj();
+            if let Some(client) = obj.client() {
+                self.client_id.set(client.id());
+            }
 
             utils::spawn(clone!(#[weak] obj, async move {
+                let client_id = obj.client_id();
+                if client_id == 0 || obj.client().is_none() {
+                    return;
+                }
                 if let Err(e) = tdlib::functions::set_option(
                     "notification_group_count_max".to_string(),
                     Some(tdlib::enums::OptionValue::Integer(tdlib::types::OptionValueInteger {
                         value: 5,
                     })),
-                    obj.client_().id(),
+                    client_id,
                 )
                 .await
                 {
@@ -133,8 +142,13 @@ glib::wrapper! {
 impl ClientStateSession {
     pub(crate) fn new(client: &model::Client, me: tdlib::types::User) -> Self {
         let obj: Self = glib::Object::builder().property("client", client).build();
+        obj.imp().client_id.set(client.id());
         obj.imp().me.set(Some(&obj.upsert_user(me)));
         obj
+    }
+
+    pub(crate) fn client_id(&self) -> i32 {
+        self.imp().client_id.get()
     }
 
     pub(crate) fn client_(&self) -> model::Client {
@@ -145,13 +159,16 @@ impl ClientStateSession {
         self.me().unwrap()
     }
 
-    fn try_client_id(&self) -> Result<i32, tdlib::types::Error> {
-        self.client()
-            .map(|c| c.id())
-            .ok_or_else(|| tdlib::types::Error {
+    fn active_client_id(&self) -> Result<i32, tdlib::types::Error> {
+        let client_id = self.client_id();
+        if client_id == 0 || self.client().is_none() {
+            Err(tdlib::types::Error {
                 code: -1,
                 message: "Client session is no longer available".into(),
             })
+        } else {
+            Ok(client_id)
+        }
     }
 
     /// Returns the local SQLite message archive for this session, initializing it
@@ -219,8 +236,11 @@ impl ClientStateSession {
     }
 
     pub(crate) fn upsert_user(&self, td_user: tdlib::types::User) -> model::User {
-        if let (Some(client), Some(photo)) = (self.client(), td_user.profile_photo.as_ref()) {
-            file_verifier::verify_profile_photo(client.id(), photo);
+        let client_id = self.client_id();
+        if client_id != 0 && self.client().is_some() {
+            if let Some(photo) = td_user.profile_photo.as_ref() {
+                file_verifier::verify_profile_photo(client_id, photo);
+            }
         }
 
         let mut users = self.imp().users.borrow_mut();
@@ -308,12 +328,11 @@ impl ClientStateSession {
             return;
         }
 
-        let Some(client) = self.client() else {
+        let client_id = self.client_id();
+        if client_id == 0 || self.client().is_none() {
             self.imp().opened_chat_ids.borrow_mut().remove(&chat_id);
             return;
-        };
-
-        let client_id = client.id();
+        }
         utils::spawn(async move {
             if let Err(e) = tdlib::functions::open_chat(chat_id, client_id).await {
                 log::warn!("Failed to open chat {chat_id}: {e:?}");
@@ -329,11 +348,10 @@ impl ClientStateSession {
             return;
         }
 
-        let Some(client) = self.client() else {
+        let client_id = self.client_id();
+        if client_id == 0 || self.client().is_none() {
             return;
-        };
-
-        let client_id = client.id();
+        }
         utils::spawn(async move {
             if let Err(e) = tdlib::functions::close_chat(chat_id, client_id).await {
                 log::warn!("Failed to close chat {chat_id}: {e:?}");
@@ -348,7 +366,8 @@ impl ClientStateSession {
 
     /// Fetches the contacts of the user.
     pub(crate) async fn fetch_contacts(&self) -> Result<Vec<model::User>, tdlib::types::Error> {
-        let result = tdlib::functions::get_contacts(self.client_().id()).await;
+        let client_id = self.active_client_id()?;
+        let result = tdlib::functions::get_contacts(client_id).await;
 
         result.map(|data| {
             let tdlib::enums::Users::Users(users) = data;
@@ -422,7 +441,7 @@ impl ClientStateSession {
         file_id: i32,
         priority: i32,
     ) -> Result<tdlib::types::File, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
 
         let (request_id, rx) = match self
             .imp()
@@ -538,6 +557,11 @@ impl ClientStateSession {
             }
         });
 
+        let client_id = self.client_id();
+        if client_id == 0 || self.client().is_none() {
+            return;
+        }
+
         let mut downloading_files = self.imp().downloading_files.borrow_mut();
         match downloading_files.entry(file_id) {
             Entry::Occupied(mut entry) => {
@@ -546,7 +570,6 @@ impl ClientStateSession {
             Entry::Vacant(entry) => {
                 entry.insert(vec![sender]);
 
-                let client_id = self.client_().id();
                 utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                     let result = tdlib::functions::download_file(file_id, 5, 0, 0, false, client_id).await;
                     match result {
@@ -564,10 +587,10 @@ impl ClientStateSession {
     }
 
     pub(crate) fn cancel_download_file(&self, file_id: i32) {
-        let Some(client) = self.client() else {
+        let client_id = self.client_id();
+        if client_id == 0 || self.client().is_none() {
             return;
-        };
-        let client_id = client.id();
+        }
         utils::spawn(async move {
             if let Err(e) = tdlib::functions::cancel_download_file(file_id, false, client_id).await
             {
@@ -582,7 +605,7 @@ impl ClientStateSession {
         &self,
         custom_emoji_ids: Vec<i64>,
     ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::Stickers::Stickers(data) =
             tdlib::functions::get_custom_emoji_stickers(custom_emoji_ids, client_id).await?;
         Ok(data.stickers)
@@ -596,7 +619,7 @@ impl ClientStateSession {
         offset: i32,
         limit: i32,
     ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::Stickers::Stickers(data) = tdlib::functions::search_stickers(
             sticker_type,
             query,
@@ -614,7 +637,7 @@ impl ClientStateSession {
         &self,
         set_id: i64,
     ) -> Result<tdlib::types::StickerSet, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::StickerSet::StickerSet(set) =
             tdlib::functions::get_sticker_set(set_id, client_id).await?;
         Ok(set)
@@ -626,7 +649,7 @@ impl ClientStateSession {
         is_installed: bool,
         is_archived: bool,
     ) -> Result<(), tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         tdlib::functions::change_sticker_set(set_id, is_installed, is_archived, client_id).await
     }
 
@@ -634,7 +657,7 @@ impl ClientStateSession {
         &self,
         query: String,
     ) -> Result<Vec<tdlib::types::EmojiKeyword>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::EmojiKeywords::EmojiKeywords(data) =
             tdlib::functions::search_emojis(query, Vec::new(), client_id).await?;
         Ok(data.emoji_keywords)
@@ -644,7 +667,7 @@ impl ClientStateSession {
         &self,
         category_type: Option<tdlib::enums::EmojiCategoryType>,
     ) -> Result<Vec<tdlib::types::EmojiCategory>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::EmojiCategories::EmojiCategories(data) =
             tdlib::functions::get_emoji_categories(category_type, client_id).await?;
         Ok(data.categories)
@@ -654,7 +677,7 @@ impl ClientStateSession {
         &self,
         sticker_type: tdlib::enums::StickerType,
     ) -> Result<Vec<tdlib::types::StickerSetInfo>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::StickerSets::StickerSets(data) =
             tdlib::functions::get_installed_sticker_sets(sticker_type, client_id).await?;
         Ok(data.sets)
@@ -666,7 +689,7 @@ impl ClientStateSession {
         offset: i32,
         limit: i32,
     ) -> Result<Vec<tdlib::types::StickerSetInfo>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::TrendingStickerSets::TrendingStickerSets(data) =
             tdlib::functions::get_trending_sticker_sets(sticker_type, offset, limit, client_id)
                 .await?;
@@ -676,7 +699,7 @@ impl ClientStateSession {
     pub(crate) async fn get_favorite_stickers(
         &self,
     ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::Stickers::Stickers(data) =
             tdlib::functions::get_favorite_stickers(client_id).await?;
         Ok(data.stickers)
@@ -686,7 +709,7 @@ impl ClientStateSession {
         &self,
         is_attached: bool,
     ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::Stickers::Stickers(data) =
             tdlib::functions::get_recent_stickers(is_attached, client_id).await?;
         Ok(data.stickers)
@@ -695,7 +718,7 @@ impl ClientStateSession {
     pub(crate) async fn get_saved_animations(
         &self,
     ) -> Result<Vec<tdlib::types::Animation>, tdlib::types::Error> {
-        let client_id = self.try_client_id()?;
+        let client_id = self.active_client_id()?;
         let tdlib::enums::Animations::Animations(data) =
             tdlib::functions::get_saved_animations(client_id).await?;
         Ok(data.animations)
@@ -725,8 +748,9 @@ impl ClientStateSession {
     }
 
     fn handle_file_update(&self, file: tdlib::types::File) {
-        if let Some(client) = self.client() {
-            file_verifier::verify_td_file(client.id(), &file);
+        let client_id = self.client_id();
+        if client_id != 0 && self.client().is_some() {
+            file_verifier::verify_td_file(client_id, &file);
         }
 
         let mut downloading_files = self.imp().downloading_files.borrow_mut();
@@ -851,16 +875,16 @@ impl ClientStateSession {
                 match data.chat_list {
                     Main => {
                         self.main_chat_list()
-                            .set_unread_chat_count(data.unread_count);
+                            .update_unread_chat_counts(data.unread_count, data.unread_unmuted_count);
                     }
                     Archive => {
                         self.archive_chat_list()
-                            .set_unread_chat_count(data.unread_count);
+                            .update_unread_chat_counts(data.unread_count, data.unread_unmuted_count);
                     }
                     Folder(data_) => {
                         self.chat_folder_list()
                             .get_or_create(data_.chat_folder_id)
-                            .set_unread_chat_count(data.unread_count);
+                            .update_unread_chat_counts(data.unread_count, data.unread_unmuted_count);
                     }
                 }
             }
@@ -869,17 +893,24 @@ impl ClientStateSession {
 
                 match data.chat_list {
                     Main => {
-                        self.main_chat_list()
-                            .set_unread_message_count(data.unread_count);
+                        self.main_chat_list().update_unread_message_counts(
+                            data.unread_count,
+                            data.unread_unmuted_count,
+                        );
                     }
                     Archive => {
-                        self.archive_chat_list()
-                            .set_unread_message_count(data.unread_count);
+                        self.archive_chat_list().update_unread_message_counts(
+                            data.unread_count,
+                            data.unread_unmuted_count,
+                        );
                     }
                     Folder(data_) => {
                         self.chat_folder_list()
                             .get_or_create(data_.chat_folder_id)
-                            .set_unread_message_count(data.unread_count);
+                            .update_unread_message_counts(
+                                data.unread_count,
+                                data.unread_unmuted_count,
+                            );
                     }
                 }
             }

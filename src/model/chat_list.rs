@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -12,6 +13,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
+use crate::config;
 use crate::model;
 use crate::types::ChatId;
 use crate::utils;
@@ -51,9 +53,16 @@ mod imp {
         pub(super) icon: RefCell<String>,
         #[property(get, set)]
         pub(super) title: RefCell<String>,
-        #[property(get, set)]
+        pub(super) unread_total: Cell<i32>,
+        pub(super) unread_unmuted: Cell<i32>,
+        pub(super) unread_message_total: Cell<i32>,
+        pub(super) unread_message_unmuted: Cell<i32>,
+        pub(super) include_muted: Cell<bool>,
+        pub(super) settings: OnceCell<gio::Settings>,
+        pub(super) settings_handler: RefCell<Option<glib::SignalHandlerId>>,
+        #[property(get)]
         pub(super) unread_chat_count: Cell<i32>,
-        #[property(get, set)]
+        #[property(get)]
         pub(super) unread_message_count: Cell<i32>,
     }
 
@@ -91,8 +100,39 @@ mod imp {
 
         fn constructed(&self) {
             self.parent_constructed();
-            self.obj()
-                .connect_items_changed(|obj, _, _, _| obj.notify("len"));
+            let obj = &*self.obj();
+            obj.connect_items_changed(|obj, _, _, _| obj.notify("len"));
+
+            if let Some(schema) = gio::SettingsSchemaSource::default()
+                .and_then(|src| src.lookup(config::APP_ID, true))
+            {
+                if schema.has_key("unread-badge-include-muted") {
+                    let settings = gio::Settings::new(config::APP_ID);
+                    self.include_muted
+                        .set(settings.boolean("unread-badge-include-muted"));
+
+                    let handler_id = settings.connect_changed(
+                        Some("unread-badge-include-muted"),
+                        clone!(
+                            #[weak]
+                            obj,
+                            move |s, _| {
+                                obj.set_include_muted(s.boolean("unread-badge-include-muted"));
+                            }
+                        ),
+                    );
+                    self.settings_handler.replace(Some(handler_id));
+                    let _ = self.settings.set(settings);
+                }
+            }
+        }
+
+        fn dispose(&self) {
+            if let (Some(settings), Some(handler_id)) =
+                (self.settings.get(), self.settings_handler.borrow_mut().take())
+            {
+                settings.disconnect(handler_id);
+            }
         }
     }
 
@@ -142,9 +182,13 @@ impl ChatList {
 
     pub(crate) fn fetch(&self) {
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-            let Some(client_id) = obj.session().and_then(|s| s.client()).map(|c| c.id()) else {
+            let Some(session) = obj.session() else {
                 return;
             };
+            let client_id = session.client_id();
+            if client_id == 0 || session.client().is_none() {
+                return;
+            }
             let result = tdlib::functions::load_chats(Some(obj.list_type().0), 20, client_id).await;
 
             if let Err(err) = result {
@@ -218,19 +262,73 @@ impl ChatList {
         }
     }
 
+    pub(crate) fn update_unread_chat_counts(&self, total: i32, unmuted: i32) {
+        let imp = self.imp();
+        imp.unread_total.set(total);
+        imp.unread_unmuted.set(unmuted);
+        self.refresh_effective_unread_counts();
+    }
+
+    pub(crate) fn update_unread_message_counts(&self, total: i32, unmuted: i32) {
+        let imp = self.imp();
+        imp.unread_message_total.set(total);
+        imp.unread_message_unmuted.set(unmuted);
+        self.refresh_effective_unread_counts();
+    }
+
+    fn set_include_muted(&self, include_muted: bool) {
+        if self.imp().include_muted.get() == include_muted {
+            return;
+        }
+        self.imp().include_muted.set(include_muted);
+        self.refresh_effective_unread_counts();
+    }
+
+    fn refresh_effective_unread_counts(&self) {
+        let imp = self.imp();
+        let include_muted = imp.include_muted.get();
+        let effective_chats =
+            effective_unread_count(include_muted, imp.unread_total.get(), imp.unread_unmuted.get());
+        if imp.unread_chat_count.get() != effective_chats {
+            imp.unread_chat_count.set(effective_chats);
+            self.notify_unread_chat_count();
+        }
+
+        let effective_messages = effective_unread_count(
+            include_muted,
+            imp.unread_message_total.get(),
+            imp.unread_message_unmuted.get(),
+        );
+        if imp.unread_message_count.get() != effective_messages {
+            imp.unread_message_count.set(effective_messages);
+            self.notify_unread_message_count();
+        }
+    }
+
     pub(crate) async fn delete(&self) -> anyhow::Result<()> {
         match self.list_type().0 {
             tdlib::enums::ChatList::Folder(tdlib::types::ChatListFolder { chat_folder_id }) => {
-                let Some(client_id) = self.session().and_then(|s| s.client()).map(|c| c.id())
-                else {
+                let Some(session) = self.session() else {
                     return Err(anyhow::Error::msg(gettext("Session is no longer active.")));
                 };
+                let client_id = session.client_id();
+                if client_id == 0 || session.client().is_none() {
+                    return Err(anyhow::Error::msg(gettext("Session is no longer active.")));
+                }
                 tdlib::functions::delete_chat_folder(chat_folder_id, Vec::new(), client_id)
                     .await
                     .map_err(|e| anyhow::Error::msg(e.message))
             }
             _ => Err(anyhow::Error::msg(gettext("Only folders can be deleted."))),
         }
+    }
+}
+
+fn effective_unread_count(include_muted: bool, total: i32, unmuted: i32) -> i32 {
+    if include_muted {
+        total
+    } else {
+        unmuted
     }
 }
 
@@ -484,5 +582,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![3, 1, 2]
         );
+    }
+
+    #[test]
+    fn effective_unread_count_respects_include_muted_setting() {
+        assert_eq!(effective_unread_count(false, 12, 3), 3);
+        assert_eq!(effective_unread_count(true, 12, 3), 12);
+        assert_eq!(effective_unread_count(false, 5, 0), 0);
+        assert_eq!(effective_unread_count(true, 5, 0), 5);
     }
 }
