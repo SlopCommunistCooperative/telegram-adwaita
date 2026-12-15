@@ -120,9 +120,11 @@ We are actively looking for contributors! See [PLAN.md](PLAN.md) and [CONTRIBUTI
 
 ### Project Documentation
 
-- [PLAN.md](PLAN.md) — Master development roadmap (M0–M8)
-- [CONTRIBUTING.md](CONTRIBUTING.md) — How to contribute, pick up M5–M8 tasks, and run tests
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Layer architecture, threading model, and GObject models
+- [AGENTS.md](AGENTS.md) — Compact architectural rules & workflow guide for AI coding assistants and contributors
+- [CONTRIBUTING.md](CONTRIBUTING.md) — How to contribute, pick up M5–M8 or refactoring tasks, and run tests
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Native Linux / Rust / GTK 4 / Libadwaita / TDLib architecture & workspace design
+- [docs/ARCHITECTURE_AUDIT.md](docs/ARCHITECTURE_AUDIT.md) — Full codebase audit & parallel refactoring waves (Wave 0–5)
+- [PLAN.md](PLAN.md) — Master feature roadmap (M0–M8)
 - [docs/TELEGRAM_DESKTOP_FEATURES.md](docs/TELEGRAM_DESKTOP_FEATURES.md) — Full TDLib feature mapping
 - [docs/PERFORMANCE_OPTIMIZATION.md](docs/PERFORMANCE_OPTIMIZATION.md) — FPS audit & optimization details
 
