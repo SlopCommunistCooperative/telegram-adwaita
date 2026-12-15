@@ -222,4 +222,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn storage_event_preserves_corrupt_file() {
+        let (storage, root) = temp_storage("corrupt-event");
+        std::fs::create_dir_all(storage.path().parent().unwrap()).unwrap();
+        std::fs::write(storage.path(), b"{ bad json").unwrap();
+
+        let (kind, op) = storage_event_kind("web_app_device_storage_save_key").unwrap();
+        assert_eq!(
+            handle_storage_event(
+                &storage,
+                kind,
+                op,
+                &json!({"req_id": "r1", "key": "k", "value": "v"}),
+            ),
+            Some((
+                "device_storage_failed",
+                json!({"req_id": "r1", "error": "UNKNOWN_ERROR"})
+            ))
+        );
+        assert_eq!(std::fs::read(storage.path()).unwrap(), b"{ bad json");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

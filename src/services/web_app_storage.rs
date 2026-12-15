@@ -20,11 +20,29 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+
+static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
+
+fn lock_for_path(path: &Path) -> Arc<Mutex<()>> {
+    let table = PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = table.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        map.entry(path.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
 
 /// Maximum number of keys in one storage area.
 pub(crate) const MAX_KEYS: usize = 1024;
@@ -164,7 +182,10 @@ impl WebAppStorage {
             }
         }
 
-        let mut file = self.load();
+        let path_lock = lock_for_path(&self.path);
+        let _guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        let mut file = self.load()?;
         let area = file.area_mut(kind);
 
         match value {
@@ -189,12 +210,16 @@ impl WebAppStorage {
     /// Returns the value stored under `key`, if any.
     pub(crate) fn get(&self, kind: StorageKind, key: &str) -> Result<Option<String>, StorageError> {
         validate_key(key)?;
-        Ok(self.load().area(kind).get(key).cloned())
+        let path_lock = lock_for_path(&self.path);
+        let _guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self.load()?.area(kind).get(key).cloned())
     }
 
     /// Removes every key of the given area.
     pub(crate) fn clear(&self, kind: StorageKind) -> Result<(), StorageError> {
-        let mut file = self.load();
+        let path_lock = lock_for_path(&self.path);
+        let _guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut file = self.load()?;
         if file.area(kind).is_empty() {
             return Ok(());
         }
@@ -204,7 +229,11 @@ impl WebAppStorage {
 
     /// Number of keys in the given area.
     pub(crate) fn len(&self, kind: StorageKind) -> usize {
-        self.load().area(kind).len()
+        let path_lock = lock_for_path(&self.path);
+        let _guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.load()
+            .map(|file| file.area(kind).len())
+            .unwrap_or_default()
     }
 
     /// Secure storage restore ("transfer the key from another device") is not available.
@@ -212,20 +241,26 @@ impl WebAppStorage {
         Err(StorageError::RestoreUnavailable)
     }
 
-    fn load(&self) -> StorageFile {
+    fn load(&self) -> Result<StorageFile, StorageError> {
         match fs::read(&self.path) {
             Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
-                Ok(value) => StorageFile::from_json(&value),
+                Ok(value) if value.is_object() => Ok(StorageFile::from_json(&value)),
+                Ok(_) => {
+                    log::warn!(
+                        "Corrupt Mini App storage {:?}: expected JSON object",
+                        self.path
+                    );
+                    Err(StorageError::UnknownError)
+                }
                 Err(e) => {
                     log::warn!("Corrupt Mini App storage {:?}: {e}", self.path);
-                    StorageFile::default()
+                    Err(StorageError::UnknownError)
                 }
             },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(StorageFile::default()),
             Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    log::warn!("Could not read Mini App storage {:?}: {e}", self.path);
-                }
-                StorageFile::default()
+                log::warn!("Could not read Mini App storage {:?}: {e}", self.path);
+                Err(StorageError::UnknownError)
             }
         }
     }
@@ -245,10 +280,16 @@ impl WebAppStorage {
         create_private_dir_all(parent)?;
 
         let bytes = serde_json::to_vec(&file.to_json()).map_err(io::Error::other)?;
-        let tmp = self.path.with_extension("json.tmp");
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("storage.json");
+        let tmp_id = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{file_name}.{}.{tmp_id}.tmp", std::process::id()));
 
         let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -458,15 +499,80 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_file_is_treated_as_empty() {
+    fn corrupt_file_returns_error_without_wiping_disk() {
         let root = temp_root("corrupt");
         let storage = WebAppStorage::new(&root, "1", 1);
         storage.save(StorageKind::Device, "a", Some("1")).unwrap();
-        fs::write(storage.path(), b"{ not json").unwrap();
+        let corrupt_payload = b"{ not json";
+        fs::write(storage.path(), corrupt_payload).unwrap();
 
-        assert_eq!(storage.get(StorageKind::Device, "a"), Ok(None));
-        storage.save(StorageKind::Device, "b", Some("2")).unwrap();
-        assert_eq!(storage.get(StorageKind::Device, "b"), Ok(Some("2".into())));
+        assert_eq!(
+            storage.get(StorageKind::Device, "a"),
+            Err(StorageError::UnknownError)
+        );
+        assert_eq!(
+            storage.save(StorageKind::Device, "b", Some("2")),
+            Err(StorageError::UnknownError)
+        );
+        assert_eq!(
+            storage.clear(StorageKind::Device),
+            Err(StorageError::UnknownError)
+        );
+        assert_eq!(fs::read(storage.path()).unwrap(), corrupt_payload);
+
+        // Valid JSON that is not an object is also treated as corrupt and left intact.
+        fs::write(storage.path(), b"null").unwrap();
+        assert_eq!(
+            storage.get(StorageKind::Device, "a"),
+            Err(StorageError::UnknownError)
+        );
+        assert_eq!(fs::read(storage.path()).unwrap(), b"null");
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_writes_preserve_all_keys() {
+        let root = temp_root("concurrent");
+        let threads = 8;
+        let keys_per_thread = 15;
+
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                let root = &root;
+                scope.spawn(move || {
+                    let storage = WebAppStorage::new(root, "42", 1000);
+                    for i in 0..keys_per_thread {
+                        storage
+                            .save(
+                                StorageKind::Device,
+                                &format!("t{t}_k{i}"),
+                                Some(&format!("v{t}_{i}")),
+                            )
+                            .unwrap();
+                    }
+                });
+            }
+        });
+
+        let storage = WebAppStorage::new(&root, "42", 1000);
+        assert_eq!(storage.len(StorageKind::Device), threads * keys_per_thread);
+        for t in 0..threads {
+            for i in 0..keys_per_thread {
+                assert_eq!(
+                    storage.get(StorageKind::Device, &format!("t{t}_k{i}")),
+                    Ok(Some(format!("v{t}_{i}")))
+                );
+            }
+        }
+
+        // No leftover temporary files remain in the storage directory.
+        let parent = storage.path().parent().unwrap();
+        let leftover_tmp = fs::read_dir(parent)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("tmp"));
+        assert!(!leftover_tmp);
 
         let _ = fs::remove_dir_all(root);
     }

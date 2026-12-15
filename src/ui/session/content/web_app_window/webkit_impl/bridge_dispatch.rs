@@ -270,11 +270,34 @@ impl WebAppWindow {
         log::trace!("Mini App event {event}");
 
         if let Some((kind, op)) = bridge::storage_event_kind(event) {
-            if let Some((answer, payload)) =
-                bridge::handle_storage_event(&self.widgets().storage, kind, op, data)
-            {
-                self.post_event(answer, payload);
+            if data.get("req_id").is_none() {
+                return;
             }
+            let storage = self.widgets().storage.clone();
+            let data = data.clone();
+            let window = self.downgrade();
+            let webview = self.widgets().webview.downgrade();
+            utils::spawn(async move {
+                let result = gio::spawn_blocking(move || {
+                    bridge::handle_storage_event(&storage, kind, op, &data)
+                })
+                .await;
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                if webview.upgrade().is_none() {
+                    return;
+                }
+                match result {
+                    Ok(Some((answer, payload))) => {
+                        window.post_event(answer, payload);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        log::warn!("Mini App storage task failed: {e:?}");
+                    }
+                }
+            });
             return;
         }
 

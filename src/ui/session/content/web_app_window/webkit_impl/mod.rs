@@ -185,10 +185,16 @@ fn bot_data_dir(session_key: &str, bot_user_id: i64) -> std::path::PathBuf {
         .join(format!("bot-{bot_user_id}"))
 }
 
+async fn has_accepted_bot(marker: std::path::PathBuf) -> bool {
+    gio::spawn_blocking(move || marker.exists())
+        .await
+        .unwrap_or(false)
+}
+
 async fn accept_bot(parent: Option<&gtk::Widget>, request: &WebAppRequest) -> bool {
     let dir = bot_data_dir(&request.session_key, request.bot_user_id);
     let marker = dir.join(ACCEPTED_FILE);
-    if marker.exists() {
+    if has_accepted_bot(marker.clone()).await {
         return true;
     }
     let Some(parent) = parent else {
@@ -210,11 +216,19 @@ async fn accept_bot(parent: Option<&gtk::Widget>, request: &WebAppRequest) -> bo
     if dialog.choose_future(Some(parent)).await != "open" {
         return false;
     }
-    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&marker, b"")) {
-        log::warn!(
-            "Could not record Mini App consent for bot {}: {e}",
-            request.bot_user_id
-        );
+    let bot_user_id = request.bot_user_id;
+    match gio::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&marker, b""))
+    })
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            log::warn!("Could not record Mini App consent for bot {bot_user_id}: {e}");
+        }
+        Err(e) => {
+            log::warn!("Could not spawn Mini App consent write task for bot {bot_user_id}: {e:?}");
+        }
     }
     true
 }
@@ -229,10 +243,21 @@ pub(super) fn launch_impl(parent: &gtk::Widget, request: WebAppRequest, source: 
         }
 
         let result = resolve(&request, source).await;
-        let parent = parent.upgrade();
 
         match result {
             Ok(resolved) => {
+                let base = bot_data_dir(&request.session_key, request.bot_user_id);
+                let _ = gio::spawn_blocking(move || {
+                    for sub in ["web-data", "web-cache"] {
+                        let dir = base.join(sub);
+                        if let Err(e) = std::fs::create_dir_all(&dir) {
+                            log::warn!("Could not create {dir:?}: {e}");
+                        }
+                    }
+                })
+                .await;
+
+                let parent = parent.upgrade();
                 let window = WebAppWindow::new(request, resolved);
                 if let Some(root) = parent
                     .as_ref()
@@ -245,7 +270,7 @@ pub(super) fn launch_impl(parent: &gtk::Widget, request: WebAppRequest, source: 
             }
             Err(message) => {
                 log::warn!("Could not open Mini App: {message}");
-                if let Some(parent) = parent {
+                if let Some(parent) = parent.upgrade() {
                     utils::show_toast(&parent, message);
                 }
             }
@@ -271,11 +296,6 @@ fn network_session(session_key: &str, bot_user_id: i64) -> webkit6::NetworkSessi
                 let base = bot_data_dir(session_key, bot_user_id);
                 let data = base.join("web-data");
                 let cache = base.join("web-cache");
-                for dir in [&data, &cache] {
-                    if let Err(e) = std::fs::create_dir_all(dir) {
-                        log::warn!("Could not create {dir:?}: {e}");
-                    }
-                }
 
                 webkit6::NetworkSession::new(data.to_str(), cache.to_str())
             })

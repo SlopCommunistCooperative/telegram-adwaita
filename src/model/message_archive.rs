@@ -32,11 +32,12 @@ use crate::types::ChatId;
 use crate::types::MessageId;
 
 /// The version of the database schema, stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS messages (
         chat_id INTEGER NOT NULL,
+        forum_topic_id INTEGER,
         message_id INTEGER NOT NULL,
         -- When the current content became the content of the message: the
         -- date of the message or of its last edit.
@@ -54,6 +55,9 @@ const SCHEMA: &str = "
 
     CREATE INDEX IF NOT EXISTS deleted_messages
         ON messages (chat_id, message_id) WHERE deleted_at IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS deleted_messages_by_topic
+        ON messages (chat_id, forum_topic_id, message_id) WHERE deleted_at IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS edits (
         chat_id INTEGER NOT NULL,
@@ -154,7 +158,7 @@ impl Store {
         Self::with_connection(Connection::open_in_memory()?)
     }
 
-    fn with_connection(connection: Connection) -> rusqlite::Result<Self> {
+    fn with_connection(mut connection: Connection) -> rusqlite::Result<Self> {
         // WAL keeps the writes of the worker from blocking on fsync for every
         // transaction; losing the last writes on a crash is acceptable.
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -163,11 +167,19 @@ impl Store {
         let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > SCHEMA_VERSION {
             log::warn!(
-                "The message archive has the newer schema {version}, using it as version {SCHEMA_VERSION}"
+                "The message archive has the newer schema {version} (supported up to {SCHEMA_VERSION}); leaving user_version unchanged"
             );
+            return Ok(Self { connection });
         }
-        connection.execute_batch(SCHEMA)?;
-        connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+
+        if version == 0 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(SCHEMA)?;
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            transaction.commit()?;
+        } else if version < 2 {
+            migrate_v1_to_v2(&mut connection)?;
+        }
 
         Ok(Self { connection })
     }
@@ -207,15 +219,17 @@ impl Store {
 
         transaction.execute(
             "INSERT INTO messages
-                 (chat_id, message_id, content_since, fingerprint, message_json, saved_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 (chat_id, forum_topic_id, message_id, content_since, fingerprint, message_json, saved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (chat_id, message_id) DO UPDATE SET
+                 forum_topic_id = excluded.forum_topic_id,
                  content_since = excluded.content_since,
                  fingerprint = excluded.fingerprint,
                  message_json = excluded.message_json,
                  saved_at = excluded.saved_at",
             params![
                 message.chat_id,
+                forum_topic_id_of(message),
                 message.id,
                 content_since,
                 new_fingerprint,
@@ -291,8 +305,8 @@ impl Store {
         if edit_date <= 0 {
             return Ok(());
         }
-        let json: Option<String> = self
-            .connection
+        let transaction = self.connection.transaction()?;
+        let json: Option<String> = transaction
             .query_row(
                 "SELECT message_json FROM messages WHERE chat_id = ?1 AND message_id = ?2",
                 params![chat_id, message_id],
@@ -304,12 +318,12 @@ impl Store {
             return Ok(());
         };
         message.edit_date = edit_date;
-        self.connection.execute(
+        transaction.execute(
             "UPDATE messages SET content_since = ?3, message_json = ?4
              WHERE chat_id = ?1 AND message_id = ?2",
             params![chat_id, message_id, edit_date, to_json(&message)],
         )?;
-        Ok(())
+        transaction.commit()
     }
 
     /// Marks messages as deleted. Messages that are not archived are left
@@ -352,34 +366,40 @@ impl Store {
         transaction.commit()
     }
 
-    /// The deleted messages of a chat whose id is in `lower..=upper`, from the
-    /// newest to the oldest, like the history of TDLib.
+    /// The deleted messages of a chat (or specific forum topic) whose id is in
+    /// `lower..=upper`, from the newest to the oldest, like the history of TDLib.
     pub(crate) fn deleted_messages(
         &self,
         chat_id: ChatId,
+        forum_topic_id: Option<i32>,
         lower: MessageId,
         upper: MessageId,
     ) -> rusqlite::Result<Vec<DeletedMessage>> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT message_json, deleted_at FROM messages
-             WHERE chat_id = ?1 AND message_id BETWEEN ?2 AND ?3 AND deleted_at IS NOT NULL
-             ORDER BY message_id DESC",
-        )?;
-        let rows = statement.query_map(params![chat_id, lower, upper], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })?;
-
-        let mut messages = Vec::new();
-        for row in rows {
-            let (json, deleted_at) = row?;
-            if let Some(message) = from_json(&json) {
-                messages.push(DeletedMessage {
-                    message,
-                    deleted_at,
-                });
+        match forum_topic_id {
+            Some(topic_id) => {
+                let mut statement = self.connection.prepare_cached(
+                    "SELECT message_json, deleted_at FROM messages
+                     WHERE chat_id = ?1 AND forum_topic_id = ?2
+                         AND message_id BETWEEN ?3 AND ?4 AND deleted_at IS NOT NULL
+                     ORDER BY message_id DESC",
+                )?;
+                let rows = statement.query_map(params![chat_id, topic_id, lower, upper], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                collect_deleted_messages(rows)
+            }
+            None => {
+                let mut statement = self.connection.prepare_cached(
+                    "SELECT message_json, deleted_at FROM messages
+                     WHERE chat_id = ?1 AND message_id BETWEEN ?2 AND ?3 AND deleted_at IS NOT NULL
+                     ORDER BY message_id DESC",
+                )?;
+                let rows = statement.query_map(params![chat_id, lower, upper], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                collect_deleted_messages(rows)
             }
         }
-        Ok(messages)
     }
 
     /// The time an archived message was deleted, if it was.
@@ -488,6 +508,91 @@ impl Store {
             size: page_count * page_size,
         })
     }
+}
+
+/// Extracts the forum topic ID when a TDLib message belongs to a forum topic.
+fn forum_topic_id_of(message: &tdlib::types::Message) -> Option<i32> {
+    match &message.topic_id {
+        Some(tdlib::enums::MessageTopic::Forum(topic)) => Some(topic.forum_topic_id),
+        _ => None,
+    }
+}
+
+/// Migrates a v1 archive database to v2 by adding `forum_topic_id`, its index,
+/// and backfilling existing rows from `message_json`.
+fn migrate_v1_to_v2(connection: &mut Connection) -> rusqlite::Result<()> {
+    let transaction = connection.transaction()?;
+    let has_forum_topic_id = {
+        let mut stmt = transaction.prepare("PRAGMA table_info(messages)")?;
+        let mut rows = stmt.query([])?;
+        let mut found = false;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == "forum_topic_id" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+
+    if !has_forum_topic_id {
+        transaction.execute("ALTER TABLE messages ADD COLUMN forum_topic_id INTEGER", [])?;
+    }
+
+    transaction.execute(
+        "CREATE INDEX IF NOT EXISTS deleted_messages_by_topic
+         ON messages (chat_id, forum_topic_id, message_id) WHERE deleted_at IS NOT NULL",
+        [],
+    )?;
+
+    let updates: Vec<(ChatId, MessageId, i32)> = {
+        let mut stmt = transaction.prepare(
+            "SELECT chat_id, message_id, message_json FROM messages WHERE forum_topic_id IS NULL",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut updates = Vec::new();
+        while let Some(row) = rows.next()? {
+            let chat_id: ChatId = row.get(0)?;
+            let message_id: MessageId = row.get(1)?;
+            let json: String = row.get(2)?;
+            if let Some(topic_id) = from_json::<tdlib::types::Message>(&json)
+                .as_ref()
+                .and_then(forum_topic_id_of)
+            {
+                updates.push((chat_id, message_id, topic_id));
+            }
+        }
+        updates
+    };
+
+    {
+        let mut update_stmt = transaction.prepare(
+            "UPDATE messages SET forum_topic_id = ?3 WHERE chat_id = ?1 AND message_id = ?2",
+        )?;
+        for (chat_id, message_id, topic_id) in updates {
+            update_stmt.execute(params![chat_id, message_id, topic_id])?;
+        }
+    }
+
+    transaction.pragma_update(None, "user_version", 2)?;
+    transaction.commit()
+}
+
+fn collect_deleted_messages(
+    rows: rusqlite::MappedRows<'_, impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<(String, i64)>>,
+) -> rusqlite::Result<Vec<DeletedMessage>> {
+    let mut messages = Vec::new();
+    for row in rows {
+        let (json, deleted_at) = row?;
+        if let Some(message) = from_json(&json) {
+            messages.push(DeletedMessage {
+                message,
+                deleted_at,
+            });
+        }
+    }
+    Ok(messages)
 }
 
 /// Keeps the content of the message `json` as a previous version.
@@ -667,6 +772,7 @@ impl MessageArchive {
     pub(crate) async fn deleted_messages(
         &self,
         chat_id: ChatId,
+        forum_topic_id: Option<i32>,
         lower: MessageId,
         upper: MessageId,
     ) -> Vec<DeletedMessage> {
@@ -674,7 +780,7 @@ impl MessageArchive {
             return Vec::new();
         }
         self.read("read the deleted messages", move |store| {
-            store.deleted_messages(chat_id, lower, upper)
+            store.deleted_messages(chat_id, forum_topic_id, lower, upper)
         })
         .await
     }
@@ -884,7 +990,7 @@ mod tests {
 
         let ids = |lower, upper| -> Vec<(i64, i64)> {
             store
-                .deleted_messages(137, lower, upper)
+                .deleted_messages(137, None, lower, upper)
                 .unwrap()
                 .into_iter()
                 .map(|m| (m.message.id, m.deleted_at))
@@ -893,7 +999,7 @@ mod tests {
         assert_eq!(ids(1, 5), [(4, 50), (2, 50)]);
         assert_eq!(ids(3, 5), [(4, 50)]);
         assert_eq!(ids(5, 5), []);
-        assert!(store.deleted_messages(138, 1, 5).unwrap().is_empty());
+        assert!(store.deleted_messages(138, None, 1, 5).unwrap().is_empty());
         assert_eq!(store.deleted_at(137, 2).unwrap(), Some(50));
         assert_eq!(store.deleted_at(137, 3).unwrap(), None);
     }
@@ -907,7 +1013,7 @@ mod tests {
 
         store.forget(137, &[1]).unwrap();
         assert!(store.versions(137, 1).unwrap().is_empty());
-        assert!(store.deleted_messages(137, 0, 10).unwrap().is_empty());
+        assert!(store.deleted_messages(137, None, 0, 10).unwrap().is_empty());
         assert_eq!(store.statistics().unwrap().edits, 0);
     }
 
@@ -990,18 +1096,172 @@ mod tests {
 
             archive.save_message(chat_message(1, text("ignored")));
             archive.mark_deleted(137, vec![1]);
-            assert!(context.block_on(archive.deleted_messages(137, 0, 10)).is_empty());
+            assert!(context
+                .block_on(archive.deleted_messages(137, None, 0, 10))
+                .is_empty());
 
             archive.set_enabled(true);
             archive.save_message(chat_message(1, text("one")));
             archive.update_content(137, 1, text("two"));
             archive.mark_deleted(137, vec![1]);
-            let deleted = context.block_on(archive.deleted_messages(137, 0, 10));
+            let deleted = context.block_on(archive.deleted_messages(137, None, 0, 10));
             assert_eq!(deleted.len(), 1);
             assert_eq!(texts(&context.block_on(archive.versions(137, 1))), ["one", "two"]);
 
             archive.forget(137, vec![1]);
             assert!(context.block_on(archive.versions(137, 1)).is_empty());
         });
+    }
+
+    fn forum_message(
+        chat_id: ChatId,
+        id: MessageId,
+        topic_id: i32,
+        content: tdlib::enums::MessageContent,
+    ) -> tdlib::types::Message {
+        let mut msg = message(chat_id, id, DAY, 0, content);
+        msg.topic_id = Some(tdlib::enums::MessageTopic::Forum(
+            tdlib::types::MessageTopicForum {
+                forum_topic_id: topic_id,
+            },
+        ));
+        msg
+    }
+
+    #[test]
+    fn forum_topic_deleted_messages_are_isolated() {
+        let mut store = store();
+        store
+            .save_message(&forum_message(137, 1, 10, text("topic10-a")), 10)
+            .unwrap();
+        store
+            .save_message(&forum_message(137, 2, 20, text("topic20")), 10)
+            .unwrap();
+        store
+            .save_message(&forum_message(137, 3, 10, text("topic10-b")), 10)
+            .unwrap();
+        store
+            .save_message(&chat_message(4, text("no-topic")), 10)
+            .unwrap();
+        store.mark_deleted(137, &[1, 2, 3, 4], 50).unwrap();
+
+        let ids = |topic: Option<i32>| -> Vec<MessageId> {
+            store
+                .deleted_messages(137, topic, 0, 10)
+                .unwrap()
+                .into_iter()
+                .map(|m| m.message.id)
+                .collect()
+        };
+
+        assert_eq!(ids(Some(10)), [3, 1]);
+        assert_eq!(ids(Some(20)), [2]);
+        assert!(ids(Some(30)).is_empty());
+        assert_eq!(ids(None), [4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn migrates_v1_database_and_backfills_forum_topic_id() {
+        let dir = temp_dir::TempDir::new().unwrap();
+        let path = dir.path().join("archive-v1.sqlite");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE messages (
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    content_since INTEGER NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    message_json TEXT NOT NULL,
+                    saved_at INTEGER NOT NULL,
+                    deleted_at INTEGER,
+                    PRIMARY KEY (chat_id, message_id)
+                ) WITHOUT ROWID;
+                CREATE INDEX deleted_messages
+                    ON messages (chat_id, message_id) WHERE deleted_at IS NOT NULL;
+                CREATE TABLE edits (
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    content_since INTEGER NOT NULL,
+                    content_json TEXT NOT NULL,
+                    replaced_at INTEGER NOT NULL
+                );
+                CREATE INDEX edits_of_message ON edits (chat_id, message_id);
+                PRAGMA user_version = 1;",
+            )
+            .unwrap();
+
+            let m1 = forum_message(137, 10, 42, text("topic42"));
+            let m2 = forum_message(137, 11, 99, text("topic99"));
+            let m3 = chat_message(12, text("general"));
+            for (m, deleted_at) in [(&m1, Some(100)), (&m2, Some(101)), (&m3, Some(102))] {
+                conn.execute(
+                    "INSERT INTO messages
+                         (chat_id, message_id, content_since, fingerprint, message_json, saved_at, deleted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        m.chat_id,
+                        m.id,
+                        i64::from(m.date),
+                        fingerprint(&m.content),
+                        to_json(m),
+                        10,
+                        deleted_at,
+                    ],
+                )
+                .unwrap();
+            }
+        }
+
+        let store = Store::open(&path).unwrap();
+        let version: i32 = store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let topic_42: Vec<MessageId> = store
+            .deleted_messages(137, Some(42), 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message.id)
+            .collect();
+        assert_eq!(topic_42, [10]);
+
+        let topic_99: Vec<MessageId> = store
+            .deleted_messages(137, Some(99), 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message.id)
+            .collect();
+        assert_eq!(topic_99, [11]);
+
+        let all: Vec<MessageId> = store
+            .deleted_messages(137, None, 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message.id)
+            .collect();
+        assert_eq!(all, [12, 11, 10]);
+    }
+
+    #[test]
+    fn newer_schema_version_is_not_downgraded() {
+        let dir = temp_dir::TempDir::new().unwrap();
+        let path = dir.path().join("archive-future.sqlite");
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", 99).unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+        let version: i32 = store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 99);
     }
 }

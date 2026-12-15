@@ -188,7 +188,7 @@ impl Chat {
         imp.last_message.replace(
             td_chat
                 .last_message
-                .map(|message| model::Message::new(&obj, message)),
+                .map(|message| obj.upsert_td_message(message)),
         );
         imp.unread_mention_count.set(td_chat.unread_mention_count);
         imp.unread_count.set(td_chat.unread_count);
@@ -226,7 +226,7 @@ impl Chat {
             }
             ChatIsMarkedAsUnread(update) => self.set_marked_as_unread(update.is_marked_as_unread),
             ChatLastMessage(update) => {
-                self.set_last_message(update.last_message.map(|m| model::Message::new(self, m)));
+                self.set_last_message(update.last_message.map(|m| self.upsert_td_message(m)));
             }
             ChatNotificationSettings(update) => {
                 self.set_notification_settings(model::BoxedChatNotificationSettings(
@@ -275,32 +275,16 @@ impl Chat {
                 }
             }
             MessageSendSucceeded(data) => {
-                let mut messages = imp.messages.borrow_mut();
-                let old_message = messages.remove(&data.old_message_id);
+                let old_message = imp.messages.borrow_mut().remove(&data.old_message_id);
+                let message = self.upsert_td_message(data.message);
 
-                let td_message = data.message;
-                let message_id = td_message.id;
-                let is_archived = self.maybe_archive_td_message(&td_message);
-                let message = model::Message::new(self, td_message);
-                message.set_archived(is_archived);
-                messages.insert(message_id, message.clone());
-
-                drop(messages);
                 if let Some(old_message) = old_message {
                     self.emit_by_name::<()>("deleted-message", &[&old_message]);
                 }
                 self.emit_by_name::<()>("new-message", &[&message]);
             }
             NewMessage(data) => {
-                let td_message = data.message;
-                let message_id = td_message.id;
-                let is_archived = self.maybe_archive_td_message(&td_message);
-                let message = model::Message::new(self, td_message);
-                message.set_archived(is_archived);
-                imp.messages
-                    .borrow_mut()
-                    .insert(message_id, message.clone());
-
+                let message = self.upsert_td_message(data.message);
                 self.emit_by_name::<()>("new-message", &[&message]);
             }
             MessageMentionRead(update) => {
@@ -464,6 +448,51 @@ impl Chat {
         })
     }
 
+    /// Inserts a TDLib message into `imp.messages` or updates the existing live
+    /// `model::Message` in place so callers and listeners share one instance.
+    pub(crate) fn upsert_td_message(&self, td_msg: tdlib::types::Message) -> model::Message {
+        let is_archived = self.maybe_archive_td_message(&td_msg);
+        let existing = self.message(td_msg.id);
+
+        if let Some(message) = existing {
+            if is_archived {
+                message.set_archived(true);
+            }
+            message.handle_update(tdlib::enums::Update::MessageContent(
+                tdlib::types::UpdateMessageContent {
+                    chat_id: td_msg.chat_id,
+                    message_id: td_msg.id,
+                    new_content: td_msg.content,
+                },
+            ));
+            message.handle_update(tdlib::enums::Update::MessageEdited(
+                tdlib::types::UpdateMessageEdited {
+                    chat_id: td_msg.chat_id,
+                    message_id: td_msg.id,
+                    edit_date: td_msg.edit_date,
+                    reply_markup: td_msg.reply_markup,
+                },
+            ));
+            message.handle_update(tdlib::enums::Update::MessageInteractionInfo(
+                tdlib::types::UpdateMessageInteractionInfo {
+                    chat_id: td_msg.chat_id,
+                    message_id: td_msg.id,
+                    interaction_info: td_msg.interaction_info,
+                },
+            ));
+            message
+        } else {
+            let message_id = td_msg.id;
+            let message = model::Message::new(self, td_msg);
+            message.set_archived(is_archived);
+            self.imp()
+                .messages
+                .borrow_mut()
+                .insert(message_id, message.clone());
+            message
+        }
+    }
+
     /// Returns the `Message` of the specified id, if present in the cache.
     pub(crate) fn message(&self, id: MessageId) -> Option<model::Message> {
         self.imp().messages.borrow().get(&id).cloned()
@@ -484,14 +513,23 @@ impl Chat {
 
         result.map(|r| {
             let tdlib::enums::Message::Message(message) = r;
-
-            self.imp()
-                .messages
-                .borrow_mut()
-                .entry(id)
-                .or_insert_with(|| model::Message::new(self, message))
-                .clone()
+            self.upsert_td_message(message)
         })
+    }
+
+    fn collect_loaded_messages(
+        &self,
+        client_id: i32,
+        messages: Vec<Option<tdlib::types::Message>>,
+    ) -> Vec<model::Message> {
+        messages
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                crate::services::file_verifier::verify_message_content(client_id, &m.content);
+                self.upsert_td_message(m)
+            })
+            .collect()
     }
 
     pub(crate) async fn get_chat_history(
@@ -505,29 +543,11 @@ impl Chat {
                 .await;
 
         let tdlib::enums::Messages::Messages(data) = result?;
+        let loaded_messages = self.collect_loaded_messages(client_id, data.messages);
 
-        let loaded_messages: Vec<model::Message> = {
-            let mut messages = self.imp().messages.borrow_mut();
-            let loaded: Vec<model::Message> = data
-                .messages
-                .into_iter()
-                .flatten()
-                .map(|m| {
-                    crate::services::file_verifier::verify_message_content(client_id, &m.content);
-                    let is_archived = self.maybe_archive_td_message(&m);
-                    let msg = model::Message::new(self, m);
-                    msg.set_archived(is_archived);
-                    msg
-                })
-                .collect();
-
-            for message in &loaded {
-                messages.insert(message.id(), message.clone());
-            }
-            loaded
-        };
-
-        Ok(self.with_deleted_messages(loaded_messages, from_id, 0).await)
+        Ok(self
+            .with_deleted_messages(loaded_messages, None, from_id, 0)
+            .await)
     }
 
     /// Returns the local message archive if enabled and this chat is archivable
@@ -646,6 +666,7 @@ impl Chat {
     async fn with_deleted_messages(
         &self,
         mut messages: Vec<model::Message>,
+        forum_topic_id: Option<i32>,
         from_id: MessageId,
         offset: i32,
     ) -> Vec<model::Message> {
@@ -670,7 +691,9 @@ impl Chat {
         };
         let lower = oldest.unwrap_or(MessageId::MIN);
 
-        let deleted = archive.deleted_messages(self.id(), lower, upper).await;
+        let deleted = archive
+            .deleted_messages(self.id(), forum_topic_id, lower, upper)
+            .await;
         if deleted.is_empty() || self.session().is_none() {
             return messages;
         }
@@ -722,29 +745,11 @@ impl Chat {
         .await;
 
         let tdlib::enums::Messages::Messages(data) = result?;
+        let loaded_messages = self.collect_loaded_messages(client_id, data.messages);
 
-        let loaded_messages: Vec<model::Message> = {
-            let mut messages = self.imp().messages.borrow_mut();
-            let loaded: Vec<model::Message> = data
-                .messages
-                .into_iter()
-                .flatten()
-                .map(|m| {
-                    crate::services::file_verifier::verify_message_content(client_id, &m.content);
-                    let is_archived = self.maybe_archive_td_message(&m);
-                    let msg = model::Message::new(self, m);
-                    msg.set_archived(is_archived);
-                    msg
-                })
-                .collect();
-
-            for message in &loaded {
-                messages.insert(message.id(), message.clone());
-            }
-            loaded
-        };
-
-        Ok(self.with_deleted_messages(loaded_messages, from_id, 0).await)
+        Ok(self
+            .with_deleted_messages(loaded_messages, Some(forum_topic_id), from_id, 0)
+            .await)
     }
 
     pub(crate) async fn mark_as_read(&self) -> Result<(), tdlib::types::Error> {
