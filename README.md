@@ -136,18 +136,22 @@ We are actively looking for contributors! See [PLAN.md](PLAN.md) and [CONTRIBUTI
 ```shell
 sudo dnf install rust cargo meson ninja-build \
   gtk4-devel libadwaita-devel webkitgtk6.0-devel \
+  sqlite-devel libvpx-devel libshumate-devel \
+  gstreamer1-devel gstreamer1-plugins-base-devel \
   libcxx libcxxabi llvm-libunwind \
   gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free pipewire-gstreamer
 ```
 
 **Arch Linux:**
 ```shell
-sudo pacman -S rust meson ninja gtk4 libadwaita webkitgtk-6.0 libc++ gst-plugins-base gst-plugins-good gst-plugin-pipewire
+sudo pacman -S rust meson ninja gtk4 libadwaita webkitgtk-6.0 sqlite libvpx libshumate libc++ \
+  gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire
 ```
 
 **Ubuntu / Debian (24.04+):**
 ```shell
 sudo apt install meson ninja-build libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev \
+  libsqlite3-dev libvpx-dev libshumate-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   libc++1 libc++abi1 libunwind-18 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire
 ```
 

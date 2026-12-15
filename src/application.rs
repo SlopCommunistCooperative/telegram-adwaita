@@ -129,6 +129,7 @@ mod imp {
             gtk::Window::set_default_icon_name(config::APP_ID);
 
             obj.setup_gactions();
+            obj.setup_automation();
             obj.setup_accels();
             obj.setup_settings();
             super::Application::setup_m4_hooks();
@@ -166,6 +167,10 @@ impl Application {
 
     fn main_window(&self) -> ui::Window {
         self.imp().window.get().unwrap().upgrade().unwrap()
+    }
+
+    pub(crate) fn maybe_main_window(&self) -> Option<ui::Window> {
+        self.imp().window.get().and_then(|w| w.upgrade())
     }
 
     fn setup_gactions(&self) {
