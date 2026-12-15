@@ -169,11 +169,6 @@ impl MessageVoiceNote {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
-        decode_waveform_bars(base64_waveform, target_bars)
-    }
-
     /// Detaches widget playback listeners when recycled/unbound.
     /// Audio playback itself continues in `MediaPlaybackService` so the top mini-player stays active.
     pub(crate) fn pause_media(&self) {
@@ -598,45 +593,12 @@ fn rounded_rect(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64
 }
 
 /// Unpacks TDLib's base64-encoded 5-bit packed waveform into normalized `[0.0, 1.0]` bars.
-pub(crate) fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
-    if target_bars == 0 {
-        return Vec::new();
-    }
+fn decode_waveform_bars(base64_waveform: &str, target_bars: usize) -> Vec<f64> {
     if base64_waveform.is_empty() {
-        return vec![0.25; target_bars];
+        return tg_foundation::waveform::decode_waveform_bars(&[], target_bars);
     }
-
     let bytes = glib::base64_decode(base64_waveform);
-    let sample_count = (bytes.len() * 8) / 5;
-    if sample_count == 0 {
-        return vec![0.25; target_bars];
-    }
-
-    let mut samples = Vec::with_capacity(sample_count);
-    for i in 0..sample_count {
-        let bit_offset = i * 5;
-        let byte_idx = bit_offset / 8;
-        let bit_in_byte = bit_offset % 8;
-        let lo = bytes[byte_idx] as u16;
-        let hi = bytes.get(byte_idx + 1).copied().unwrap_or(0) as u16;
-        let word = lo | (hi << 8);
-        let val = ((word >> bit_in_byte) & 0x1F) as f64 / 31.0;
-        samples.push(val);
-    }
-
-    let mut resampled = Vec::with_capacity(target_bars);
-    for b in 0..target_bars {
-        let start = (b * samples.len()) / target_bars;
-        let end = (((b + 1) * samples.len()) / target_bars)
-            .max(start + 1)
-            .min(samples.len());
-        let peak = samples[start..end]
-            .iter()
-            .copied()
-            .fold(0.0_f64, f64::max);
-        resampled.push(peak.max(0.12));
-    }
-    resampled
+    tg_foundation::waveform::decode_waveform_bars(&bytes, target_bars)
 }
 
 #[cfg(test)]

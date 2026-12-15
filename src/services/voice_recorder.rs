@@ -19,7 +19,8 @@ use thiserror::Error;
 
 use crate::utils;
 
-const MAX_WAVEFORM_SAMPLES: usize = 100;
+pub(crate) use tg_foundation::waveform::encode_waveform_5bit as pack_waveform;
+
 const MIN_DB: f64 = -60.0;
 const EOS_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -346,141 +347,9 @@ pub(crate) fn db_to_normalized(db: f64) -> f64 {
     ((db - MIN_DB) / (-MIN_DB)).clamp(0.0, 1.0)
 }
 
-/// Resamples amplitude samples down to at most `max_samples` by taking per-bucket peak values.
-fn resample_samples(samples: &[f64], max_samples: usize) -> Vec<f64> {
-    if samples.len() <= max_samples || max_samples == 0 {
-        return samples.to_vec();
-    }
-
-    let mut out = Vec::with_capacity(max_samples);
-    for i in 0..max_samples {
-        let start = (i * samples.len()) / max_samples;
-        let end = (((i + 1) * samples.len()) / max_samples)
-            .max(start + 1)
-            .min(samples.len());
-        let peak = samples[start..end].iter().copied().fold(0.0_f64, f64::max);
-        out.push(peak);
-    }
-    out
-}
-
-/// Encodes normalized `[0.0, 1.0]` amplitude samples into TDLib's 5-bit packed waveform format
-/// (at most 100 samples, packed LSB-first: sample `i` occupies bits `5*i .. 5*i+5`).
-pub(crate) fn pack_waveform(samples: &[f64]) -> Vec<u8> {
-    if samples.is_empty() {
-        return Vec::new();
-    }
-
-    let normalized = resample_samples(samples, MAX_WAVEFORM_SAMPLES);
-    let total_bits = normalized.len() * 5;
-    let total_bytes = total_bits.div_ceil(8);
-    let mut out = vec![0u8; total_bytes];
-
-    for (i, &amp) in normalized.iter().enumerate() {
-        let clamped = if amp.is_finite() {
-            amp.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let quantized = ((clamped * 31.0).round() as u16).min(31);
-        let bit_offset = i * 5;
-        let byte_idx = bit_offset / 8;
-        let bit_in_byte = bit_offset % 8;
-        let shifted = quantized << bit_in_byte;
-
-        out[byte_idx] |= (shifted & 0xFF) as u8;
-        let hi = (shifted >> 8) as u8;
-        if hi != 0 && byte_idx + 1 < out.len() {
-            out[byte_idx + 1] |= hi;
-        }
-    }
-
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Pure inverse of [`pack_waveform`]: unpacks TDLib's LSB-first 5-bit waveform into
-    /// normalized `[0.0, 1.0]` samples. Kept local so this service has no `crate::ui` dependency.
-    fn unpack_waveform(bytes: &[u8]) -> Vec<f64> {
-        let sample_count = (bytes.len() * 8) / 5;
-        (0..sample_count)
-            .map(|i| {
-                let bit_offset = i * 5;
-                let byte_idx = bit_offset / 8;
-                let lo = u16::from(bytes[byte_idx]);
-                let hi = u16::from(bytes.get(byte_idx + 1).copied().unwrap_or(0));
-                let word = lo | (hi << 8);
-                f64::from((word >> (bit_offset % 8)) & 0x1F) / 31.0
-            })
-            .collect()
-    }
-
-    fn decode_base64_waveform(base64_waveform: &str, sample_count: usize) -> Vec<f64> {
-        let mut samples = unpack_waveform(&glib::base64_decode(base64_waveform));
-        // Trailing padding bits may decode as an extra (zero) sample.
-        samples.truncate(sample_count);
-        samples
-    }
-
-    #[test]
-    fn pack_waveform_matches_reference_5bit_layout() {
-        // Two samples: 31 (1.0) and 15 (15/31) -> 0b11111 | (0b01111 << 5) = 0x01FF -> [0xFF, 0x01]
-        let packed = pack_waveform(&[1.0, 15.0 / 31.0]);
-        assert_eq!(packed, vec![0xFF, 0x01]);
-        let unpacked = unpack_waveform(&packed);
-        assert!((unpacked[0] - 1.0).abs() < 1e-9);
-        assert!((unpacked[1] - 15.0 / 31.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn pack_waveform_round_trips_with_local_unpacker() {
-        let input: Vec<f64> = (0..40).map(|i| i as f64 / 39.0).collect();
-
-        let packed = pack_waveform(&input);
-        assert_eq!(packed.len(), (40 * 5usize).div_ceil(8));
-
-        let b64 = glib::base64_encode(&packed);
-        let decoded = decode_base64_waveform(&b64, input.len());
-        assert_eq!(decoded.len(), input.len());
-
-        // 5-bit quantization step is 1/31 (~0.0323), so round-trip error must stay within half a step (+epsilon).
-        for (orig, dec) in input.iter().zip(decoded.iter()) {
-            assert!(
-                (orig - dec).abs() <= (0.5 / 31.0) + 1e-6,
-                "mismatch: orig={orig}, decoded={dec}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_5bit_level_round_trips_exactly() {
-        let levels: Vec<f64> = (0..=31).map(|q| f64::from(q) / 31.0).collect();
-        let unpacked = unpack_waveform(&pack_waveform(&levels));
-        for (q, (orig, dec)) in levels.iter().zip(unpacked.iter()).enumerate() {
-            assert!((orig - dec).abs() < 1e-9, "level {q}: {orig} != {dec}");
-        }
-    }
-
-    #[test]
-    fn pack_waveform_downsamples_long_recordings_to_100_samples() {
-        let long_input: Vec<f64> = (0..500).map(|i| (i % 10) as f64 / 9.0).collect();
-        let packed = pack_waveform(&long_input);
-        assert_eq!(packed.len(), (100 * 5usize).div_ceil(8)); // 63 bytes max
-        assert_eq!(unpack_waveform(&packed).len(), 100);
-    }
-
-    #[test]
-    fn pack_waveform_handles_empty_and_non_finite() {
-        assert!(pack_waveform(&[]).is_empty());
-        assert!(unpack_waveform(&[]).is_empty());
-        let packed = pack_waveform(&[f64::NAN, f64::NEG_INFINITY, 2.0, -0.5]);
-        let b64 = glib::base64_encode(&packed);
-        let decoded = decode_base64_waveform(&b64, 4);
-        assert_eq!(decoded, vec![0.0, 0.0, 1.0, 0.0]);
-    }
 
     #[test]
     fn parse_level_line_extracts_mono_and_stereo_rms_and_peak() {
