@@ -23,8 +23,11 @@
 // The launch API is wired up by the callers (chat action bar, link handler, …).
 #![allow(dead_code)]
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
+use gtk::gio;
+use gtk::glib;
 use gtk::prelude::*;
 
 #[cfg(feature = "webapps")]
@@ -210,6 +213,302 @@ fn launch(parent: &impl IsA<gtk::Widget>, request: WebAppRequest, source: Launch
     }
 }
 
+
+/// Resolved Mini App launch metadata returned by [`MiniAppHost::resolve`].
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedWebApp {
+    pub(super) url: String,
+    pub(super) launch_id: Option<i64>,
+    pub(super) send_data_button: Option<String>,
+    pub(super) mode: tdlib::enums::WebAppOpenMode,
+}
+
+/// Queued Mini App Device/Secure storage operation.
+pub(super) struct StorageTask {
+    pub(super) kind: crate::services::web_app_storage::StorageKind,
+    pub(super) op: crate::ui::session::content::web_app_bridge::StorageOp,
+    pub(super) data: serde_json::Value,
+}
+
+/// Marker file recording that the user accepted the third-party Mini App warning for a bot.
+const ACCEPTED_FILE: &str = "accepted";
+
+/// Host boundary encapsulating TDLib Mini App domain RPCs and per-bot isolated
+/// storage, keeping WebKitGTK window chrome decoupled from `ClientStateSession`
+/// and `WebAppStorage` details.
+#[derive(Clone)]
+pub(super) struct MiniAppHost {
+    client_id: i32,
+    session_key: String,
+    bot_user_id: i64,
+    chat_id: i64,
+    storage: crate::services::web_app_storage::WebAppStorage,
+}
+
+impl MiniAppHost {
+    pub(super) fn from_request(request: &WebAppRequest) -> Self {
+        Self {
+            client_id: request.client_id,
+            session_key: request.session_key.clone(),
+            bot_user_id: request.bot_user_id,
+            chat_id: request.chat_id,
+            storage: crate::services::web_app_storage::WebAppStorage::for_bot(
+                &request.session_key,
+                request.bot_user_id,
+            ),
+        }
+    }
+
+    pub(super) fn bot_data_dir(&self) -> PathBuf {
+        let key = crate::services::web_app_storage::sanitize_path_component(&self.session_key);
+        crate::utils::data_dir()
+            .join("webapps")
+            .join(key)
+            .join(format!("bot-{}", self.bot_user_id))
+    }
+
+    pub(super) fn network_session_dirs(&self) -> (String, PathBuf, PathBuf) {
+        let key = crate::services::web_app_storage::sanitize_path_component(&self.session_key);
+        let map_key = format!("{key}:{}", self.bot_user_id);
+        let base = self.bot_data_dir();
+        (map_key, base.join("web-data"), base.join("web-cache"))
+    }
+
+    pub(super) async fn ensure_web_dirs(&self) {
+        let base = self.bot_data_dir();
+        let _ = gio::spawn_blocking(move || {
+            for sub in ["web-data", "web-cache"] {
+                let dir = base.join(sub);
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    log::warn!("Could not create {dir:?}: {e}");
+                }
+            }
+        })
+        .await;
+    }
+
+    pub(super) async fn has_accepted_bot(&self) -> bool {
+        let marker = self.bot_data_dir().join(ACCEPTED_FILE);
+        gio::spawn_blocking(move || marker.exists())
+            .await
+            .unwrap_or(false)
+    }
+
+    pub(super) async fn mark_bot_accepted(&self) {
+        let dir = self.bot_data_dir();
+        let marker = dir.join(ACCEPTED_FILE);
+        let bot_user_id = self.bot_user_id;
+        match gio::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&marker, b""))
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                log::warn!("Could not record Mini App consent for bot {bot_user_id}: {e}");
+            }
+            Err(e) => {
+                log::warn!(
+                    "Could not spawn Mini App consent write task for bot {bot_user_id}: {e:?}"
+                );
+            }
+        }
+    }
+
+    pub(super) async fn resolve(
+        &self,
+        source: LaunchSource,
+        parameters: tdlib::types::WebAppOpenParameters,
+    ) -> Result<ResolvedWebApp, String> {
+        use crate::model::ClientStateSession;
+        use tdlib::enums::WebAppOpenMode;
+
+        match source {
+            LaunchSource::Chat {
+                url,
+                topic_id,
+                reply_to,
+            } => {
+                let info = ClientStateSession::open_web_app_for_client(
+                    self.client_id,
+                    self.chat_id,
+                    self.bot_user_id,
+                    url,
+                    topic_id,
+                    reply_to,
+                    parameters,
+                )
+                .await
+                .map_err(|e| e.message)?;
+
+                Ok(ResolvedWebApp {
+                    url: info.url,
+                    launch_id: Some(info.launch_id),
+                    send_data_button: None,
+                    mode: WebAppOpenMode::FullSize,
+                })
+            }
+            LaunchSource::Main { start_parameter } => {
+                let app = ClientStateSession::get_main_web_app_for_client(
+                    self.client_id,
+                    self.chat_id,
+                    self.bot_user_id,
+                    start_parameter,
+                    parameters,
+                )
+                .await
+                .map_err(|e| e.message)?;
+
+                Ok(ResolvedWebApp {
+                    url: app.url,
+                    launch_id: None,
+                    send_data_button: None,
+                    mode: app.mode,
+                })
+            }
+            LaunchSource::Simple { url, button_text } => {
+                let resolved_url = ClientStateSession::get_web_app_url_for_client(
+                    self.client_id,
+                    self.bot_user_id,
+                    url,
+                    parameters,
+                )
+                .await
+                .map_err(|e| e.message)?;
+
+                Ok(ResolvedWebApp {
+                    url: resolved_url,
+                    launch_id: None,
+                    send_data_button: Some(button_text),
+                    mode: WebAppOpenMode::FullSize,
+                })
+            }
+            LaunchSource::Link {
+                short_name,
+                start_parameter,
+                allow_write_access,
+            } => {
+                let resolved_url = ClientStateSession::get_web_app_link_url_for_client(
+                    self.client_id,
+                    self.chat_id,
+                    self.bot_user_id,
+                    short_name,
+                    start_parameter,
+                    allow_write_access,
+                    parameters,
+                )
+                .await
+                .map_err(|e| e.message)?;
+
+                Ok(ResolvedWebApp {
+                    url: resolved_url,
+                    launch_id: None,
+                    send_data_button: None,
+                    mode: WebAppOpenMode::FullSize,
+                })
+            }
+        }
+    }
+
+    pub(super) async fn run_storage_task(
+        &self,
+        task: StorageTask,
+    ) -> Result<Option<(&'static str, serde_json::Value)>, glib::JoinError> {
+        let storage = self.storage.clone();
+        gio::spawn_blocking(move || {
+            crate::ui::session::content::web_app_bridge::handle_storage_event(
+                &storage, task.kind, task.op, &task.data,
+            )
+        })
+        .await
+    }
+
+    pub(super) async fn close_web_app(&self, launch_id: i64) -> Result<(), tdlib::types::Error> {
+        crate::model::ClientStateSession::close_web_app_for_client(self.client_id, launch_id).await
+    }
+
+    pub(super) async fn send_web_app_data(
+        &self,
+        button_text: String,
+        data: String,
+    ) -> Result<(), tdlib::types::Error> {
+        crate::model::ClientStateSession::send_web_app_data_for_client(
+            self.client_id,
+            self.bot_user_id,
+            button_text,
+            data,
+        )
+        .await
+    }
+
+    pub(super) async fn invoke_custom_method(
+        &self,
+        method: String,
+        parameters: String,
+    ) -> Result<String, tdlib::types::Error> {
+        crate::model::ClientStateSession::send_web_app_custom_request_for_client(
+            self.client_id,
+            self.bot_user_id,
+            method,
+            parameters,
+        )
+        .await
+    }
+
+    pub(super) async fn allow_bot_to_send_messages(&self) -> Result<(), tdlib::types::Error> {
+        crate::model::ClientStateSession::allow_bot_to_send_messages_for_client(
+            self.client_id,
+            self.bot_user_id,
+        )
+        .await
+    }
+
+    pub(super) async fn share_phone_number(&self) -> Result<(), tdlib::types::Error> {
+        crate::model::ClientStateSession::share_phone_number_for_client(
+            self.client_id,
+            self.bot_user_id,
+        )
+        .await
+    }
+
+    pub(super) async fn check_file_download(
+        &self,
+        file_name: String,
+        url: String,
+    ) -> Result<(), tdlib::types::Error> {
+        crate::model::ClientStateSession::check_web_app_file_download_for_client(
+            self.client_id,
+            self.bot_user_id,
+            file_name,
+            url,
+        )
+        .await
+    }
+
+    pub(super) async fn get_attachment_menu_bot(
+        &self,
+    ) -> Result<tdlib::types::AttachmentMenuBot, tdlib::types::Error> {
+        crate::model::ClientStateSession::get_attachment_menu_bot_for_client(
+            self.client_id,
+            self.bot_user_id,
+        )
+        .await
+    }
+
+    pub(super) async fn toggle_attachment_menu_bot(
+        &self,
+        is_added: bool,
+        allow_write_access: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        crate::model::ClientStateSession::toggle_bot_is_added_to_attachment_menu_for_client(
+            self.client_id,
+            self.bot_user_id,
+            is_added,
+            allow_write_access,
+        )
+        .await
+    }
+}
 
 #[cfg(feature = "webapps")]
 mod webkit_impl;

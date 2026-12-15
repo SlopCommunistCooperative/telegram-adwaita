@@ -194,6 +194,7 @@ mod imp {
         pub(super) items: RefCell<Vec<ViewerMediaItem>>,
         pub(super) current_index: Cell<usize>,
         pub(super) load_generation: Cell<u64>,
+        pub(super) gallery_generation: Cell<u64>,
         pub(super) zoom_factor: Cell<f64>,
         pub(super) fit_to_window: Cell<bool>,
         pub(super) is_loading_older: Cell<bool>,
@@ -204,6 +205,7 @@ mod imp {
         pub(super) arrows_hidden_by_swipe: Cell<bool>,
         pub(super) has_active_video: Cell<bool>,
         pub(super) media_file: RefCell<Option<crate::ui::PlayerStream>>,
+        pub(super) media_handlers: RefCell<Vec<glib::SignalHandlerId>>,
         pub(super) current_local_path: RefCell<Option<String>>,
 
         pub(super) toast_overlay: RefCell<Option<adw::ToastOverlay>>,
@@ -251,6 +253,9 @@ mod imp {
         fn dispose(&self) {
             self.obj().clear_media();
             if let Some(media) = self.media_file.take() {
+                for handler_id in self.media_handlers.borrow_mut().drain(..) {
+                    media.disconnect(handler_id);
+                }
                 media.unload();
             }
         }
@@ -302,6 +307,8 @@ impl MediaViewer {
         imp.session.set(Some(&session));
         imp.chat.set(Some(&chat));
         imp.topic_id.replace(topic_id.clone());
+        imp.gallery_generation
+            .set(imp.gallery_generation.get().wrapping_add(1));
         imp.has_more_older.set(true);
         imp.has_more_newer.set(true);
         imp.is_loading_older.set(false);
@@ -575,6 +582,20 @@ impl MediaViewer {
             .margin_start(12)
             .margin_end(12)
             .build();
+        caption_label.connect_activate_link(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, uri| {
+                if let Some(session) = obj.imp().session.upgrade() {
+                    crate::services::link_handler::open_url(&obj, &session, uri.to_owned());
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+        ));
         let caption_box = gtk::Box::builder()
             .halign(gtk::Align::Center)
             .visible(false)
@@ -713,6 +734,7 @@ impl MediaViewer {
         topic_id: Option<tdlib::enums::MessageTopic>,
     ) {
         let target_chat_id = chat.id();
+        let gallery_gen = self.imp().gallery_generation.get();
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -730,7 +752,8 @@ impl MediaViewer {
                     )
                     .await;
 
-                if obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
+                if obj.imp().gallery_generation.get() != gallery_gen
+                    || obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
                     || *obj.imp().topic_id.borrow() != topic_id
                 {
                     return;
@@ -798,6 +821,7 @@ impl MediaViewer {
         imp.is_loading_older.set(true);
         let target_chat_id = chat.id();
         let topic_id = imp.topic_id.borrow().clone();
+        let gallery_gen = imp.gallery_generation.get();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -816,7 +840,8 @@ impl MediaViewer {
                     )
                     .await;
 
-                if obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
+                if obj.imp().gallery_generation.get() != gallery_gen
+                    || obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
                     || *obj.imp().topic_id.borrow() != topic_id
                 {
                     return;
@@ -856,6 +881,7 @@ impl MediaViewer {
         imp.is_loading_newer.set(true);
         let target_chat_id = chat.id();
         let topic_id = imp.topic_id.borrow().clone();
+        let gallery_gen = imp.gallery_generation.get();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -874,7 +900,8 @@ impl MediaViewer {
                     )
                     .await;
 
-                if obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
+                if obj.imp().gallery_generation.get() != gallery_gen
+                    || obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
                     || *obj.imp().topic_id.borrow() != topic_id
                 {
                     return;
@@ -1016,6 +1043,20 @@ impl MediaViewer {
                     }
                     if let Some(path) = local_path {
                         self.mark_file_ready(path);
+                    } else {
+                        utils::spawn(clone!(
+                            #[weak(rename_to = obj)]
+                            self,
+                            #[weak]
+                            session,
+                            async move {
+                                if let Ok(file) = session.download_file(file_id).await {
+                                    if obj.imp().load_generation.get() == gen {
+                                        obj.mark_file_ready(file.local.path);
+                                    }
+                                }
+                            }
+                        ));
                     }
                     return;
                 }
@@ -1140,7 +1181,7 @@ impl MediaViewer {
 
         let media = crate::ui::PlayerStream::new();
 
-        media.connect_playing_notify(clone!(
+        let h_playing = media.connect_playing_notify(clone!(
             #[weak(rename_to = obj)]
             self,
             move |media| {
@@ -1154,7 +1195,7 @@ impl MediaViewer {
             }
         ));
 
-        media.connect_muted_notify(clone!(
+        let h_muted = media.connect_muted_notify(clone!(
             #[weak(rename_to = obj)]
             self,
             move |media| {
@@ -1168,7 +1209,7 @@ impl MediaViewer {
             }
         ));
 
-        media.connect_timestamp_notify(clone!(
+        let h_timestamp = media.connect_timestamp_notify(clone!(
             #[weak(rename_to = obj)]
             self,
             move |media| {
@@ -1178,7 +1219,7 @@ impl MediaViewer {
             }
         ));
 
-        media.connect_duration_notify(clone!(
+        let h_duration = media.connect_duration_notify(clone!(
             #[weak(rename_to = obj)]
             self,
             move |media| {
@@ -1188,25 +1229,75 @@ impl MediaViewer {
             }
         ));
 
+        let h_prepared = media.connect_prepared_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let imp = obj.imp();
+                if !imp.has_active_video.get() {
+                    return;
+                }
+                if media.is_prepared() && media.error().is_none() {
+                    if let Some(sp) = imp.spinner.borrow().as_ref() {
+                        sp.set_visible(false);
+                    }
+                    if let Some(pic) = imp.picture.borrow().as_ref() {
+                        pic.set_paintable(Some(media));
+                    }
+                }
+            }
+        ));
+
+        let h_error = media.connect_error_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let imp = obj.imp();
+                if !imp.has_active_video.get() {
+                    return;
+                }
+                if let Some(err) = media.error() {
+                    log::warn!("MediaViewer video playback error: {err}");
+                    if let Some(sp) = imp.spinner.borrow().as_ref() {
+                        sp.set_visible(false);
+                    }
+                }
+            }
+        ));
+
+        imp.media_handlers.borrow_mut().extend([
+            h_playing,
+            h_muted,
+            h_timestamp,
+            h_duration,
+            h_prepared,
+            h_error,
+        ]);
         imp.media_file.replace(Some(media.clone()));
         media
     }
 
     fn attach_video(&self, path: &str, is_animation: bool) {
         let imp = self.imp();
-        if let Some(sp) = imp.spinner.borrow().as_ref() {
-            sp.set_visible(false);
-        }
         self.mark_file_ready(path.to_string());
 
         let media = self.ensure_player_stream();
         media.set_loop(is_animation);
         media.set_muted(is_animation);
-        media.load(path);
         imp.has_active_video.set(true);
+        media.load(path);
 
-        if let Some(pic) = imp.picture.borrow().as_ref() {
-            pic.set_paintable(Some(&media));
+        // Keep the thumbnail paintable visible on `picture` while `PlayerStream` prerolls,
+        // swapping only once `is_prepared()` is true without errors.
+        if media.is_prepared() && media.error().is_none() {
+            if let Some(sp) = imp.spinner.borrow().as_ref() {
+                sp.set_visible(false);
+            }
+            if let Some(pic) = imp.picture.borrow().as_ref() {
+                pic.set_paintable(Some(&media));
+            }
+        } else if let Some(sp) = imp.spinner.borrow().as_ref() {
+            sp.set_visible(media.error().is_none());
         }
         self.update_video_progress(&media);
 
@@ -1246,7 +1337,21 @@ impl MediaViewer {
     }
 
     fn mark_file_ready(&self, path: String) {
+        if path.is_empty() {
+            return;
+        }
         let imp = self.imp();
+        let idx = imp.current_index.get();
+        if let Some(item) = imp.items.borrow_mut().get_mut(idx) {
+            match &mut item.kind {
+                ViewerMediaKind::Photo { local_path, .. }
+                | ViewerMediaKind::Video { local_path, .. } => {
+                    if local_path.is_none() {
+                        *local_path = Some(path.clone());
+                    }
+                }
+            }
+        }
         imp.current_local_path.replace(Some(path));
         if let Some(save_btn) = imp.save_button.borrow().as_ref() {
             save_btn.set_sensitive(true);

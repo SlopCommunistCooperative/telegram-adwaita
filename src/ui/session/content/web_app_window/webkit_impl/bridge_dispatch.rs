@@ -389,16 +389,12 @@ impl WebAppWindow {
             } else {
                 let (sender, receiver) = async_channel::unbounded::<super::StorageTask>();
                 state.storage_sender = Some(sender.clone());
-                let storage = self.widgets().storage.clone();
+                let host = self.host().clone();
                 let window = self.downgrade();
                 let webview = self.widgets().webview.downgrade();
                 utils::spawn(async move {
                     while let Ok(task) = receiver.recv().await {
-                        let storage = storage.clone();
-                        let result = gio::spawn_blocking(move || {
-                            bridge::handle_storage_event(&storage, task.kind, task.op, &task.data)
-                        })
-                        .await;
+                        let result = host.run_storage_task(task).await;
                         let Some(window) = window.upgrade() else {
                             break;
                         };
@@ -466,15 +462,25 @@ impl WebAppWindow {
 
     /// Releases everything tied to the lifetime of the window. Runs once.
     pub(super) fn finalize_close(&self) {
-        let (launch_id, handlers) = {
+        let (launch_id, handlers, surface_handler) = {
             let mut state = self.imp().state.borrow_mut();
             if state.closed {
                 return;
             }
             state.closed = true;
             state.storage_sender.take();
-            (state.launch_id.take(), std::mem::take(&mut state.style_handlers))
+            (
+                state.launch_id.take(),
+                std::mem::take(&mut state.style_handlers),
+                state.surface_layout_handler.take(),
+            )
         };
+
+        if let Some((surface_weak, handler_id)) = surface_handler {
+            if let Some(surface) = surface_weak.upgrade() {
+                surface.disconnect(handler_id);
+            }
+        }
 
         let style_manager = adw::StyleManager::default();
         for handler in handlers {
@@ -488,15 +494,14 @@ impl WebAppWindow {
         }
 
         if let Some(launch_id) = launch_id {
-            let client_id = self.config().request.client_id;
-            utils::spawn(async move {
-                if let Err(e) =
-                    crate::model::ClientStateSession::close_web_app_for_client(client_id, launch_id)
-                        .await
-                {
-                    log::warn!("closeWebApp failed: {}", e.message);
-                }
-            });
+            if let Some(config) = self.imp().config.get() {
+                let host = config.host.clone();
+                utils::spawn(async move {
+                    if let Err(e) = host.close_web_app(launch_id).await {
+                        log::warn!("closeWebApp failed: {}", e.message);
+                    }
+                });
+            }
         }
     }
 

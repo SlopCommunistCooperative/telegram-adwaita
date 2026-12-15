@@ -14,6 +14,9 @@ use serde_json::json;
 use webkit6::prelude::*;
 
 use super::LaunchSource;
+use super::MiniAppHost;
+use super::ResolvedWebApp;
+use super::StorageTask;
 use super::WebAppRequest;
 use crate::i18n::gettext_f;
 use crate::ui::session::content::web_app_bridge as bridge;
@@ -22,7 +25,6 @@ use crate::ui::session::content::web_app_bridge::ColorSpec;
 use crate::ui::session::content::web_app_bridge::Rgb;
 use crate::ui::session::content::web_app_bridge::ThemePalette;
 use crate::utils;
-use crate::services::web_app_storage::WebAppStorage;
 
 
 mod bridge_dispatch;
@@ -77,128 +79,12 @@ fn open_parameters(
 
 // ─── Launching ───────────────────────────────────────────────────────────────────────
 
-struct Resolved {
-    url: String,
-    launch_id: Option<i64>,
-    send_data_button: Option<String>,
-    mode: tdlib::enums::WebAppOpenMode,
-}
-
-async fn resolve(request: &WebAppRequest, source: LaunchSource) -> Result<Resolved, String> {
-    use tdlib::enums::WebAppOpenMode;
-
-    let client_id = request.client_id;
-    let params = open_parameters(WebAppOpenMode::FullSize);
-
-    match source {
-        LaunchSource::Chat {
-            url,
-            topic_id,
-            reply_to,
-        } => {
-            let info = crate::model::ClientStateSession::open_web_app_for_client(
-                client_id,
-                request.chat_id,
-                request.bot_user_id,
-                url,
-                topic_id,
-                reply_to,
-                params,
-            )
-            .await
-            .map_err(|e| e.message)?;
-
-            Ok(Resolved {
-                url: info.url,
-                launch_id: Some(info.launch_id),
-                send_data_button: None,
-                mode: WebAppOpenMode::FullSize,
-            })
-        }
-        LaunchSource::Main { start_parameter } => {
-            let app = crate::model::ClientStateSession::get_main_web_app_for_client(
-                client_id,
-                request.chat_id,
-                request.bot_user_id,
-                start_parameter,
-                params,
-            )
-            .await
-            .map_err(|e| e.message)?;
-
-            Ok(Resolved {
-                url: app.url,
-                launch_id: None,
-                send_data_button: None,
-                mode: app.mode,
-            })
-        }
-        LaunchSource::Simple { url, button_text } => {
-            let resolved_url = crate::model::ClientStateSession::get_web_app_url_for_client(
-                client_id,
-                request.bot_user_id,
-                url,
-                params,
-            )
-            .await
-            .map_err(|e| e.message)?;
-
-            Ok(Resolved {
-                url: resolved_url,
-                launch_id: None,
-                send_data_button: Some(button_text),
-                mode: WebAppOpenMode::FullSize,
-            })
-        }
-        LaunchSource::Link {
-            short_name,
-            start_parameter,
-            allow_write_access,
-        } => {
-            let resolved_url =
-                crate::model::ClientStateSession::get_web_app_link_url_for_client(
-                    client_id,
-                    request.chat_id,
-                    request.bot_user_id,
-                    short_name,
-                    start_parameter,
-                    allow_write_access,
-                    params,
-                )
-                .await
-                .map_err(|e| e.message)?;
-
-            Ok(Resolved {
-                url: resolved_url,
-                launch_id: None,
-                send_data_button: None,
-                mode: WebAppOpenMode::FullSize,
-            })
-        }
-    }
-}
-
-/// Marker file recording that the user accepted the third-party Mini App warning for a bot.
-const ACCEPTED_FILE: &str = "accepted";
-
-fn bot_data_dir(session_key: &str, bot_user_id: i64) -> std::path::PathBuf {
-    let key = crate::services::web_app_storage::sanitize_path_component(session_key);
-    utils::data_dir()
-        .join("webapps")
-        .join(key)
-        .join(format!("bot-{bot_user_id}"))
-}
-
-async fn has_accepted_bot(marker: std::path::PathBuf) -> bool {
-    gio::spawn_blocking(move || marker.exists())
-        .await
-        .unwrap_or(false)
-}
-
-async fn accept_bot(parent: Option<&gtk::Widget>, request: &WebAppRequest) -> bool {
-    let dir = bot_data_dir(&request.session_key, request.bot_user_id);
-    let marker = dir.join(ACCEPTED_FILE);
-    if has_accepted_bot(marker.clone()).await {
+async fn accept_bot(
+    parent: Option<&gtk::Widget>,
+    host: &MiniAppHost,
+    bot_name: &str,
+) -> bool {
+    if host.has_accepted_bot().await {
         return true;
     }
     let Some(parent) = parent else {
@@ -206,7 +92,7 @@ async fn accept_bot(parent: Option<&gtk::Widget>, request: &WebAppRequest) -> bo
     };
 
     let dialog = adw::AlertDialog::builder()
-        .heading(gettext_f("Open {bot}?", &[("bot", &request.bot_name)]))
+        .heading(gettext_f("Open {bot}?", &[("bot", bot_name)]))
         .body(gettext(
             "This Mini App is made by a third party, not by Telegram. It will receive your \
              name, username, language, and theme colors, and can store isolated data for this bot.",
@@ -220,49 +106,29 @@ async fn accept_bot(parent: Option<&gtk::Widget>, request: &WebAppRequest) -> bo
     if dialog.choose_future(Some(parent)).await != "open" {
         return false;
     }
-    let bot_user_id = request.bot_user_id;
-    match gio::spawn_blocking(move || {
-        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&marker, b""))
-    })
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            log::warn!("Could not record Mini App consent for bot {bot_user_id}: {e}");
-        }
-        Err(e) => {
-            log::warn!("Could not spawn Mini App consent write task for bot {bot_user_id}: {e:?}");
-        }
-    }
+    host.mark_bot_accepted().await;
     true
 }
 
 pub(super) fn launch_impl(parent: &gtk::Widget, request: WebAppRequest, source: LaunchSource) {
     let parent = parent.downgrade();
+    let host = MiniAppHost::from_request(&request);
 
     utils::spawn(async move {
         let parent_widget = parent.upgrade();
-        if !accept_bot(parent_widget.as_ref(), &request).await {
+        if !accept_bot(parent_widget.as_ref(), &host, &request.bot_name).await {
             return;
         }
 
-        let result = resolve(&request, source).await;
+        let params = open_parameters(tdlib::enums::WebAppOpenMode::FullSize);
+        let result = host.resolve(source, params).await;
 
         match result {
             Ok(resolved) => {
-                let base = bot_data_dir(&request.session_key, request.bot_user_id);
-                let _ = gio::spawn_blocking(move || {
-                    for sub in ["web-data", "web-cache"] {
-                        let dir = base.join(sub);
-                        if let Err(e) = std::fs::create_dir_all(&dir) {
-                            log::warn!("Could not create {dir:?}: {e}");
-                        }
-                    }
-                })
-                .await;
+                host.ensure_web_dirs().await;
 
                 let parent = parent.upgrade();
-                let window = WebAppWindow::new(request, resolved);
+                let window = WebAppWindow::new(request, host, resolved);
                 if let Some(root) = parent
                     .as_ref()
                     .and_then(|p| p.root())
@@ -285,24 +151,14 @@ pub(super) fn launch_impl(parent: &gtk::Widget, request: WebAppRequest, source: 
 // ─── WebKit plumbing ─────────────────────────────────────────────────────────────────
 
 /// One persistent, isolated `NetworkSession` (cookies, localStorage, cache) per (account, bot).
-fn network_session(session_key: &str, bot_user_id: i64) -> webkit6::NetworkSession {
-    let map_key = format!(
-        "{}:{}",
-        crate::services::web_app_storage::sanitize_path_component(session_key),
-        bot_user_id
-    );
+fn network_session(host: &MiniAppHost) -> webkit6::NetworkSession {
+    let (map_key, data, cache) = host.network_session_dirs();
 
     NETWORK_SESSIONS.with(|sessions| {
         sessions
             .borrow_mut()
             .entry(map_key)
-            .or_insert_with(|| {
-                let base = bot_data_dir(session_key, bot_user_id);
-                let data = base.join("web-data");
-                let cache = base.join("web-cache");
-
-                webkit6::NetworkSession::new(data.to_str(), cache.to_str())
-            })
+            .or_insert_with(|| webkit6::NetworkSession::new(data.to_str(), cache.to_str()))
             .clone()
     })
 }
@@ -322,13 +178,8 @@ fn open_uri_externally(window: &impl IsA<gtk::Window>, uri: &str) {
 
 struct Config {
     request: WebAppRequest,
+    host: MiniAppHost,
     send_data_button: Option<String>,
-}
-
-pub(super) struct StorageTask {
-    pub(super) kind: crate::services::web_app_storage::StorageKind,
-    pub(super) op: bridge::StorageOp,
-    pub(super) data: serde_json::Value,
 }
 
 #[derive(Default)]
@@ -351,6 +202,7 @@ struct State {
     write_access_pending: bool,
     viewport_generation: u32,
     style_handlers: Vec<glib::SignalHandlerId>,
+    surface_layout_handler: Option<(glib::WeakRef<gdk::Surface>, glib::SignalHandlerId)>,
     storage_sender: Option<async_channel::Sender<StorageTask>>,
 }
 
@@ -369,7 +221,6 @@ struct Widgets {
     secondary_spinner: gtk::Spinner,
     css_provider: gtk::CssProvider,
     css_class: String,
-    storage: WebAppStorage,
 }
 
 mod imp {
@@ -389,7 +240,11 @@ mod imp {
         type ParentType = adw::Window;
     }
 
-    impl ObjectImpl for WebAppWindow {}
+    impl ObjectImpl for WebAppWindow {
+        fn dispose(&self) {
+            self.obj().finalize_close();
+        }
+    }
     impl WidgetImpl for WebAppWindow {}
     impl WindowImpl for WebAppWindow {
         fn close_request(&self) -> glib::Propagation {
@@ -414,11 +269,12 @@ glib::wrapper! {
 }
 
 impl WebAppWindow {
-    fn new(request: WebAppRequest, resolved: Resolved) -> Self {
+    fn new(request: WebAppRequest, host: MiniAppHost, resolved: ResolvedWebApp) -> Self {
         let obj: Self = glib::Object::new();
 
         let _ = obj.imp().config.set(Config {
             request,
+            host,
             send_data_button: resolved.send_data_button.clone(),
         });
         obj.imp().state.borrow_mut().launch_id = resolved.launch_id;
@@ -444,6 +300,10 @@ impl WebAppWindow {
         self.imp().config.get().expect("config is set in new()")
     }
 
+    fn host(&self) -> &MiniAppHost {
+        &self.config().host
+    }
+
     fn widgets(&self) -> &Widgets {
         self.imp().widgets.get().expect("widgets are built in new()")
     }
@@ -454,7 +314,7 @@ impl WebAppWindow {
 
     // ─── UI construction ─────────────────────────────────────────────────────────────
 
-    fn build_ui(&self, resolved: &Resolved) {
+    fn build_ui(&self, resolved: &ResolvedWebApp) {
         let config = self.config();
         let request = &config.request;
 
@@ -500,7 +360,7 @@ impl WebAppWindow {
         settings.set_javascript_can_access_clipboard(false);
 
         let webview = webkit6::WebView::builder()
-            .network_session(&network_session(&request.session_key, request.bot_user_id))
+            .network_session(&network_session(&config.host))
             .user_content_manager(&content_manager)
             .settings(&settings)
             .hexpand(true)
@@ -585,8 +445,6 @@ impl WebAppWindow {
         toast_overlay.set_child(Some(&toolbar_view));
         self.set_content(Some(&toast_overlay));
 
-        let storage = WebAppStorage::for_bot(&request.session_key, request.bot_user_id);
-
         let widgets = Widgets {
             webview,
             back_button,
@@ -602,7 +460,6 @@ impl WebAppWindow {
             secondary_spinner,
             css_provider,
             css_class,
-            storage,
         };
         if self.imp().widgets.set(widgets).is_err() {
             unreachable!("build_ui is called once");
@@ -762,13 +619,21 @@ impl WebAppWindow {
 
         // Viewport changes: the surface emits `layout` whenever the window is resized.
         self.connect_realize(|obj| {
+            let prev = obj.imp().state.borrow_mut().surface_layout_handler.take();
+            if let Some((prev_surface, prev_id)) = prev {
+                if let Some(surface) = prev_surface.upgrade() {
+                    surface.disconnect(prev_id);
+                }
+            }
             if let Some(surface) = obj.surface() {
                 let weak = obj.downgrade();
-                surface.connect_layout(move |_, _, _| {
+                let handler_id = surface.connect_layout(move |_, _, _| {
                     if let Some(obj) = weak.upgrade() {
                         obj.on_resized();
                     }
                 });
+                obj.imp().state.borrow_mut().surface_layout_handler =
+                    Some((surface.downgrade(), handler_id));
             }
         });
 

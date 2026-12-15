@@ -9,7 +9,6 @@ use webkit6::prelude::*;
 
 use super::WebAppWindow;
 use crate::i18n::gettext_f;
-use crate::model::ClientStateSession;
 use crate::ui::session::content::web_app_bridge as bridge;
 use crate::ui::session::content::web_app_bridge::BridgeMessage;
 use crate::utils;
@@ -30,21 +29,13 @@ impl WebAppWindow {
         }
 
         let data = data.to_owned();
-        let request = &self.config().request;
-        let (bot_user_id, client_id) = (request.bot_user_id, request.client_id);
+        let host = self.host().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                match ClientStateSession::send_web_app_data_for_client(
-                    client_id,
-                    bot_user_id,
-                    button_text,
-                    data,
-                )
-                .await
-                {
+                match host.send_web_app_data(button_text, data).await {
                     Ok(()) => obj.force_close(),
                     Err(e) => obj.toast(&e.message),
                 }
@@ -69,21 +60,13 @@ impl WebAppWindow {
             .unwrap_or_else(|| Value::Object(Default::default()))
             .to_string();
 
-        let request = &self.config().request;
-        let (bot_user_id, client_id) = (request.bot_user_id, request.client_id);
+        let host = self.host().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let payload = match ClientStateSession::send_web_app_custom_request_for_client(
-                    client_id,
-                    bot_user_id,
-                    method,
-                    params,
-                )
-                .await
-                {
+                let payload = match host.invoke_custom_method(method, params).await {
                     Ok(result) => match serde_json::from_str::<Value>(&result) {
                         Ok(value) => json!({ "req_id": req_id, "result": value }),
                         Err(_) => json!({
@@ -104,8 +87,7 @@ impl WebAppWindow {
             return;
         }
 
-        let request = &self.config().request;
-        let (bot_user_id, client_id) = (request.bot_user_id, request.client_id);
+        let host = self.host().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -122,12 +104,7 @@ impl WebAppWindow {
                         false,
                     )
                     .await
-                    && match ClientStateSession::allow_bot_to_send_messages_for_client(
-                        client_id,
-                        bot_user_id,
-                    )
-                    .await
-                    {
+                    && match host.allow_bot_to_send_messages().await {
                         Ok(()) => true,
                         Err(e) => {
                             obj.toast(&e.message);
@@ -150,8 +127,7 @@ impl WebAppWindow {
             return;
         }
 
-        let request = &self.config().request;
-        let (bot_user_id, client_id) = (request.bot_user_id, request.client_id);
+        let host = self.host().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -168,12 +144,7 @@ impl WebAppWindow {
                         false,
                     )
                     .await
-                    && match ClientStateSession::share_phone_number_for_client(
-                        client_id,
-                        bot_user_id,
-                    )
-                    .await
-                    {
+                    && match host.share_phone_number().await {
                         Ok(()) => true,
                         Err(e) => {
                             obj.toast(&e.message);
@@ -246,21 +217,16 @@ impl WebAppWindow {
             return;
         }
 
-        let request = &self.config().request;
-        let (bot_user_id, client_id) = (request.bot_user_id, request.client_id);
+        let host = self.host().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
                 // Let TDLib vet the file (size limits, bot permissions) first.
-                if let Err(e) = ClientStateSession::check_web_app_file_download_for_client(
-                    client_id,
-                    bot_user_id,
-                    file_name.clone(),
-                    url.clone(),
-                )
-                .await
+                if let Err(e) = host
+                    .check_file_download(file_name.clone(), url.clone())
+                    .await
                 {
                     obj.toast(&e.message);
                     obj.post_event("file_download_requested", json!({ "status": "cancelled" }));
@@ -344,18 +310,14 @@ impl WebAppWindow {
     // ─── Attachment menu bot ─────────────────────────────────────────────────────────
 
     pub(super) fn fetch_attachment_bot(&self) {
-        let request = &self.config().request;
-        let (bot_user_id, client_id) = (request.bot_user_id, request.client_id);
+        let host = self.host().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
                 // Fails with an error for bots that are not attachment menu bots.
-                if let Ok(bot) =
-                    ClientStateSession::get_attachment_menu_bot_for_client(client_id, bot_user_id)
-                        .await
-                {
+                if let Ok(bot) = host.get_attachment_menu_bot().await {
                     obj.imp().state.borrow_mut().attachment_bot = Some(bot);
                     obj.update_menu();
                 }
@@ -367,7 +329,7 @@ impl WebAppWindow {
         let Some(bot) = self.imp().state.borrow().attachment_bot.clone() else {
             return;
         };
-        let client_id = self.config().request.client_id;
+        let host = self.host().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -404,13 +366,9 @@ impl WebAppWindow {
                 // Adding with write access when the bot asks for it (the user confirmed
                 // the dialog above).
                 let allow_write_access = add && bot.request_write_access;
-                match ClientStateSession::toggle_bot_is_added_to_attachment_menu_for_client(
-                    client_id,
-                    bot.bot_user_id,
-                    add,
-                    allow_write_access,
-                )
-                .await
+                match host
+                    .toggle_attachment_menu_bot(add, allow_write_access)
+                    .await
                 {
                     Ok(()) => {
                         if let Some(bot) = obj.imp().state.borrow_mut().attachment_bot.as_mut() {
