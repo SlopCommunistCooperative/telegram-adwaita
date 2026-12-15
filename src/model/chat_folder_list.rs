@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use gio::subclass::prelude::*;
@@ -18,6 +19,8 @@ mod imp {
     #[properties(wrapper_type = super::ChatFolderList)]
     pub(crate) struct ChatFolderList {
         pub(super) list: RefCell<Vec<model::ChatList>>,
+        pub(super) pending_unread_chat_counts: RefCell<HashMap<ChatFolderId, (i32, i32)>>,
+        pub(super) pending_unread_message_counts: RefCell<HashMap<ChatFolderId, (i32, i32)>>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -103,6 +106,10 @@ mod imp {
             }
 
             self.main_chat_list_position.set(position);
+            let n = obj.n_items();
+            if n > 0 {
+                obj.items_changed(0, n, n);
+            }
             obj.notify_main_chat_list_position();
         }
     }
@@ -130,6 +137,47 @@ impl ChatFolderList {
         self.session().unwrap()
     }
 
+    pub(crate) fn update_folder_unread_chat_counts(
+        &self,
+        id: ChatFolderId,
+        total: i32,
+        unmuted: i32,
+    ) {
+        if let Some(folder) = self.get_existing(id) {
+            folder.update_unread_chat_counts(total, unmuted);
+        } else {
+            self.imp()
+                .pending_unread_chat_counts
+                .borrow_mut()
+                .insert(id, (total, unmuted));
+        }
+    }
+
+    pub(crate) fn update_folder_unread_message_counts(
+        &self,
+        id: ChatFolderId,
+        total: i32,
+        unmuted: i32,
+    ) {
+        if let Some(folder) = self.get_existing(id) {
+            folder.update_unread_message_counts(total, unmuted);
+        } else {
+            self.imp()
+                .pending_unread_message_counts
+                .borrow_mut()
+                .insert(id, (total, unmuted));
+        }
+    }
+
+    pub(crate) fn get_existing(&self, id: ChatFolderId) -> Option<model::ChatList> {
+        self.imp()
+            .list
+            .borrow()
+            .iter()
+            .find(|chat_list| chat_list.list_type().chat_folder_id() == Some(id))
+            .cloned()
+    }
+
     pub(crate) fn get_or_create(&self, id: ChatFolderId) -> model::ChatList {
         let mut list = self.imp().list.borrow_mut();
         list.iter()
@@ -143,12 +191,12 @@ impl ChatFolderList {
                     }),
                 );
 
+                let folder_idx = list.len() as u32;
                 list.push(chat_list.to_owned());
-                let position = list.len() as u32;
 
                 drop(list);
 
-                self.items_changed(position, 0, 1);
+                self.delegate_items_changed(folder_idx, 0, 1);
 
                 chat_list
             })
@@ -188,6 +236,17 @@ impl ChatFolderList {
                         chat_folder_id: id,
                     }),
                 );
+
+                if let Some((total, unmuted)) =
+                    imp.pending_unread_chat_counts.borrow_mut().remove(&id)
+                {
+                    chat_list.update_unread_chat_counts(total, unmuted);
+                }
+                if let Some((total, unmuted)) =
+                    imp.pending_unread_message_counts.borrow_mut().remove(&id)
+                {
+                    chat_list.update_unread_message_counts(total, unmuted);
+                }
 
                 list.insert(position as usize, chat_list.to_owned());
 
@@ -239,6 +298,9 @@ impl ChatFolderList {
 
                     chat_list.set_title(info.name.text.text.as_str());
                     chat_list.set_icon(info.icon.name.as_str());
+                    // TDLib loads folder chat lists lazily; explicitly load each folder
+                    // (and re-fetch when folders change) so Groups / Channels / Bots populate.
+                    chat_list.reset_and_fetch();
                 });
 
             imp.set_main_chat_list_position(update.main_chat_list_position);

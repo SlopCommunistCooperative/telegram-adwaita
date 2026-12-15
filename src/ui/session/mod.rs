@@ -125,6 +125,19 @@ mod imp {
             klass.install_action("session.show-preferences", None, move |widget, _, _| {
                 widget.show_preferences(None);
             });
+            klass.install_action("session.show-profile", None, move |widget, _, _| {
+                widget.show_preferences(Some("account"));
+            });
+            klass.install_action(
+                "session.show-folders-preferences",
+                None,
+                move |widget, _, _| {
+                    widget.show_preferences(Some("folders"));
+                },
+            );
+            klass.install_action("session.open-saved-messages", None, move |widget, _, _| {
+                widget.open_saved_messages();
+            });
             klass.install_action("session.show-contacts", None, move |widget, _, _| {
                 widget.show_contacts();
             });
@@ -302,5 +315,14 @@ impl Session {
             preferences.set_visible_page_name(page);
         }
         preferences.present(Some(self));
+    }
+
+    pub(crate) fn open_saved_messages(&self) {
+        if let Some(me) = self.model().and_then(|m| m.me()) {
+            let my_id = me.id();
+            if my_id != 0 {
+                self.select_chat(my_id);
+            }
+        }
     }
 }

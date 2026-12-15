@@ -9,18 +9,69 @@ template $PaplChatHistory : Adw.Bin {
 
       Adw.HeaderBar {
         [title]
-        Adw.WindowTitle window_title {}
+        Button chat_header_button {
+          action-name: "chat-history.view-info";
+          tooltip-text: _("View Chat Info");
+          focus-on-click: false;
+
+          styles [
+            "flat",
+            "chat-header-button",
+          ]
+
+          Box {
+            orientation: horizontal;
+            spacing: 10;
+            valign: center;
+
+            $PaplAvatar header_avatar {
+              size: 32;
+              item: bind template.chat;
+            }
+
+            Box {
+              orientation: vertical;
+              valign: center;
+              spacing: 1;
+
+              Label header_title {
+                xalign: 0;
+                ellipsize: end;
+                single-line-mode: true;
+
+                styles [
+                  "heading",
+                ]
+              }
+
+              Label header_subtitle {
+                xalign: 0;
+                ellipsize: end;
+                single-line-mode: true;
+                visible: false;
+
+                styles [
+                  "caption",
+                  "dim-label",
+                ]
+              }
+            }
+          }
+        }
 
         [end]
         MenuButton {
           icon-name: "view-more-symbolic";
           menu-model: chat-menu-model;
+          tooltip-text: _("Chat Actions");
+          focus-on-click: false;
         }
 
         [end]
         ToggleButton search_button {
           icon-name: "system-search-symbolic";
           tooltip-text: _("Search in Chat (Ctrl+F)");
+          focus-on-click: false;
         }
       }
 
@@ -42,6 +93,9 @@ template $PaplChatHistory : Adw.Bin {
         [overlay]
         Box {
           orientation: vertical;
+          spacing: 2;
+          margin-end: 8;
+          margin-bottom: 8;
           valign: end;
           halign: end;
 
@@ -49,20 +103,21 @@ template $PaplChatHistory : Adw.Bin {
             visible: bind template.chat as <$Chat>.unread-mention-count;
 
             [overlay]
-            Label {
+            Label mention_badge_label {
               halign: center;
               valign: start;
-              ellipsize: middle;
-              label: bind template.chat as <$Chat>.unread-mention-count;
+              can-target: false;
 
               styles [
                 "unread-count",
+                "fab-unread-badge",
               ]
             }
 
             Button {
               halign: center;
               valign: end;
+              focus-on-click: false;
               label: "@";
               action-name: "chat-history.scroll-to-mention";
               tooltip-text: _("Go to Unread Mention");
@@ -86,23 +141,25 @@ template $PaplChatHistory : Adw.Bin {
 
             Overlay {
               [overlay]
-              Label {
+              Label scroll_unread_badge_label {
                 halign: center;
                 valign: start;
-                ellipsize: middle;
-                label: bind template.chat as <$Chat>.unread-count;
+                can-target: false;
                 visible: bind template.chat as <$Chat>.unread-count;
 
                 styles [
                   "unread-count",
+                  "fab-unread-badge",
                 ]
               }
 
               Button {
                 halign: center;
                 valign: end;
+                focus-on-click: false;
                 icon-name: "go-down-symbolic";
                 action-name: "chat-history.scroll-down";
+                tooltip-text: _("Scroll to Bottom");
 
                 accessibility {
                   label: _("Scroll to bottom");

@@ -103,6 +103,9 @@ impl EmojiStickerPicker {
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
+            .margin_top(6)
+            .margin_start(6)
+            .margin_end(6)
             .build();
 
         let search_entry = gtk::SearchEntry::builder()

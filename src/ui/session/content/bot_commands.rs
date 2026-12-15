@@ -91,14 +91,14 @@ impl CommandList {
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Browse)
             .activate_on_single_click(true)
-            .css_classes(["navigation-sidebar"])
+            .css_classes(["navigation-sidebar", "bot-commands-list"])
             .build();
 
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(260)
-            .min_content_width(300)
+            .max_content_height(280)
+            .min_content_width(310)
             .child(&list)
             .build();
 
@@ -131,12 +131,22 @@ impl CommandList {
         &self.scrolled
     }
 
+    /// Configures this list as a clickable popup menu (no persistent selection highlight).
+    pub(crate) fn set_menu_mode(&self, menu_mode: bool) {
+        if menu_mode {
+            self.list.set_selection_mode(gtk::SelectionMode::None);
+            self.list.unselect_all();
+        } else {
+            self.list.set_selection_mode(gtk::SelectionMode::Browse);
+        }
+    }
+
     /// Sets the callback invoked when a command row is clicked.
     pub(crate) fn set_on_pick(&self, callback: impl Fn(&BotCommand) + 'static) {
         self.on_pick.replace(Some(Rc::new(callback)));
     }
 
-    /// Replaces the shown commands and selects the first one.
+    /// Replaces the shown commands and selects the first one (in autocomplete mode).
     pub(crate) fn set_commands<'a>(&self, commands: impl IntoIterator<Item = &'a BotCommand>) {
         while let Some(row) = self.list.first_child() {
             self.list.remove(&row);
@@ -148,7 +158,9 @@ impl CommandList {
         }
         self.commands.replace(commands);
 
-        self.select_index(0);
+        if self.list.selection_mode() != gtk::SelectionMode::None {
+            self.select_index(0);
+        }
     }
 
     /// Returns the currently highlighted command, if any.
@@ -209,18 +221,18 @@ impl Default for CommandList {
 fn build_row(command: &BotCommand) -> gtk::ListBoxRow {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(1)
-        .margin_top(4)
-        .margin_bottom(4)
-        .margin_start(6)
-        .margin_end(6)
+        .spacing(2)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(8)
+        .margin_end(8)
         .build();
 
     content.append(
         &gtk::Label::builder()
             .label(command_text(command))
             .xalign(0.0)
-            .css_classes(["heading"])
+            .css_classes(["heading", "accent"])
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build(),
     );
@@ -236,7 +248,10 @@ fn build_row(command: &BotCommand) -> gtk::ListBoxRow {
         );
     }
 
-    let row = gtk::ListBoxRow::builder().child(&content).build();
+    let row = gtk::ListBoxRow::builder()
+        .child(&content)
+        .focusable(false)
+        .build();
     row.set_tooltip_text(Some(&command_text(command)));
     row
 }

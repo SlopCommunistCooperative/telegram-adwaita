@@ -614,23 +614,34 @@ impl ClientStateSession {
     pub(crate) async fn search_stickers(
         &self,
         sticker_type: tdlib::enums::StickerType,
-        query: String,
         emojis: String,
+        query: String,
         offset: i32,
         limit: i32,
     ) -> Result<Vec<tdlib::types::Sticker>, tdlib::types::Error> {
         let client_id = self.active_client_id()?;
+        let lang_codes = user_input_language_codes();
         let tdlib::enums::Stickers::Stickers(data) = tdlib::functions::search_stickers(
             sticker_type,
-            query,
             emojis,
-            Vec::new(),
+            query,
+            lang_codes,
             offset,
             limit,
             client_id,
         )
         .await?;
         Ok(data.stickers)
+    }
+
+    pub(crate) async fn get_emoji_reaction(
+        &self,
+        emoji: String,
+    ) -> Result<tdlib::types::EmojiReaction, tdlib::types::Error> {
+        let client_id = self.active_client_id()?;
+        let tdlib::enums::EmojiReaction::EmojiReaction(reaction) =
+            tdlib::functions::get_emoji_reaction(emoji, client_id).await?;
+        Ok(reaction)
     }
 
     pub(crate) async fn get_sticker_set(
@@ -659,7 +670,7 @@ impl ClientStateSession {
     ) -> Result<Vec<tdlib::types::EmojiKeyword>, tdlib::types::Error> {
         let client_id = self.active_client_id()?;
         let tdlib::enums::EmojiKeywords::EmojiKeywords(data) =
-            tdlib::functions::search_emojis(query, Vec::new(), client_id).await?;
+            tdlib::functions::search_emojis(query, user_input_language_codes(), client_id).await?;
         Ok(data.emoji_keywords)
     }
 
@@ -740,9 +751,16 @@ impl ClientStateSession {
                     .update_chat_position(chat, position);
             }
             Folder(data) => {
-                self.chat_folder_list()
-                    .get_or_create(data.chat_folder_id)
-                    .update_chat_position(chat, position);
+                if position.order == 0 {
+                    if let Some(folder) = self.chat_folder_list().get_existing(data.chat_folder_id)
+                    {
+                        folder.update_chat_position(chat, position);
+                    }
+                } else {
+                    self.chat_folder_list()
+                        .get_or_create(data.chat_folder_id)
+                        .update_chat_position(chat, position);
+                }
             }
         }
     }
@@ -772,13 +790,15 @@ impl ClientStateSession {
 
         match update {
             NewChat(data) => {
-                // No need to update the chat positions here, tdlib sends
-                // the correct chat positions in other updates later
                 if let (Some(client), Some(photo)) = (self.client(), data.chat.photo.as_ref()) {
                     file_verifier::verify_chat_photo(client.id(), photo);
                 }
+                let positions = data.chat.positions.clone();
                 let chat = model::Chat::new(self, data.chat);
-                self.imp().chats.borrow_mut().insert(chat.id(), chat);
+                self.imp().chats.borrow_mut().insert(chat.id(), chat.clone());
+                for position in &positions {
+                    self.handle_chat_position_update(&chat, position);
+                }
             }
             ChatTitle(ref data) => self.chat(data.chat_id).handle_update(update),
             ChatPhoto(ref data) => self.chat(data.chat_id).handle_update(update),
@@ -812,6 +832,11 @@ impl ClientStateSession {
             ChatAction(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageContent(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageEdited(ref data) => self.chat(data.chat_id).handle_update(update),
+            MessageInteractionInfo(ref data) => {
+                if let Some(chat) = self.try_chat(data.chat_id) {
+                    chat.handle_update(update);
+                }
+            }
             MessageMentionRead(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageSendSucceeded(ref data) => self.chat(data.message.chat_id).handle_update(update),
             NewMessage(ref data) => {
@@ -882,9 +907,11 @@ impl ClientStateSession {
                             .update_unread_chat_counts(data.unread_count, data.unread_unmuted_count);
                     }
                     Folder(data_) => {
-                        self.chat_folder_list()
-                            .get_or_create(data_.chat_folder_id)
-                            .update_unread_chat_counts(data.unread_count, data.unread_unmuted_count);
+                        self.chat_folder_list().update_folder_unread_chat_counts(
+                            data_.chat_folder_id,
+                            data.unread_count,
+                            data.unread_unmuted_count,
+                        );
                     }
                 }
             }
@@ -905,12 +932,11 @@ impl ClientStateSession {
                         );
                     }
                     Folder(data_) => {
-                        self.chat_folder_list()
-                            .get_or_create(data_.chat_folder_id)
-                            .update_unread_message_counts(
-                                data.unread_count,
-                                data.unread_unmuted_count,
-                            );
+                        self.chat_folder_list().update_folder_unread_message_counts(
+                            data_.chat_folder_id,
+                            data.unread_count,
+                            data.unread_unmuted_count,
+                        );
                     }
                 }
             }
@@ -926,6 +952,24 @@ impl ClientStateSession {
 }
 
 const MAX_CONCURRENT_DOWNLOADS: usize = 16;
+
+fn user_input_language_codes() -> Vec<String> {
+    let mut codes = Vec::new();
+    for name in glib::language_names() {
+        let code = name
+            .split(['.', '@', '_', '-'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if code.len() == 2 && code != "c" && !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    if !codes.iter().any(|c| c == "en") {
+        codes.push("en".to_string());
+    }
+    codes
+}
 
 struct DownloadPermit;
 

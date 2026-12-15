@@ -55,6 +55,7 @@ src/ui/components/avatar_with_selection.rs
 src/ui/components/circular_progress_bar.rs
 src/ui/components/custom_emoji.rs
 src/ui/components/emoji_sticker_picker.rs
+src/ui/components/emoji_sticker_picker/emoji_catalog.rs
 src/ui/components/emoji_sticker_picker/emoji_tab.rs
 src/ui/components/emoji_sticker_picker/gifs_tab.rs
 src/ui/components/emoji_sticker_picker/sticker_set_dialog.rs
@@ -183,6 +184,7 @@ src/ui/session/preferences/folders.rs
 src/ui/session/preferences/folders/editor.rs
 src/ui/session/preferences/folders/links.rs
 src/ui/session/preferences/form_kit.rs
+src/ui/session/preferences/hub.rs
 src/ui/session/preferences/mod.rs
 src/ui/session/preferences/notifications.rs
 src/ui/session/preferences/privacy.rs

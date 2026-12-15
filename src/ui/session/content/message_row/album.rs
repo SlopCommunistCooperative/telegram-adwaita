@@ -606,13 +606,33 @@ impl MessageAlbum {
                 return;
             }
 
-            // Show cached minithumbnail immediately while downloading/decoding
+            // Fast path: show cached minithumbnail if available, otherwise decode off main thread
             if let Some(minithumb) = meta
                 .minithumbnail
                 .as_deref()
-                .and_then(texture_cache::get_or_decode_minithumbnail)
+                .and_then(texture_cache::get_cached_minithumbnail)
             {
                 picture.set_paintable(Some(&minithumb));
+            } else if let Some(mini_data) = meta.minithumbnail.clone() {
+                if !mini_data.is_empty() {
+                    utils::spawn(clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        #[weak]
+                        picture,
+                        async move {
+                            if let Some(tex) =
+                                texture_cache::load_minithumbnail_async(mini_data).await
+                            {
+                                if obj.imp().load_generation.get() == gen
+                                    && picture.paintable().is_none()
+                                {
+                                    picture.set_paintable(Some(&tex));
+                                }
+                            }
+                        }
+                    ));
+                }
             }
 
             if file.local.is_downloading_completed && !file.local.path.is_empty() {
@@ -677,9 +697,28 @@ impl MessageAlbum {
         } else if let Some(minithumb) = meta
             .minithumbnail
             .as_deref()
-            .and_then(texture_cache::get_or_decode_minithumbnail)
+            .and_then(texture_cache::get_cached_minithumbnail)
         {
             picture.set_paintable(Some(&minithumb));
+        } else if let Some(mini_data) = meta.minithumbnail {
+            if !mini_data.is_empty() {
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    #[weak]
+                    picture,
+                    async move {
+                        if let Some(tex) = texture_cache::load_minithumbnail_async(mini_data).await
+                        {
+                            if obj.imp().load_generation.get() == gen
+                                && picture.paintable().is_none()
+                            {
+                                picture.set_paintable(Some(&tex));
+                            }
+                        }
+                    }
+                ));
+            }
         }
     }
 }

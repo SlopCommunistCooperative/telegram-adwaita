@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
@@ -33,6 +34,8 @@ mod imp {
         pub(super) avatar: RefCell<Option<model::Avatar>>,
         #[property(get)]
         pub(super) status: RefCell<model::BoxedUserStatus>,
+        #[property(get)]
+        pub(super) is_premium: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -82,6 +85,7 @@ impl User {
         imp.avatar
             .replace(td_user.profile_photo.map(model::Avatar::from));
         imp.status.replace(model::BoxedUserStatus(td_user.status));
+        imp.is_premium.set(td_user.is_premium);
 
         obj
     }
@@ -176,6 +180,9 @@ impl User {
         self.set_phone_number(td_user.phone_number);
         self.set_status(model::BoxedUserStatus(td_user.status));
         self.set_avatar(td_user.profile_photo.map(Into::into));
+        if self.imp().is_premium.replace(td_user.is_premium) != td_user.is_premium {
+            self.notify_is_premium();
+        }
     }
 
     pub(crate) fn update_status(&self, status: tdlib::enums::UserStatus) {

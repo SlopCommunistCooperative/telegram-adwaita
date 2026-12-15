@@ -1,4 +1,5 @@
 use std::cell::OnceCell;
+use std::cell::RefCell;
 
 use glib::Properties;
 use gtk::glib;
@@ -18,6 +19,7 @@ mod imp {
     #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/chat_folder/bar.ui")]
     pub(crate) struct Bar {
         pub(super) popover_menu: OnceCell<gtk::PopoverMenu>,
+        pub(super) bound_rows: RefCell<Vec<glib::WeakRef<ui::SidebarChatFolderRow>>>,
         #[property(get, set)]
         pub(super) chat_folder_list: glib::WeakRef<model::ChatFolderList>,
         #[property(get, set)]
@@ -72,16 +74,22 @@ mod imp {
     impl Bar {
         #[template_callback]
         fn on_notify_chat_folder_list(&self) {
-            if self.obj().chat_folder_list().is_some() {
-                self.on_list_view_activated(0);
+            if let Some(folder_list) = self.obj().chat_folder_list() {
+                let main_pos = folder_list.main_chat_list_position().max(0) as u32;
+                let pos = main_pos.min(folder_list.n_items().saturating_sub(1));
+                self.on_list_view_activated(pos);
             }
         }
 
         #[template_callback]
         fn on_notify_selected_chat_list(&self) {
-            if self.obj().selected_chat_list().is_none() {
+            let selected = self.obj().selected_chat_list();
+            if let Some(ref chat_list) = selected {
+                chat_list.ensure_loaded();
+            } else {
                 self.on_notify_chat_folder_list();
             }
+            self.sync_row_selection_states();
         }
 
         #[template_callback]
@@ -111,7 +119,11 @@ mod imp {
         fn on_signal_list_item_factory_setup(&self, list_item: &glib::Object) {
             let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
             list_item.set_selectable(false);
-            list_item.set_child(Some(&ui::SidebarChatFolderRow::new(&self.obj())));
+            let row = ui::SidebarChatFolderRow::new(&self.obj());
+            let mut rows = self.bound_rows.borrow_mut();
+            rows.retain(|w| w.upgrade().is_some());
+            rows.push(row.downgrade());
+            list_item.set_child(Some(&row));
         }
 
         #[template_callback]
@@ -124,14 +136,30 @@ mod imp {
                 .unwrap();
 
             row.set_chat_list(chat_list.as_ref());
+            let is_selected = chat_list.is_some() && chat_list == self.obj().selected_chat_list();
+            row.set_selected(is_selected);
         }
 
         #[template_callback]
         fn on_signal_list_item_factory_unbind(&self, list_item: &glib::Object) {
             let list_item = list_item.downcast_ref::<gtk::ListItem>().unwrap();
             if let Some(row) = list_item.child().and_downcast::<ui::SidebarChatFolderRow>() {
+                row.set_selected(false);
                 row.set_chat_list(None::<&model::ChatList>);
             }
+        }
+
+        fn sync_row_selection_states(&self) {
+            let selected = self.obj().selected_chat_list();
+            let mut rows = self.bound_rows.borrow_mut();
+            rows.retain(|weak| {
+                let Some(row) = weak.upgrade() else {
+                    return false;
+                };
+                let is_selected = selected.is_some() && row.chat_list() == selected;
+                row.set_selected(is_selected);
+                true
+            });
         }
     }
 }

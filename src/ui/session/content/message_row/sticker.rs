@@ -26,6 +26,8 @@ mod imp {
         pub(super) reply_widget: RefCell<Option<ui::MessageReply>>,
         pub(super) reply_before_overlay: Cell<bool>,
         #[template_child]
+        pub(super) main_row: TemplateChild<gtk::Box>,
+        #[template_child]
         pub(super) overlay: TemplateChild<gtk::Overlay>,
         #[template_child]
         pub(super) click: TemplateChild<gtk::GestureClick>,
@@ -33,6 +35,8 @@ mod imp {
         pub(super) sticker: TemplateChild<ui::Sticker>,
         #[template_child]
         pub(super) indicators: TemplateChild<ui::MessageIndicators>,
+        #[template_child]
+        pub(super) reactions_bar: TemplateChild<ui::MessageReactionsBar>,
     }
 
     #[glib::object_subclass]
@@ -115,9 +119,14 @@ impl MessageSticker {
         let imp = self.imp();
         imp.message.set(None);
         imp.indicators.unbind();
+        imp.reactions_bar.set_message(None);
         if let Some(reply) = imp.reply_widget.borrow().as_ref() {
             reply.bind_message(None);
         }
+    }
+
+    pub(crate) fn open_reaction_picker(&self) {
+        self.imp().reactions_bar.open_picker();
     }
 }
 
@@ -134,17 +143,25 @@ impl ui::MessageBaseExt for MessageSticker {
         imp.message.set(Some(message));
 
         imp.indicators.set_message(message.upcast_ref());
+        let is_outgoing = message.is_outgoing();
+        let align = if is_outgoing {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        };
+        imp.main_row.set_halign(align);
+        imp.reactions_bar.set_halign(align);
+        imp.reactions_bar.set_message(Some(message));
 
         if message.reply_to().is_some() {
-            let is_outgoing = message.is_outgoing();
             let reply = {
                 let mut cached = imp.reply_widget.borrow_mut();
                 if let Some(reply) = cached.clone() {
                     if imp.reply_before_overlay.get() != is_outgoing {
                         if is_outgoing {
-                            reply.insert_before(self, Some(&imp.overlay.get()));
+                            imp.main_row.reorder_child_after(&imp.overlay.get(), Some(&reply));
                         } else {
-                            reply.insert_after(self, Some(&imp.overlay.get()));
+                            imp.main_row.reorder_child_after(&reply, Some(&imp.overlay.get()));
                         }
                         imp.reply_before_overlay.set(is_outgoing);
                     }
@@ -154,9 +171,9 @@ impl ui::MessageBaseExt for MessageSticker {
                     reply.set_valign(gtk::Align::Start);
                     reply.set_max_char_width(MAX_REPLY_CHAR_WIDTH);
                     if is_outgoing {
-                        reply.insert_before(self, Some(&imp.overlay.get()));
+                        imp.main_row.prepend(&reply);
                     } else {
-                        reply.insert_after(self, Some(&imp.overlay.get()));
+                        imp.main_row.append(&reply);
                     }
                     imp.reply_before_overlay.set(is_outgoing);
                     *cached = Some(reply.clone());

@@ -1,5 +1,11 @@
 subdir('icons')
 subdir('resources')
+
+install_data(
+  'fonts/telegram-emoji.ttf',
+  install_dir: pkgdatadir / 'fonts',
+)
+
 # Desktop file
 desktop_conf = configuration_data()
 desktop_conf.set('icon', application_id)

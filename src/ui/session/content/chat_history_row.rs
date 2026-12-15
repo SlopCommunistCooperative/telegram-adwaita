@@ -16,9 +16,13 @@ mod imp {
 
     #[derive(Debug, Default)]
     pub(crate) struct ChatHistoryRow {
+        /// Weak handle to owning `ChatHistory` so map/unmap never walk `.ancestor(...)` on scroll.
+        pub(super) chat_history: glib::WeakRef<ui::ChatHistory>,
         /// A `ChatHistoryItem` or `SponsoredMessage`
         pub(super) item: RefCell<Option<glib::Object>>,
-        /// Cached child rows reused across recycling instead of destroyed on DayDivider swaps
+        /// Persistent container holding both cached child rows with visibility toggling
+        /// so DayDivider recycling never unparents/restyles the `MessageRow` subtree.
+        pub(super) stack_box: RefCell<Option<gtk::Box>>,
         pub(super) message_row: RefCell<Option<ui::MessageRow>>,
         pub(super) event_row: RefCell<Option<ui::EventRow>>,
     }
@@ -61,8 +65,10 @@ mod imp {
         fn dispose(&self) {
             self.obj().unbind();
             self.obj().set_child(gtk::Widget::NONE);
+            self.stack_box.replace(None);
             self.message_row.replace(None);
             self.event_row.replace(None);
+            self.chat_history.set(None);
         }
     }
 
@@ -81,11 +87,16 @@ mod imp {
 
     impl ChatHistoryRow {
         fn perform_history_action<F: Fn(&ui::ChatHistory, i64)>(&self, op: F) {
-            let Some(chat_history) = self
-                .obj()
-                .ancestor(ui::ChatHistory::static_type())
-                .and_downcast::<ui::ChatHistory>()
-            else {
+            let Some(chat_history) = self.chat_history.upgrade().or_else(|| {
+                let found = self
+                    .obj()
+                    .ancestor(ui::ChatHistory::static_type())
+                    .and_downcast::<ui::ChatHistory>();
+                if let Some(ref ch) = found {
+                    self.chat_history.set(Some(ch));
+                }
+                found
+            }) else {
                 return;
             };
 
@@ -125,6 +136,23 @@ impl Default for ChatHistoryRow {
 impl ChatHistoryRow {
     pub(crate) fn new() -> Self {
         glib::Object::new()
+    }
+
+    pub(crate) fn new_for_history(history: &ui::ChatHistory) -> Self {
+        let obj: Self = glib::Object::new();
+        obj.imp().chat_history.set(Some(history));
+        obj
+    }
+
+    fn ensure_container(&self) -> gtk::Box {
+        let imp = self.imp();
+        if let Some(container) = imp.stack_box.borrow().as_ref() {
+            return container.clone();
+        }
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        self.set_child(Some(&container));
+        imp.stack_box.replace(Some(container.clone()));
+        container
     }
 
     pub(crate) fn item(&self) -> Option<glib::Object> {
@@ -219,20 +247,22 @@ impl ChatHistoryRow {
 
     fn update_or_create_message_row(&self, message: glib::Object) {
         let imp = self.imp();
-        let row = {
-            let mut cached = imp.message_row.borrow_mut();
-            if let Some(row) = cached.clone() {
-                row.set_message(message);
-                row
-            } else {
-                let row = ui::MessageRow::new(&message);
-                *cached = Some(row.clone());
-                row
+        if let Some(event) = imp.event_row.borrow().as_ref() {
+            if event.is_visible() {
+                event.set_visible(false);
             }
-        };
-
-        if self.child().as_ref() != Some(row.upcast_ref::<gtk::Widget>()) {
-            self.set_child(Some(&row));
+        }
+        let container = self.ensure_container();
+        let existing = imp.message_row.borrow().clone();
+        if let Some(row) = existing {
+            row.set_message(message);
+            if !row.is_visible() {
+                row.set_visible(true);
+            }
+        } else {
+            let row = ui::MessageRow::new(&message);
+            container.append(&row);
+            imp.message_row.replace(Some(row));
         }
     }
 
@@ -240,23 +270,23 @@ impl ChatHistoryRow {
         let imp = self.imp();
         if let Some(row) = imp.message_row.borrow().as_ref() {
             row.unbind();
-        }
-        let row = {
-            let mut cached = imp.event_row.borrow_mut();
-            if let Some(row) = cached.clone() {
-                row
-            } else {
-                let row = ui::EventRow::new();
-                *cached = Some(row.clone());
-                row
+            if row.is_visible() {
+                row.set_visible(false);
             }
-        };
-
-        if self.child().as_ref() != Some(row.upcast_ref::<gtk::Widget>()) {
-            self.set_child(Some(&row));
         }
-
-        row
+        let container = self.ensure_container();
+        let existing = imp.event_row.borrow().clone();
+        if let Some(row) = existing {
+            if !row.is_visible() {
+                row.set_visible(true);
+            }
+            row
+        } else {
+            let row = ui::EventRow::new();
+            container.append(&row);
+            imp.event_row.replace(Some(row.clone()));
+            row
+        }
     }
 }
 

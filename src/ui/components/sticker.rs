@@ -344,6 +344,18 @@ impl Sticker {
                 {
                     webm.replay();
                 }
+                return;
+            }
+            if matches!(
+                imp.format.borrow().as_ref(),
+                Some(tdlib::enums::StickerFormat::Webm)
+            ) && !imp.static_only.get()
+                && imp.media_path.borrow().is_some()
+            {
+                imp.should_autoplay.set(true);
+                if self.is_mapped() && crate::application::autoplay_animations() {
+                    self.schedule_media_load();
+                }
             }
             return;
         }
@@ -378,15 +390,21 @@ impl Sticker {
         match format {
             tdlib::enums::StickerFormat::Webp => {
                 if let Some(texture) = texture_cache::get_cached_file(file_id, max_size) {
+                    imp.fallback_texture.replace(Some(texture.clone()));
                     self.set_picture_paintable(Some(&texture));
                     return;
                 }
 
-                if let Some(ref thumb) = thumbnail {
+                if let Some(any_tex) = texture_cache::get_cached_file_any_size(file_id) {
+                    imp.fallback_texture.replace(Some(any_tex.clone()));
+                    self.set_picture_paintable(Some(&any_tex));
+                } else if let Some(ref thumb) = thumbnail {
                     if is_raster_thumbnail(&thumb.format) {
                         if let Some(thumb_tex) =
                             texture_cache::get_cached_file(thumb.file.id, max_size)
+                                .or_else(|| texture_cache::get_cached_file_any_size(thumb.file.id))
                         {
+                            imp.fallback_texture.replace(Some(thumb_tex.clone()));
                             self.set_picture_paintable(Some(&thumb_tex));
                         } else {
                             self.set_picture_paintable(gdk::Paintable::NONE);
@@ -417,12 +435,20 @@ impl Sticker {
                 ));
             }
             tdlib::enums::StickerFormat::Webm => {
-                // Always display a raster thumbnail (if available) or emoji glyph first.
+                // Fast synchronous path: display cached WebM frame-0 or raster thumbnail immediately
+                // so scrolling back never flashes blank or swaps to an emoji label.
                 let mut showed_thumb = false;
-                if let Some(ref thumb) = thumbnail {
+                if let Some(frame0_tex) = texture_cache::get_cached_file(file_id, max_size)
+                    .or_else(|| texture_cache::get_cached_file_any_size(file_id))
+                {
+                    imp.fallback_texture.replace(Some(frame0_tex.clone()));
+                    self.set_picture_paintable(Some(&frame0_tex));
+                    showed_thumb = true;
+                } else if let Some(ref thumb) = thumbnail {
                     if is_raster_thumbnail(&thumb.format) {
                         let thumb_id = thumb.file.id;
                         if let Some(thumb_tex) = texture_cache::get_cached_file(thumb_id, max_size)
+                            .or_else(|| texture_cache::get_cached_file_any_size(thumb_id))
                         {
                             imp.fallback_texture.replace(Some(thumb_tex.clone()));
                             self.set_picture_paintable(Some(&thumb_tex));
@@ -871,8 +897,8 @@ impl Sticker {
         if let Some(id) = imp.map_timer.take() {
             id.remove();
         }
-        if imp.webm_animation.take().is_some() {
-            // Unparenting the WebmAnimation widget disposes its worker thread.
+        if let Some(webm) = imp.webm_animation.take() {
+            webm.stop();
         }
         if imp.holds_media_slot.replace(false) {
             release_sticker_media_slot();
@@ -924,6 +950,23 @@ impl Sticker {
         imp.holds_media_slot.set(true);
 
         let webm = crate::ui::WebmAnimation::new(path, looped);
+        // Keep the existing thumbnail / cached frame-0 visible inside WebmAnimation until
+        // the worker delivers frame 0, eliminating the transparent flash during scrolling.
+        if let Some(fallback) = imp.fallback_texture.borrow().as_ref() {
+            webm.set_initial_paintable(Some(fallback));
+        }
+        let file_id = imp.file_id.get();
+        let max_size = self.target_max_size();
+        webm.set_first_frame_callback(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |tex| {
+                if obj.imp().load_generation.get() == gen {
+                    obj.imp().fallback_texture.replace(Some(tex.clone()));
+                    texture_cache::insert_cached_file(file_id, max_size, tex.clone());
+                }
+            }
+        ));
         webm.connect_error(clone!(
             #[weak(rename_to = obj)]
             self,

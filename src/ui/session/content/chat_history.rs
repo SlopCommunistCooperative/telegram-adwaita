@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use glib::clone;
+use glib::closure;
 use gtk::gdk;
 use gtk::glib;
 use gtk::CompositeTemplate;
@@ -22,6 +23,7 @@ use self::selection::extract_selectable_message_id;
 use crate::expressions;
 use crate::model;
 use crate::ui;
+use crate::utils;
 
 mod imp {
     use super::*;
@@ -38,6 +40,9 @@ mod imp {
         pub(super) history_generation: Cell<u64>,
         pub(super) last_upper: Cell<f64>,
         pub(super) last_scroll_value: Cell<f64>,
+        pub(super) bottom_settle_frames: Cell<u8>,
+        pub(super) bottom_settle_tick: RefCell<Option<gtk::TickCallbackId>>,
+        pub(super) last_send_at_us: Cell<i64>,
         pub(super) sticky: Cell<bool>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) reported_viewed_message_ids: RefCell<HashSet<i64>>,
@@ -52,8 +57,18 @@ mod imp {
         pub(super) pinned_bar: OnceCell<ui::PinnedMessageBar>,
         pub(super) forum_topics_bar: OnceCell<ui::ForumTopicsBar>,
         pub(super) inline_results_bar: OnceCell<ui::InlineResultsBar>,
+        pub(super) header_chat_signals: OnceCell<glib::SignalGroup>,
+        pub(super) header_user_signals: OnceCell<glib::SignalGroup>,
+        pub(super) header_supergroup_signals: OnceCell<glib::SignalGroup>,
+        pub(super) header_basic_group_signals: OnceCell<glib::SignalGroup>,
         #[template_child]
-        pub(super) window_title: TemplateChild<adw::WindowTitle>,
+        pub(super) header_title: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) header_subtitle: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) mention_badge_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) scroll_unread_badge_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) search_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
@@ -232,6 +247,21 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(tick) = self.bottom_settle_tick.take() {
+                tick.remove();
+            }
+            if let Some(group) = self.header_chat_signals.get() {
+                group.set_target(None::<&glib::Object>);
+            }
+            if let Some(group) = self.header_user_signals.get() {
+                group.set_target(None::<&glib::Object>);
+            }
+            if let Some(group) = self.header_supergroup_signals.get() {
+                group.set_target(None::<&glib::Object>);
+            }
+            if let Some(group) = self.header_basic_group_signals.get() {
+                group.set_target(None::<&glib::Object>);
+            }
             self.obj().flush_view_messages();
         }
     }
@@ -275,13 +305,72 @@ impl ChatHistory {
     }
 
     fn setup_expressions(&self) {
+        let imp = self.imp();
         let chat_expression = Self::this_expression("chat");
 
         expressions::chat_display_name(&chat_expression).bind(
-            &*self.imp().window_title,
-            "title",
+            &*imp.header_title,
+            "label",
             Some(self),
         );
+
+        chat_expression
+            .chain_property::<model::Chat>("unread-mention-count")
+            .chain_closure::<String>(closure!(|_: Self, count: i32| {
+                utils::format_compact_count(count)
+            }))
+            .bind(&*imp.mention_badge_label, "label", Some(self));
+
+        chat_expression
+            .chain_property::<model::Chat>("unread-count")
+            .chain_closure::<String>(closure!(|_: Self, count: i32| {
+                utils::format_compact_count(count)
+            }))
+            .bind(&*imp.scroll_unread_badge_label, "label", Some(self));
+
+        let chat_signals = glib::SignalGroup::new::<model::Chat>();
+        chat_signals.connect_notify_local(
+            Some("actions"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| obj.update_header_subtitle()
+            ),
+        );
+        let _ = imp.header_chat_signals.set(chat_signals);
+
+        let user_signals = glib::SignalGroup::new::<model::User>();
+        user_signals.connect_notify_local(
+            Some("status"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| obj.update_header_subtitle()
+            ),
+        );
+        let _ = imp.header_user_signals.set(user_signals);
+
+        let supergroup_signals = glib::SignalGroup::new::<model::Supergroup>();
+        supergroup_signals.connect_notify_local(
+            Some("member-count"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| obj.update_header_subtitle()
+            ),
+        );
+        let _ = imp.header_supergroup_signals.set(supergroup_signals);
+
+        let basic_group_signals = glib::SignalGroup::new::<model::BasicGroup>();
+        basic_group_signals.connect_notify_local(
+            Some("member-count"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| obj.update_header_subtitle()
+            ),
+        );
+        let _ = imp.header_basic_group_signals.set(basic_group_signals);
     }
 
     fn setup_list_factory(&self) {
@@ -295,6 +384,8 @@ impl ChatHistory {
                     .downcast_ref::<gtk::ListItem>()
                     .expect("Needs to be a GtkListItem");
                 list_item.set_activatable(false);
+                list_item.set_selectable(false);
+                list_item.set_focusable(false);
 
                 let container = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
@@ -310,7 +401,7 @@ impl ChatHistory {
                     .css_classes(["selection-mode"])
                     .build();
 
-                let row = ui::ChatHistoryRow::new();
+                let row = ui::ChatHistoryRow::new_for_history(&obj);
                 row.set_hexpand(true);
 
                 container.append(&check_button);
@@ -476,6 +567,11 @@ impl ChatHistory {
         if let Some(source_id) = imp.view_messages_timer.take() {
             source_id.remove();
         }
+        if let Some(tick) = imp.bottom_settle_tick.take() {
+            tick.remove();
+        }
+        imp.bottom_settle_frames.set(0);
+        imp.last_send_at_us.set(0);
         imp.viewed_message_ids.borrow_mut().clear();
         imp.reported_viewed_message_ids.borrow_mut().clear();
         imp.viewed_message_ids_changed.set(false);
@@ -520,6 +616,8 @@ impl ChatHistory {
         }
 
         imp.chat.set(chat);
+        self.bind_header_signals(chat);
+        self.update_header_subtitle();
         self.notify("chat");
         imp.chat_action_bar.set_topic_id(None);
     }

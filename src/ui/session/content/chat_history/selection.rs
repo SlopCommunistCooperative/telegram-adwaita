@@ -261,20 +261,32 @@ impl super::ChatHistory {
         if let (true, Some(message_id)) = (is_selection_mode, message_id) {
             let selected = self.is_message_selected(message_id);
             if let Some(check) = check_button {
-                check.set_visible(true);
-                check.set_active(selected);
+                if !check.is_visible() {
+                    check.set_visible(true);
+                }
+                if check.is_active() != selected {
+                    check.set_active(selected);
+                }
             }
             if selected {
-                container.add_css_class("selected-message");
-            } else {
+                if !container.has_css_class("selected-message") {
+                    container.add_css_class("selected-message");
+                }
+            } else if container.has_css_class("selected-message") {
                 container.remove_css_class("selected-message");
             }
         } else {
             if let Some(check) = check_button {
-                check.set_visible(false);
-                check.set_active(false);
+                if check.is_visible() {
+                    check.set_visible(false);
+                }
+                if check.is_active() {
+                    check.set_active(false);
+                }
             }
-            container.remove_css_class("selected-message");
+            if container.has_css_class("selected-message") {
+                container.remove_css_class("selected-message");
+            }
         }
     }
 

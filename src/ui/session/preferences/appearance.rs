@@ -55,7 +55,7 @@ fn build_theme_group(settings: &gio::Settings) -> adw::PreferencesGroup {
         let adw_scheme = match row.selected() {
             1 => adw::ColorScheme::ForceLight,
             2 => adw::ColorScheme::ForceDark,
-            _ => adw::ColorScheme::PreferLight,
+            _ => adw::ColorScheme::Default,
         };
         adw::StyleManager::default().set_color_scheme(adw_scheme);
     });

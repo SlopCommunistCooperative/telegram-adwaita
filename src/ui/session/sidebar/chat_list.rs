@@ -76,7 +76,9 @@ mod imp {
             }
 
             if let Some(handler_id) = self.marked_as_unread_handler_id.take() {
-                obj.selected_chat().unwrap().disconnect(handler_id);
+                if let Some(prev_chat) = obj.selected_chat() {
+                    prev_chat.disconnect(handler_id);
+                }
             }
 
             match selected_chat {
@@ -119,6 +121,9 @@ mod imp {
 
         #[template_callback]
         fn on_notify_chat_list(&self) {
+            if let Some(chat_list) = self.obj().chat_list() {
+                chat_list.ensure_loaded();
+            }
             self.selection
                 .set_selected_chat(self.obj().selected_chat().as_ref());
         }

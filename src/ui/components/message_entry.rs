@@ -626,6 +626,33 @@ impl MessageEntry {
             None
         })
     }
+
+    pub(crate) fn set_emoji_picker_active(&self, active: bool) {
+        let icon = if active {
+            "tg-emoji-filled-symbolic"
+        } else {
+            "tg-emoji-symbolic"
+        };
+        let btn = &self.imp().emoji_button;
+        btn.set_icon_name(Some(icon));
+        if active {
+            btn.add_css_class("accent");
+        } else {
+            btn.remove_css_class("accent");
+        }
+    }
+
+    pub(crate) fn delete_before_cursor(&self) {
+        let buffer = self.imp().text_view.buffer();
+        if buffer.delete_selection(true, true) {
+            return;
+        }
+        let mut end = buffer.iter_at_offset(buffer.cursor_position());
+        let mut start = end;
+        if start.backward_cursor_position() {
+            buffer.delete(&mut start, &mut end);
+        }
+    }
 }
 
 impl Default for MessageEntry {

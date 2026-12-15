@@ -27,35 +27,7 @@ type FolderSignalList = Rc<
 >;
 
 pub(super) fn map_folder_icon(icon_name: &str) -> &'static str {
-    match icon_name {
-        "Airplane" => "airplane-mode-symbolic",
-        "All" => "all-chats-symbolic",
-        "Book" => "folder-documents-symbolic",
-        "Bots" => "applications-engineering-symbolic",
-        "Cat" => "emoji-nature-symbolic",
-        "Channels" => "application-rss+xml-symbolic",
-        "Crown" => "emblem-important-symbolic",
-        "Custom" => "folder-symbolic",
-        "Favorite" => "starred-symbolic",
-        "Flower" => "emoji-nature-symbolic",
-        "Game" => "applications-games-symbolic",
-        "Groups" => "system-users-symbolic",
-        "Home" => "user-home-symbolic",
-        "Light" | "Money" | "Trade" => "emoji-objects-symbolic",
-        "Like" | "Love" => "emote-love-symbolic",
-        "Mask" => "emoji-people-symbolic",
-        "Note" => "accessories-text-editor-symbolic",
-        "Palette" => "applications-graphics-symbolic",
-        "Party" | "Sport" => "emoji-activities-symbolic",
-        "Private" => "avatar-default-symbolic",
-        "Setup" => "emblem-system-symbolic",
-        "Study" => "applications-science-symbolic",
-        "Travel" => "emoji-travel-symbolic",
-        "Unmuted" => "audio-volume-high-symbolic",
-        "Unread" => "mail-unread-symbolic",
-        "Work" => "folder-projects-symbolic",
-        _ => "folder-symbolic",
-    }
+    crate::ui::icons::folder_icon_pair(icon_name).outline
 }
 
 fn collect_folders(folder_list: &model::ChatFolderList) -> Vec<(i32, model::ChatList)> {

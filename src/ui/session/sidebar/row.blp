@@ -28,9 +28,26 @@ template $PaplSidebarRow {
     Box {
       spacing: 6;
 
-      Inscription title_label {
+      Box {
+        spacing: 4;
         hexpand: true;
-        text-overflow: ellipsize_end;
+
+        Label title_label {
+          xalign: 0;
+          single-line-mode: true;
+          ellipsize: end;
+          halign: start;
+          hexpand: false;
+        }
+
+        Image muted_icon {
+          icon-name: "tg-muted-symbolic";
+          pixel-size: 13;
+          visible: false;
+          valign: center;
+
+          styles ["dim-label"]
+        }
       }
 
       Box {
@@ -77,25 +94,24 @@ template $PaplSidebarRow {
         }
       }
 
-      Stack status_stack {
+      Box status_box {
+        spacing: 4;
+        valign: center;
+
         Image pin_icon {
           halign: center;
           valign: center;
+          visible: false;
           icon-name: "view-pin-symbolic";
 
           styles ["dim-label"]
-        }
-
-        StackPage {
-          name: "empty";
-          
-          child: Adw.Bin {};
         }
 
         Label unread_mention_label {
           halign: center;
           valign: center;
           justify: center;
+          visible: false;
           label: "@";
 
           styles [
@@ -106,8 +122,8 @@ template $PaplSidebarRow {
         Label unread_count_label {
           halign: center;
           valign: center;
+          visible: false;
           width-chars: 1;
-          ellipsize: end;
           justify: center;
         }
       }

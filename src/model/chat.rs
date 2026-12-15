@@ -915,6 +915,21 @@ impl Chat {
         .await
     }
 
+    pub(crate) async fn add_pending_paid_reaction(
+        &self,
+        message_id: MessageId,
+        star_count: i64,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::add_pending_paid_message_reaction(
+            self.id(),
+            message_id,
+            star_count.max(1),
+            None,
+            self.client_id()?,
+        )
+        .await
+    }
+
     // === Polls ===
 
     pub(crate) async fn set_poll_answer(

@@ -59,6 +59,18 @@ impl<K: Eq + Hash + Clone, V> ByteBoundedLru<K, V> {
         self.nodes[idx].as_ref().map(|n| &n.value)
     }
 
+    pub(crate) fn get_matching<F: Fn(&K) -> bool>(&self, predicate: F) -> Option<&V> {
+        let mut cursor = self.head;
+        while let Some(idx) = cursor {
+            let node = self.nodes[idx].as_ref()?;
+            if predicate(&node.key) {
+                return Some(&node.value);
+            }
+            cursor = node.next;
+        }
+        None
+    }
+
     pub(crate) fn contains_key(&self, key: &K) -> bool {
         self.map.contains_key(key)
     }
@@ -220,6 +232,33 @@ pub(crate) fn get_cached_file(file_id: i32, max_size: u32) -> Option<gdk::Textur
     }
     let key = TextureKey::File { file_id, max_size };
     TEXTURE_CACHE.with(|cache| cache.borrow_mut().lru.get(&key).cloned())
+}
+
+/// Synchronous cache lookup for any previously decoded resolution of `file_id`,
+/// preventing blank flashes when HiDPI scale factor changes or recycling across sizes.
+pub(crate) fn get_cached_file_any_size(file_id: i32) -> Option<gdk::Texture> {
+    if file_id == 0 {
+        return None;
+    }
+    TEXTURE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .lru
+            .get_matching(|k| matches!(k, TextureKey::File { file_id: fid, .. } if *fid == file_id))
+            .cloned()
+    })
+}
+
+/// Inserts an already-decoded texture (e.g. WebM sticker frame 0) into the LRU cache.
+pub(crate) fn insert_cached_file(file_id: i32, max_size: u32, texture: gdk::Texture) {
+    if file_id == 0 {
+        return;
+    }
+    let bytes = estimate_texture_bytes(&texture);
+    let key = TextureKey::File { file_id, max_size };
+    TEXTURE_CACHE.with(|cache| {
+        cache.borrow_mut().lru.insert(key, texture, bytes);
+    });
 }
 
 /// Decodes (with optional downscaling) an image file on a background thread,

@@ -9,10 +9,130 @@ use super::selection::BulkDeleteMode;
 use crate::i18n::gettext_f;
 use crate::i18n::ngettext_f;
 use crate::model;
+use crate::strings;
 use crate::ui;
 use crate::utils;
 
 impl super::ChatHistory {
+    pub(super) fn bind_header_signals(&self, chat: Option<&model::Chat>) {
+        let imp = self.imp();
+        if let Some(group) = imp.header_chat_signals.get() {
+            group.set_target(chat);
+        }
+        let (user, supergroup, basic_group) = match chat.map(|c| c.chat_type()) {
+            Some(model::ChatType::Private(u)) => (Some(u.clone()), None, None),
+            Some(model::ChatType::Secret(s)) => (s.user(), None, None),
+            Some(model::ChatType::Supergroup(sg)) => (None, Some(sg.clone()), None),
+            Some(model::ChatType::BasicGroup(bg)) => (None, None, Some(bg.clone())),
+            None => (None, None, None),
+        };
+        if let Some(group) = imp.header_user_signals.get() {
+            group.set_target(user.as_ref());
+        }
+        if let Some(group) = imp.header_supergroup_signals.get() {
+            group.set_target(supergroup.as_ref());
+        }
+        if let Some(group) = imp.header_basic_group_signals.get() {
+            group.set_target(basic_group.as_ref());
+        }
+    }
+
+    pub(super) fn update_header_subtitle(&self) {
+        let imp = self.imp();
+        let label = &imp.header_subtitle;
+        let Some(chat) = self.chat() else {
+            label.set_visible(false);
+            return;
+        };
+
+        let (text, is_accent) = if let Some(action) = chat.actions().last() {
+            (strings::chat_action(&action), true)
+        } else if chat.is_own_chat() {
+            (gettext("Saved Messages"), false)
+        } else {
+            match chat.chat_type() {
+                model::ChatType::Private(user) => {
+                    if matches!(user.user_type().0, tdlib::enums::UserType::Bot(_)) {
+                        (gettext("bot"), false)
+                    } else {
+                        let status = user.status().0;
+                        let is_online = matches!(status, tdlib::enums::UserStatus::Online(_));
+                        (strings::user_status(&status), is_online)
+                    }
+                }
+                model::ChatType::Secret(secret) => {
+                    if let Some(user) = secret.user() {
+                        let status = user.status().0;
+                        let is_online = matches!(status, tdlib::enums::UserStatus::Online(_));
+                        (strings::user_status(&status), is_online)
+                    } else {
+                        (gettext("Secret Chat"), false)
+                    }
+                }
+                model::ChatType::BasicGroup(group) => {
+                    let count = group.member_count();
+                    if count > 0 {
+                        (
+                            ngettext_f(
+                                "{num} member",
+                                "{num} members",
+                                count as u32,
+                                &[("num", &count.to_string())],
+                            ),
+                            false,
+                        )
+                    } else {
+                        (gettext("Group"), false)
+                    }
+                }
+                model::ChatType::Supergroup(sg) => {
+                    let count = sg.member_count();
+                    if sg.is_channel() {
+                        if count > 0 {
+                            (
+                                ngettext_f(
+                                    "{num} subscriber",
+                                    "{num} subscribers",
+                                    count as u32,
+                                    &[("num", &count.to_string())],
+                                ),
+                                false,
+                            )
+                        } else {
+                            (gettext("Channel"), false)
+                        }
+                    } else if count > 0 {
+                        (
+                            ngettext_f(
+                                "{num} member",
+                                "{num} members",
+                                count as u32,
+                                &[("num", &count.to_string())],
+                            ),
+                            false,
+                        )
+                    } else {
+                        (gettext("Group"), false)
+                    }
+                }
+            }
+        };
+
+        if text.is_empty() {
+            label.set_visible(false);
+        } else {
+            label.set_label(&text);
+            label.set_visible(true);
+            if is_accent {
+                label.remove_css_class("dim-label");
+                label.add_css_class("accent");
+            } else {
+                label.remove_css_class("accent");
+                label.add_css_class("dim-label");
+            }
+        }
+    }
+
     pub(super) fn open_info_dialog(&self) {
         if let Some(chat) = self.chat() {
             ui::ChatInfoWindow::new(&self.parent_window(), &chat).present();
@@ -97,6 +217,14 @@ impl super::ChatHistory {
                 }
             ))));
 
+        imp.chat_action_bar.connect_message_sent(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.scroll_to_bottom_on_send();
+            }
+        ));
+
         inline_bar.connect_result_sent(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -105,6 +233,7 @@ impl super::ChatHistory {
                 if let Some(bar) = obj.imp().inline_results_bar.get() {
                     bar.set_reply_to_message_id(None);
                 }
+                obj.scroll_to_bottom_on_send();
             }
         ));
 

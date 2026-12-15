@@ -220,13 +220,40 @@ impl MessagePhoto {
             imp.displayed_max_size.set(max_size);
             let gen = imp.scope.bump_generation();
 
-            // Show cached minithumbnail while full preview decodes or downloads
-            let minithumb = data
+            // Show cached texture (any size) or cached minithumbnail synchronously without blocking
+            // the main thread on JPEG decode during fast scroll.
+            if let Some(any_tex) = texture_cache::get_cached_file_any_size(file_id) {
+                imp.picture.set_paintable(Some(&any_tex));
+            } else if let Some(minithumb) = data
                 .photo
                 .minithumbnail
                 .as_ref()
-                .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
-            imp.picture.set_paintable(minithumb.as_ref());
+                .and_then(|m| texture_cache::get_cached_minithumbnail(&m.data))
+            {
+                imp.picture.set_paintable(Some(&minithumb));
+            } else {
+                imp.picture.set_paintable(gdk::Paintable::NONE);
+                if let Some(mini) = data.photo.minithumbnail {
+                    if !mini.data.is_empty() {
+                        utils::spawn(clone!(
+                            #[weak(rename_to = obj)]
+                            self,
+                            async move {
+                                if let Some(tex) =
+                                    texture_cache::load_minithumbnail_async(mini.data).await
+                                {
+                                    let imp = obj.imp();
+                                    if imp.scope.is_current(gen)
+                                        && imp.picture.paintable().is_none()
+                                    {
+                                        imp.picture.set_paintable(Some(&tex));
+                                    }
+                                }
+                            }
+                        ));
+                    }
+                }
+            }
 
             if photo_size.photo.local.is_downloading_completed
                 && !photo_size.photo.local.path.is_empty()

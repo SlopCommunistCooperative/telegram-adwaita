@@ -1,11 +1,12 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 
+use adw::prelude::*;
 use gettextrs::gettext;
 use glib::closure;
 use glib::Properties;
 use gtk::gdk;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
@@ -25,6 +26,8 @@ mod imp {
         pub(super) chat_folder_bar: OnceCell<ui::SidebarChatFolderBar>,
         #[property(get, set, nullable)]
         pub(super) chat_list: glib::WeakRef<model::ChatList>,
+        #[property(get, set = Self::set_selected, explicit_notify)]
+        pub(super) selected: Cell<bool>,
         #[template_child]
         pub(super) title_label: TemplateChild<gtk::Label>,
     }
@@ -102,6 +105,19 @@ mod imp {
 
     #[gtk::template_callbacks]
     impl Row {
+        fn set_selected(&self, selected: bool) {
+            if self.selected.get() == selected {
+                return;
+            }
+            self.selected.set(selected);
+            if selected {
+                self.title_label.add_css_class("active");
+            } else {
+                self.title_label.remove_css_class("active");
+            }
+            self.obj().notify_selected();
+        }
+
         #[template_callback]
         fn on_notify_chat_list(&self) {
             let obj = self.obj();
@@ -126,19 +142,17 @@ mod imp {
         fn show_menu(&self, x: i32, y: i32) {
             let obj = &*self.obj();
 
-            if obj.is_folder() {
-                let popover_menu = obj.chat_folder_bar().popover_menu();
+            let popover_menu = obj.chat_folder_bar().popover_menu();
 
-                popover_menu.unparent();
-                popover_menu.set_parent(obj);
-                popover_menu.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 0, 0)));
-                popover_menu.set_halign(match obj.direction() {
-                    gtk::TextDirection::Ltr => gtk::Align::Start,
-                    _ => gtk::Align::End,
-                });
+            popover_menu.unparent();
+            popover_menu.set_parent(obj);
+            popover_menu.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 0, 0)));
+            popover_menu.set_halign(match obj.direction() {
+                gtk::TextDirection::Ltr => gtk::Align::Start,
+                _ => gtk::Align::End,
+            });
 
-                popover_menu.popup();
-            }
+            popover_menu.popup();
         }
     }
 }
@@ -157,16 +171,34 @@ impl Row {
     }
 
     pub(crate) async fn remove_chat_folder(&self) {
-        if let Some(chat_list) = self.chat_list() {
-            if let Err(e) = chat_list.delete().await {
-                utils::show_toast(
-                    self,
-                    gettext_f(
-                        "Failed to remove folder: {error}",
-                        &[("error", &e.to_string())],
-                    ),
-                );
-            }
+        let Some(chat_list) = self.chat_list() else {
+            return;
+        };
+        let title = chat_list.title();
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettext_f("Remove Folder “{name}”?", &[("name", &title)]))
+            .body(gettext(
+                "This removes the folder tab. Your chats inside it will not be deleted.",
+            ))
+            .build();
+        dialog.add_response("cancel", &gettext("Cancel"));
+        dialog.add_response("remove", &gettext("Remove"));
+        dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+
+        if dialog.choose_future(Some(self)).await != "remove" {
+            return;
+        }
+
+        if let Err(e) = chat_list.delete().await {
+            utils::show_toast(
+                self,
+                gettext_f(
+                    "Failed to remove folder: {error}",
+                    &[("error", &e.to_string())],
+                ),
+            );
         }
     }
 

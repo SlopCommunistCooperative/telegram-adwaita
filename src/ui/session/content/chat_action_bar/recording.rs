@@ -187,9 +187,11 @@ impl ChatActionBar {
                     utils::show_toast(self, gettext("Failed to send voice message"));
                 } else if self.chat().map(|c| c.id()) == Some(target_chat_id)
                     && *imp.topic_id.borrow() == target_topic_id
-                    && matches!(imp.state.get(), ChatActionBarState::Replying(_))
                 {
-                    self.set_state(ChatActionBarState::Composing);
+                    if matches!(imp.state.get(), ChatActionBarState::Replying(_)) {
+                        self.set_state(ChatActionBarState::Composing);
+                    }
+                    self.emit_message_sent();
                 }
             }
             Ok(Err(e)) => {

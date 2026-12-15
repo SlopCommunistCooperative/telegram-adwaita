@@ -23,18 +23,19 @@ template $PaplSidebarChatFolderRow {
 
     $PaplSidebarChatFolderIcon icon {
       chat-list: bind template.chat-list;
+      active: bind template.selected;
     }
 
     Adw.Clamp {
-      maximum-size: 80;
-      tightening-threshold: 80;
-      
+      maximum-size: 76;
+      tightening-threshold: 76;
+
       Label title_label {
         styles ["caption"]
 
         justify: center;
-        wrap: true;
-        wrap-mode: char;
+        single-line-mode: true;
+        ellipsize: end;
       }
     }
   }

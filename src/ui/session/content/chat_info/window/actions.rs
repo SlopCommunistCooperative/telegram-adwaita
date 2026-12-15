@@ -200,7 +200,7 @@ impl ChatInfoWindow {
         if blocked {
             btn.remove_css_class("destructive-action");
             btn.set_child(Some(&pill_button_content(
-                "emblem-ok-symbolic",
+                "tg-circle-check-filled-symbolic",
                 &gettext("Unblock"),
             )));
             btn.set_tooltip_text(Some(&gettext("Unblock this user")));

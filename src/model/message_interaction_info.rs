@@ -23,17 +23,6 @@ impl ReactionInfo {
             is_chosen: reaction.is_chosen,
         }
     }
-
-    pub(crate) fn display_label(&self) -> String {
-        MessageInteractionInfo::reaction_display_label(&self.reaction_type)
-    }
-
-    pub(crate) fn custom_emoji_id(&self) -> Option<i64> {
-        match &self.reaction_type {
-            tdlib::enums::ReactionType::CustomEmoji(data) => Some(data.custom_emoji_id),
-            _ => None,
-        }
-    }
 }
 
 mod imp {

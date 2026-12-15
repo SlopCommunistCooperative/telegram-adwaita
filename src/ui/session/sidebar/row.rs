@@ -30,7 +30,9 @@ mod imp {
         #[template_child]
         pub(super) avatar: TemplateChild<ui::SidebarAvatar>,
         #[template_child]
-        pub(super) title_label: TemplateChild<gtk::Inscription>,
+        pub(super) title_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) muted_icon: TemplateChild<gtk::Image>,
         #[template_child]
         pub(super) message_status_icon: TemplateChild<gtk::Image>,
         #[template_child]
@@ -41,8 +43,6 @@ mod imp {
         pub(super) minithumbnail: TemplateChild<ui::SidebarMiniThumbnail>,
         #[template_child]
         pub(super) subtitle_label: TemplateChild<gtk::Inscription>,
-        #[template_child]
-        pub(super) status_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub(super) pin_icon: TemplateChild<gtk::Image>,
         #[template_child]
@@ -181,9 +181,10 @@ impl Row {
         if let Some(item) = self.item() {
             let chat = item.chat_();
             let target_list = match item.chat_list_type().0 {
-                tdlib::enums::ChatList::Main => tdlib::enums::ChatList::Archive,
+                tdlib::enums::ChatList::Main | tdlib::enums::ChatList::Folder(_) => {
+                    tdlib::enums::ChatList::Archive
+                }
                 tdlib::enums::ChatList::Archive => tdlib::enums::ChatList::Main,
-                _ => return,
             };
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
@@ -229,7 +230,7 @@ impl Row {
         // Chat title
         expressions::chat_display_name(&chat_expression).bind(
             &*imp.title_label,
-            "text",
+            "label",
             Some(self),
         );
 
@@ -237,11 +238,7 @@ impl Row {
         chat_expression
             .chain_property::<model::Chat>("unread-count")
             .chain_closure::<String>(closure!(|_: Self, unread_count: i32| {
-                if unread_count > 0 {
-                    unread_count.to_string()
-                } else {
-                    String::new()
-                }
+                utils::format_compact_count(unread_count)
             }))
             .bind(&*imp.unread_count_label, "label", Some(self));
     }
@@ -567,17 +564,13 @@ impl Row {
         if let Some(item) = self.item() {
             let imp = self.imp();
             let chat = item.chat_();
-            let stack = &imp.status_stack;
+            let has_mentions = chat.unread_mention_count() > 0;
+            let has_unread = chat.unread_count() > 0 || chat.is_marked_as_unread();
+            let show_pin = !has_mentions && !has_unread && item.is_pinned();
 
-            if chat.unread_mention_count() > 0 {
-                stack.set_visible_child(&*imp.unread_mention_label);
-            } else if chat.unread_count() > 0 || chat.is_marked_as_unread() {
-                stack.set_visible_child(&*imp.unread_count_label);
-            } else if item.is_pinned() {
-                stack.set_visible_child(&*imp.pin_icon);
-            } else {
-                stack.set_visible_child_name("empty");
-            }
+            imp.unread_mention_label.set_visible(has_mentions);
+            imp.unread_count_label.set_visible(has_unread);
+            imp.pin_icon.set_visible(show_pin);
         }
     }
 
@@ -598,15 +591,15 @@ impl Row {
                 _ => chat.session_().group_chats_notification_settings(),
             };
 
-            let css_class = if notification_settings.0.use_default_mute_for {
-                if scope_notification_settings.0.mute_for > 0
-                    || notification_settings.0.mute_for > 0
-                {
-                    "unread-count-muted"
-                } else {
-                    "unread-count-unmuted"
-                }
-            } else if notification_settings.0.mute_for > 0 {
+            let is_muted = if notification_settings.0.use_default_mute_for {
+                scope_notification_settings.0.mute_for > 0 || notification_settings.0.mute_for > 0
+            } else {
+                notification_settings.0.mute_for > 0
+            };
+
+            imp.muted_icon.set_visible(is_muted && !chat.is_own_chat());
+
+            let css_class = if is_muted {
                 "unread-count-muted"
             } else {
                 "unread-count-unmuted"
@@ -626,9 +619,10 @@ impl Row {
                 self.update_archive_actions(false, false);
             } else {
                 match item.chat_list_type().0 {
-                    tdlib::enums::ChatList::Main => self.update_archive_actions(true, false),
+                    tdlib::enums::ChatList::Main | tdlib::enums::ChatList::Folder(_) => {
+                        self.update_archive_actions(true, false)
+                    }
                     tdlib::enums::ChatList::Archive => self.update_archive_actions(false, true),
-                    _ => self.update_archive_actions(false, false),
                 }
             }
 

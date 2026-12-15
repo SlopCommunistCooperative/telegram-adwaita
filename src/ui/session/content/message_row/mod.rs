@@ -308,6 +308,10 @@ impl Row {
         if let Some(widget) = content {
             if let Some(bubble) = find_message_bubble(&widget) {
                 bubble.open_reaction_picker();
+            } else if let Some(sticker) = widget.downcast_ref::<ui::MessageSticker>() {
+                sticker.open_reaction_picker();
+            } else if let Some(video_note) = widget.downcast_ref::<ui::MessageVideoNote>() {
+                video_note.open_reaction_picker();
             }
         }
     }
@@ -557,8 +561,18 @@ impl Row {
 
         imp.message.replace(Some(message));
 
-        // Update actions from local/cached state ONLY — never fire TDLib RPCs on scroll!
-        self.update_actions_from_cached();
+        // Only update visual deleted state on hot scroll bind; context-menu actions
+        // are computed on demand in `prepare_context_menu()`.
+        let is_deleted = self
+            .primary_message()
+            .is_some_and(|m| m.is_deleted());
+        if is_deleted {
+            if !self.has_css_class("deleted-message") {
+                self.add_css_class("deleted-message");
+            }
+        } else if self.has_css_class("deleted-message") {
+            self.remove_css_class("deleted-message");
+        }
 
         self.notify("message");
     }
@@ -579,10 +593,9 @@ impl Row {
             .as_ref()
             .and_then(|m| m.downcast_ref::<model::Message>())
         {
-            let is_text_message = matches!(
-                message.content().0,
-                tdlib::enums::MessageContent::MessageText(_)
-            );
+            let is_text_message = message.with_content(|c| {
+                matches!(c, tdlib::enums::MessageContent::MessageText(_))
+            });
 
             is_text_message
                 && message.can_be_edited_cached()
@@ -597,20 +610,20 @@ impl Row {
         self.action_set_enabled("message-row.edit", self.can_edit_message_cached());
 
         if let Some(message) = self.primary_message() {
-            let has_bubble = self
-                .imp()
-                .content
-                .borrow()
-                .as_ref()
-                .and_then(find_message_bubble)
-                .is_some();
+            let can_react_widget = self.imp().content.borrow().as_ref().is_some_and(|c| {
+                find_message_bubble(c).is_some()
+                    || c.is::<ui::MessageSticker>()
+                    || c.is::<ui::MessageVideoNote>()
+            });
             let is_deleted = message.is_deleted();
             if is_deleted {
-                self.add_css_class("deleted-message");
-            } else {
+                if !self.has_css_class("deleted-message") {
+                    self.add_css_class("deleted-message");
+                }
+            } else if self.has_css_class("deleted-message") {
                 self.remove_css_class("deleted-message");
             }
-            self.action_set_enabled("message-row.react", has_bubble && !is_deleted);
+            self.action_set_enabled("message-row.react", can_react_widget && !is_deleted);
             self.action_set_enabled(
                 "message-row.forward",
                 !is_deleted && message.can_be_forwarded_cached(),
@@ -660,54 +673,49 @@ impl Row {
                 _ => message_.is_outgoing(),
             };
 
-            match message_.content().0 {
-                MessageAnimation(_) | MessageVideo(_) => {
-                    self.update_specific_content::<_, ui::MessageVideo>(message_);
-                }
-                MessageVoiceNote(_) => {
-                    self.update_specific_content::<_, ui::MessageVoiceNote>(message_);
-                }
-                MessageVideoNote(_) => {
-                    self.update_specific_content::<_, ui::MessageVideoNote>(message_);
-                }
-                MessageAudio(_) => {
-                    self.update_specific_content::<_, ui::MessageAudio>(message_);
-                }
-                MessagePoll(_) => {
-                    self.update_specific_content::<_, ui::MessagePoll>(message_);
-                }
-                MessageChecklist(_) => {
-                    self.update_specific_content::<_, ui::MessageChecklist>(message_);
-                }
-                MessageContact(_) => {
-                    self.update_specific_content::<_, ui::MessageContact>(message_);
-                }
-                MessageDice(_) => {
-                    self.update_specific_content::<_, ui::MessageDice>(message_);
-                }
+            enum ContentKind {
+                Video,
+                VoiceNote,
+                VideoNote,
+                Audio,
+                Poll,
+                Checklist,
+                Contact,
+                Dice,
+                Sticker,
+                Location,
+                Photo,
+                Document,
+                Venue,
+                Text,
+            }
+            let kind = message_.with_content(|content| match content {
+                MessageAnimation(_) | MessageVideo(_) => ContentKind::Video,
+                MessageVoiceNote(_) => ContentKind::VoiceNote,
+                MessageVideoNote(_) => ContentKind::VideoNote,
+                MessageAudio(_) => ContentKind::Audio,
+                MessagePoll(_) => ContentKind::Poll,
+                MessageChecklist(_) => ContentKind::Checklist,
+                MessageContact(_) => ContentKind::Contact,
+                MessageDice(_) => ContentKind::Dice,
                 MessageAnimatedEmoji(data)
                     if data
                         .animated_emoji
                         .sticker
                         .as_ref()
-                        .map(|s| {
+                        .is_some_and(|s| {
                             matches!(
                                 s.format,
                                 tdlib::enums::StickerFormat::Webp
                                     | tdlib::enums::StickerFormat::Tgs
                                     | tdlib::enums::StickerFormat::Webm
                             )
-                        })
-                        .unwrap_or_default() =>
+                        }) =>
                 {
-                    self.update_specific_content::<_, ui::MessageSticker>(message_);
+                    ContentKind::Sticker
                 }
-                MessageLocation(_) => {
-                    self.update_specific_content::<_, ui::MessageLocation>(message_);
-                }
-                MessagePhoto(_) => {
-                    self.update_specific_content::<_, ui::MessagePhoto>(message_);
-                }
+                MessageLocation(_) => ContentKind::Location,
+                MessagePhoto(_) => ContentKind::Photo,
                 MessageSticker(data)
                     if matches!(
                         data.sticker.format,
@@ -716,15 +724,53 @@ impl Row {
                             | tdlib::enums::StickerFormat::Webm
                     ) =>
                 {
+                    ContentKind::Sticker
+                }
+                MessageDocument(_) => ContentKind::Document,
+                MessageVenue(_) => ContentKind::Venue,
+                _ => ContentKind::Text,
+            });
+            match kind {
+                ContentKind::Video => {
+                    self.update_specific_content::<_, ui::MessageVideo>(message_);
+                }
+                ContentKind::VoiceNote => {
+                    self.update_specific_content::<_, ui::MessageVoiceNote>(message_);
+                }
+                ContentKind::VideoNote => {
+                    self.update_specific_content::<_, ui::MessageVideoNote>(message_);
+                }
+                ContentKind::Audio => {
+                    self.update_specific_content::<_, ui::MessageAudio>(message_);
+                }
+                ContentKind::Poll => {
+                    self.update_specific_content::<_, ui::MessagePoll>(message_);
+                }
+                ContentKind::Checklist => {
+                    self.update_specific_content::<_, ui::MessageChecklist>(message_);
+                }
+                ContentKind::Contact => {
+                    self.update_specific_content::<_, ui::MessageContact>(message_);
+                }
+                ContentKind::Dice => {
+                    self.update_specific_content::<_, ui::MessageDice>(message_);
+                }
+                ContentKind::Sticker => {
                     self.update_specific_content::<_, ui::MessageSticker>(message_);
                 }
-                MessageDocument(_) => {
+                ContentKind::Location => {
+                    self.update_specific_content::<_, ui::MessageLocation>(message_);
+                }
+                ContentKind::Photo => {
+                    self.update_specific_content::<_, ui::MessagePhoto>(message_);
+                }
+                ContentKind::Document => {
                     self.update_specific_content::<_, ui::MessageDocument>(message_);
                 }
-                MessageVenue(_) => {
+                ContentKind::Venue => {
                     self.update_specific_content::<_, ui::MessageVenue>(message_);
                 }
-                _ => {
+                ContentKind::Text => {
                     self.update_specific_content::<_, ui::MessageText>(&message);
                 }
             }
@@ -782,10 +828,13 @@ impl Row {
                 pooled.set_visible(true);
                 pooled.clone()
             } else {
-                let content = B::new(message);
+                // Parent BEFORE `set_message` so HiDPI `scale_factor()` is already known,
+                // preventing double-decoding and sticker cache-key mismatches on first bind.
+                let content = B::new_empty();
                 content.set_hexpand(true);
                 content.set_valign(gtk::Align::Start);
                 content.insert_before(self, gtk::Widget::NONE);
+                content.set_message(message);
                 let upcasted: gtk::Widget = content.upcast();
                 pool.insert(type_id, upcasted.clone());
                 upcasted

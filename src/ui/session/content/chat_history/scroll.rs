@@ -8,9 +8,10 @@ use crate::model;
 use crate::ui;
 use crate::utils;
 
-pub(crate) const BOTTOM_SNAP_THRESHOLD: f64 = 36.0;
+pub(crate) const BOTTOM_SNAP_THRESHOLD: f64 = 48.0;
 const SCROLL_UP_EPSILON: f64 = 0.5;
 const TOP_EDGE_ANCHOR_THRESHOLD: f64 = 2.0;
+const RECENT_SEND_WINDOW_US: i64 = 3_000_000;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScrollGeometry {
@@ -66,6 +67,7 @@ pub(crate) enum ReversedListChangeAction {
     AutoScrollBottom { force_sticky: bool },
 }
 
+#[cfg(test)]
 pub(crate) fn classify_reversed_items_changed(
     rev_pos: u32,
     removed: u32,
@@ -75,11 +77,35 @@ pub(crate) fn classify_reversed_items_changed(
     pinned_at_top_edge: bool,
     outgoing_just_sent: bool,
 ) -> ReversedListChangeAction {
+    classify_reversed_items_changed_with_tail(
+        rev_pos,
+        removed,
+        added,
+        new_len,
+        0,
+        sticky,
+        pinned_at_top_edge,
+        outgoing_just_sent,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn classify_reversed_items_changed_with_tail(
+    rev_pos: u32,
+    removed: u32,
+    added: u32,
+    new_len: u32,
+    trailing_sponsored_count: u32,
+    sticky: bool,
+    pinned_at_top_edge: bool,
+    outgoing_just_sent: bool,
+) -> ReversedListChangeAction {
     if added == 0 || new_len == 0 {
         return ReversedListChangeAction::None;
     }
 
-    if rev_pos + added == new_len && (sticky || outgoing_just_sent) {
+    let bottom_edge = new_len.saturating_sub(trailing_sponsored_count);
+    if rev_pos + added >= bottom_edge && (sticky || outgoing_just_sent) {
         return ReversedListChangeAction::AutoScrollBottom {
             force_sticky: outgoing_just_sent,
         };
@@ -92,17 +118,17 @@ pub(crate) fn classify_reversed_items_changed(
     ReversedListChangeAction::None
 }
 
-fn is_outgoing_just_sent(item: Option<&glib::Object>) -> bool {
+fn is_outgoing_just_sent(item: Option<&glib::Object>, within_recent_send: bool) -> bool {
     let Some(item) = item.and_then(|o| o.downcast_ref::<model::ChatHistoryItem>()) else {
         return false;
     };
     match item.type_() {
         model::ChatHistoryItemType::Message(msg) => {
-            msg.is_outgoing() && msg.sending_state().is_some()
+            msg.is_outgoing() && (msg.sending_state().is_some() || within_recent_send)
         }
         model::ChatHistoryItemType::Album(msgs) => msgs
             .last()
-            .is_some_and(|msg| msg.is_outgoing() && msg.sending_state().is_some()),
+            .is_some_and(|msg| msg.is_outgoing() && (msg.sending_state().is_some() || within_recent_send)),
         model::ChatHistoryItemType::DayDivider(_) => false,
     }
 }
@@ -124,6 +150,12 @@ impl super::ChatHistory {
                 let prev_val = imp.last_scroll_value.replace(val);
 
                 if imp.is_loading_messages.get() {
+                    return;
+                }
+
+                // While actively settling a send / scroll-down across GTK layout frames,
+                // do not let intermediate GtkListView anchor shifts flip sticky = false.
+                if imp.bottom_settle_frames.get() > 0 {
                     return;
                 }
 
@@ -183,9 +215,31 @@ impl super::ChatHistory {
                 let new_upper = adj.upper();
                 imp.last_upper.set(new_upper);
 
-                if obj.sticky() || imp.is_auto_scrolling.get() {
+                if obj.sticky()
+                    || imp.is_auto_scrolling.get()
+                    || imp.bottom_settle_frames.get() > 0
+                {
                     let target = (new_upper - adj.page_size()).max(0.0);
                     adj.set_value(target);
+                    imp.last_scroll_value.set(adj.value());
+                }
+            }
+        ));
+
+        // When ChatActionBar shrinks (reply bar dismissed, multiline collapsed, recording finished)
+        // or the window resizes, `page_size` grows while `upper` stays unchanged; keep bottom pinned!
+        adj.connect_page_size_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |adj| {
+                let imp = obj.imp();
+                if obj.sticky()
+                    || imp.is_auto_scrolling.get()
+                    || imp.bottom_settle_frames.get() > 0
+                {
+                    let target = (adj.upper() - adj.page_size()).max(0.0);
+                    adj.set_value(target);
+                    imp.last_scroll_value.set(adj.value());
                 }
             }
         ));
@@ -206,6 +260,13 @@ impl super::ChatHistory {
                 }
 
                 let new_len = reversed.n_items();
+                let history_len = imp
+                    .model
+                    .borrow()
+                    .as_ref()
+                    .map(|m| m.n_items())
+                    .unwrap_or(new_len);
+                let trailing_sponsored = new_len.saturating_sub(history_len);
                 let pinned_at_top = imp.list_view.vadjustment().is_some_and(|adj| {
                     ScrollGeometry {
                         value: adj.value(),
@@ -214,15 +275,23 @@ impl super::ChatHistory {
                     }
                     .is_pinned_at_top_edge()
                 });
+                let within_recent_send = imp.last_send_at_us.get() > 0
+                    && glib::monotonic_time().saturating_sub(imp.last_send_at_us.get())
+                        < RECENT_SEND_WINDOW_US;
+                let bottom_edge = new_len.saturating_sub(trailing_sponsored);
                 let outgoing_just_sent = added > 0
-                    && rev_pos + added == new_len
-                    && is_outgoing_just_sent(reversed.item(rev_pos + added - 1).as_ref());
+                    && rev_pos + added >= bottom_edge
+                    && is_outgoing_just_sent(
+                        reversed.item(rev_pos + added - 1).as_ref(),
+                        within_recent_send,
+                    );
 
-                match classify_reversed_items_changed(
+                match classify_reversed_items_changed_with_tail(
                     rev_pos,
                     removed,
                     added,
                     new_len,
+                    trailing_sponsored,
                     obj.sticky(),
                     pinned_at_top,
                     outgoing_just_sent,
@@ -235,16 +304,7 @@ impl super::ChatHistory {
                         if force_sticky {
                             obj.set_sticky(true);
                         }
-                        obj.scroll_down();
-                        glib::idle_add_local_once(clone!(
-                            #[weak]
-                            obj,
-                            move || {
-                                if obj.imp().history_generation.get() == gen && obj.sticky() {
-                                    obj.scroll_down();
-                                }
-                            }
-                        ));
+                        obj.schedule_bottom_settle(if force_sticky { 8 } else { 5 });
                     }
                     ReversedListChangeAction::None => {}
                 }
@@ -317,10 +377,38 @@ impl super::ChatHistory {
         ));
     }
 
-    pub(super) fn scroll_down(&self) {
+    pub(crate) fn scroll_to_bottom_on_send(&self) {
         let imp = self.imp();
+        imp.last_send_at_us.set(glib::monotonic_time());
+        let needs_reload = self
+            .chat()
+            .and_then(|chat| chat.last_message().map(|m| m.id()))
+            .is_some_and(|newest_id| {
+                imp.model
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|model| model.find_position_by_message_id(newest_id).is_none())
+            });
+        if needs_reload {
+            if let Some(chat) = self.chat() {
+                self.load_history_for_chat(&chat, imp.active_topic_id.get());
+                return;
+            }
+        }
+        self.set_sticky(true);
+        self.schedule_bottom_settle(10);
+    }
 
+    pub(super) fn scroll_down(&self) {
+        self.set_sticky(true);
+        self.schedule_bottom_settle(6);
+    }
+
+    fn schedule_bottom_settle(&self, frames: u8) {
+        let imp = self.imp();
         imp.is_auto_scrolling.set(true);
+        imp.bottom_settle_frames
+            .set(imp.bottom_settle_frames.get().max(frames));
 
         if let Some(model) = imp.list_view.model() {
             let n = model.n_items();
@@ -330,14 +418,51 @@ impl super::ChatHistory {
             }
         }
 
-        if let Some(adj) = imp.list_view.vadjustment() {
-            let target = (adj.upper() - adj.page_size()).max(0.0);
-            adj.set_value(target);
-            if adj.value() + adj.page_size() >= adj.upper() - BOTTOM_SNAP_THRESHOLD {
-                imp.is_auto_scrolling.set(false);
-                self.set_sticky(true);
-            }
+        if imp.bottom_settle_tick.borrow().is_some() {
+            return;
         }
+
+        let gen = imp.history_generation.get();
+        let tick_id = imp.list_view.add_tick_callback(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |list_view, _| {
+                let imp = obj.imp();
+                if imp.history_generation.get() != gen {
+                    imp.bottom_settle_frames.set(0);
+                    imp.is_auto_scrolling.set(false);
+                    imp.bottom_settle_tick.replace(None);
+                    return glib::ControlFlow::Break;
+                }
+
+                let remaining = imp.bottom_settle_frames.get();
+                if let Some(model) = list_view.model() {
+                    let n = model.n_items();
+                    if n > 0 && remaining >= 4 {
+                        list_view.scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
+                    }
+                }
+                if let Some(adj) = list_view.vadjustment() {
+                    let target = (adj.upper() - adj.page_size()).max(0.0);
+                    adj.set_value(target);
+                    imp.last_scroll_value.set(adj.value());
+                }
+
+                if remaining <= 1 {
+                    imp.bottom_settle_frames.set(0);
+                    imp.is_auto_scrolling.set(false);
+                    imp.bottom_settle_tick.replace(None);
+                    obj.set_sticky(true);
+                    glib::ControlFlow::Break
+                } else {
+                    imp.bottom_settle_frames.set(remaining - 1);
+                    glib::ControlFlow::Continue
+                }
+            }
+        ));
+        imp.bottom_settle_tick.replace(Some(tick_id));
     }
 }
 

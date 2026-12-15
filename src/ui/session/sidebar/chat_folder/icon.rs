@@ -23,6 +23,8 @@ mod imp {
         pub(super) unread_label_height: Cell<i32>,
         #[property(get, set)]
         pub(super) chat_list: glib::WeakRef<model::ChatList>,
+        #[property(get, set = Self::set_active, explicit_notify)]
+        pub(super) active: Cell<bool>,
         #[template_child]
         pub(super) icon: TemplateChild<gtk::Image>,
         #[template_child]
@@ -66,64 +68,67 @@ mod imp {
             let obj = &*self.obj();
 
             let chat_list_expr = Self::Type::this_expression("chat-list");
+            let active_expr = Self::Type::this_expression("active");
             let unread_count_expr =
                 chat_list_expr.chain_property::<model::ChatList>("unread-chat-count");
+            let unread_total_expr =
+                chat_list_expr.chain_property::<model::ChatList>("unread-total-chat-count");
+            let has_unmuted_expr =
+                chat_list_expr.chain_property::<model::ChatList>("has-unmuted-unread");
 
             gtk::ClosureExpression::new::<String>(
                 [
                     &chat_list_expr.chain_property::<model::ChatList>("list-type"),
                     &chat_list_expr.chain_property::<model::ChatList>("icon"),
+                    &active_expr,
                 ],
                 closure!(
                     |_: Self::Type,
                      list_type: Option<model::BoxedChatListType>,
-                     icon: Option<&str>| {
-                        use tdlib::enums::ChatList;
-
-                        match list_type.map(|t| t.0) {
-                            Some(ChatList::Main) => "all-chats-symbolic",
-                            Some(ChatList::Archive) | None => "",
-                            Some(_) => match icon.unwrap_or_default() {
-                                "Airplane" => "airplane-mode-symbolic",
-                                "All" => "all-chats-symbolic",
-                                // "Book" => "",
-                                // "Bots" => "",
-                                // "Cat" => "",
-                                // "Channels" => "",
-                                // "Crown" => "",
-                                "Custom" => "folder-symbolic",
-                                // "Favorite" => "",
-                                // "Flower" => "",
-                                "Game" => "applications-games-symbolic",
-                                // "Groups" => "",
-                                "Home" => "user-home-symbolic",
-                                // "Light" => "",
-                                // "Like" => "",
-                                "Love" => "emote-love-symbolic",
-                                // "Mask" => "",
-                                // "Money" => "",
-                                // "Note" => "",
-                                // "Palette" => "",
-                                // "Party" => "",
-                                // "Private" => "",
-                                // "Setup" => "",
-                                // "Sport" => "",
-                                // "Study" => "",
-                                // "Trade" => "",
-                                "Travel" => "emoji-travel-symbolic",
-                                // "Unmuted" => "",
-                                "Unread" => "mail-unread-symbolic",
-                                // "Work" => "",
-                                _ => "folder-symbolic",
-                            },
-                        }
+                     icon: Option<&str>,
+                     active: bool| {
+                        crate::ui::icons::chat_list_icon_name(
+                            list_type.as_ref().map(|t| &t.0),
+                            icon,
+                            active,
+                        )
                     }
                 ),
             )
             .bind(&self.icon.get(), "icon-name", Some(obj));
 
-            unread_count_expr.bind(&self.unread_label.get(), "visible", Some(obj));
-            unread_count_expr.bind(&self.unread_label.get(), "label", Some(obj));
+            gtk::ClosureExpression::new::<bool>(
+                [&unread_count_expr, &unread_total_expr],
+                closure!(|_: Self::Type, effective: i32, total: i32| {
+                    effective.max(total) > 0
+                }),
+            )
+            .bind(&self.unread_label.get(), "visible", Some(obj));
+
+            gtk::ClosureExpression::new::<String>(
+                [&unread_count_expr, &unread_total_expr, &has_unmuted_expr],
+                closure!(
+                    |_: Self::Type, effective: i32, total: i32, has_unmuted: bool| {
+                        let display = if has_unmuted && effective > 0 {
+                            effective
+                        } else {
+                            total
+                        };
+                        utils::format_compact_count(display)
+                    }
+                ),
+            )
+            .bind(&self.unread_label.get(), "label", Some(obj));
+
+            has_unmuted_expr
+                .chain_closure::<Vec<String>>(closure!(|_: Self::Type, has_unmuted: bool| {
+                    if has_unmuted {
+                        vec!["unread-label".to_string()]
+                    } else {
+                        vec!["unread-label".to_string(), "unread-label-muted".to_string()]
+                    }
+                }))
+                .bind(&self.unread_label.get(), "css-classes", Some(obj));
         }
 
         fn dispose(&self) {
@@ -180,11 +185,7 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let obj = &*self.obj();
 
-            if obj
-                .chat_list()
-                .filter(|chat_list| chat_list.unread_chat_count() > 0)
-                .is_none()
-            {
+            if !self.unread_label.is_visible() {
                 obj.snapshot_child(&*self.icon, snapshot);
                 return;
             }
@@ -198,6 +199,21 @@ mod imp {
             snapshot.pop();
 
             obj.snapshot_child(&*self.unread_label, snapshot);
+        }
+    }
+
+    impl Icon {
+        fn set_active(&self, active: bool) {
+            if self.active.get() == active {
+                return;
+            }
+            self.active.set(active);
+            if active {
+                self.icon.add_css_class("active");
+            } else {
+                self.icon.remove_css_class("active");
+            }
+            self.obj().notify_active();
         }
     }
 }

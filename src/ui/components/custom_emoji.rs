@@ -83,6 +83,8 @@ impl<V> CustomEmojiCacheState<V> {
 thread_local! {
     static CUSTOM_EMOJI_CACHE: RefCell<CustomEmojiCacheState> =
         RefCell::new(CustomEmojiCacheState::default());
+    static EMOJI_REACTION_CACHE: RefCell<HashMap<String, tdlib::types::Sticker>> =
+        RefCell::new(HashMap::new());
 }
 
 fn is_raster_thumbnail(format: &tdlib::enums::ThumbnailFormat) -> bool {
@@ -426,7 +428,7 @@ mod icon_imp {
         type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
-            klass.set_layout_manager_type::<gtk::BinLayout>();
+            klass.set_css_name("customemojiicon");
         }
     }
 
@@ -464,6 +466,21 @@ mod icon_imp {
     }
 
     impl WidgetImpl for CustomEmojiIcon {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::ConstantSize
+        }
+
+        fn measure(&self, _orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            let s = self.size.get().max(12);
+            (s, s, -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(child) = self.child.borrow().as_ref() {
+                child.allocate(width, height, baseline, None);
+            }
+        }
+
         fn map(&self) {
             self.parent_map();
             if crate::application::autoplay_animations() {
@@ -539,8 +556,78 @@ impl CustomEmojiIcon {
         self.clear_tgs();
         imp.custom_emoji_id.set(0);
         imp.fallback_emoji.replace(String::new());
-        self.remove_css_class("needs-repainting");
-        self.set_child(None);
+        if self.has_css_class("needs-repainting") {
+            self.remove_css_class("needs-repainting");
+        }
+        // Keep the existing inner Picture/Label alive for zero-churn pooling across binds.
+        if let Some(child) = imp.child.borrow().as_ref() {
+            if let Some(pic) = child.downcast_ref::<gtk::Picture>() {
+                pic.set_paintable(gdk::Paintable::NONE);
+            } else if let Some(lbl) = child.downcast_ref::<gtk::Label>() {
+                lbl.set_text("");
+            }
+        }
+    }
+
+    /// Displays a plain Unicode emoji fallback directly at this icon's configured pixel size.
+    pub(crate) fn set_fallback_text(&self, text: &str) {
+        let imp = self.imp();
+        self.clear_tgs();
+        imp.load_generation
+            .set(imp.load_generation.get().wrapping_add(1));
+        imp.custom_emoji_id.set(0);
+        imp.fallback_emoji.replace(text.to_string());
+        if self.has_css_class("needs-repainting") {
+            self.remove_css_class("needs-repainting");
+        }
+        self.show_emoji_text(text);
+        self.set_tooltip_text(if text.is_empty() { None } else { Some(text) });
+    }
+
+    /// Displays an authentic Telegram emoji reaction sticker via TDLib `get_emoji_reaction`,
+    /// falling back immediately to a properly sized Unicode emoji while loading.
+    pub(crate) fn set_emoji_reaction(&self, emoji: &str, session: &model::ClientStateSession) {
+        if let Some(cached) = EMOJI_REACTION_CACHE.with(|c| c.borrow().get(emoji).cloned()) {
+            self.set_sticker(cached, session);
+            return;
+        }
+
+        let imp = self.imp();
+        self.clear_tgs();
+        imp.custom_emoji_id.set(0);
+        imp.fallback_emoji.replace(emoji.to_string());
+        if self.has_css_class("needs-repainting") {
+            self.remove_css_class("needs-repainting");
+        }
+        let gen = imp.load_generation.get().wrapping_add(1);
+        imp.load_generation.set(gen);
+
+        self.show_emoji_text(emoji);
+        self.set_tooltip_text(Some(emoji));
+
+        let emoji_owned = emoji.to_string();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                match session.get_emoji_reaction(emoji_owned.clone()).await {
+                    Ok(reaction) => {
+                        let sticker = reaction.static_icon;
+                        EMOJI_REACTION_CACHE.with(|c| {
+                            c.borrow_mut().insert(emoji_owned, sticker.clone());
+                        });
+                        if obj.imp().load_generation.get() == gen {
+                            obj.set_sticker(sticker, &session);
+                        }
+                    }
+                    Err(e) => {
+                        log::debug!("get_emoji_reaction({emoji_owned}) failed: {e:?}");
+                    }
+                }
+            }
+        ));
     }
 
     #[allow(dead_code)]
@@ -871,7 +958,7 @@ mod badge_imp {
         type ParentType = gtk::Widget;
 
         fn class_init(klass: &mut Self::Class) {
-            klass.set_layout_manager_type::<gtk::BinLayout>();
+            klass.set_css_name("customemojiicon");
         }
     }
 

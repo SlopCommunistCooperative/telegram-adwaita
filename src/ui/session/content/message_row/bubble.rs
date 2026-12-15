@@ -159,9 +159,12 @@ impl MessageBubble {
             false
         };
 
-        if message.is_outgoing() && !is_channel {
-            self.add_css_class("outgoing");
-        } else {
+        let outgoing = message.is_outgoing() && !is_channel;
+        if outgoing {
+            if !self.has_css_class("outgoing") {
+                self.add_css_class("outgoing");
+            }
+        } else if self.has_css_class("outgoing") {
             self.remove_css_class("outgoing");
         }
 
@@ -209,7 +212,9 @@ impl MessageBubble {
             reply.set_visible(true);
             imp.message_reply_bin.set_visible(true);
 
-            self.add_css_class("with-reply");
+            if !self.has_css_class("with-reply") {
+                self.add_css_class("with-reply");
+            }
         } else {
             if let Some(reply) = imp.reply_widget.borrow().as_ref() {
                 reply.bind_message(None);
@@ -217,7 +222,9 @@ impl MessageBubble {
             }
             imp.message_reply_bin.set_visible(false);
 
-            self.remove_css_class("with-reply");
+            if self.has_css_class("with-reply") {
+                self.remove_css_class("with-reply");
+            }
         }
 
         // Show sender label, if needed
@@ -454,14 +461,22 @@ impl MessageBubble {
 
         if is_empty {
             imp.message_label.set_label(String::new());
-            imp.message_label.set_visible(false);
+            if imp.message_label.is_visible() {
+                imp.message_label.set_visible(false);
+            }
 
-            self.remove_css_class("with-label");
+            if self.has_css_class("with-label") {
+                self.remove_css_class("with-label");
+            }
         } else {
             imp.message_label.set_label(label);
-            imp.message_label.set_visible(true);
+            if !imp.message_label.is_visible() {
+                imp.message_label.set_visible(true);
+            }
 
-            self.add_css_class("with-label");
+            if !self.has_css_class("with-label") {
+                self.add_css_class("with-label");
+            }
         }
 
         self.update_indicators_position(is_empty);
@@ -478,14 +493,18 @@ impl MessageBubble {
     fn update_sender_color(&self, sender_id: Option<i64>) {
         let imp = self.imp();
 
-        if let Some(old_class) = imp.sender_color_class.take() {
-            imp.sender_label.remove_css_class(&old_class);
-        }
-
         let color_class = SENDER_COLOR_CLASSES[sender_id
             .map(|id| id as usize)
             .unwrap_or_else(|| hash_label(&imp.sender_label.label()) as usize)
             % SENDER_COLOR_CLASSES.len()];
+
+        if imp.sender_color_class.borrow().as_deref() == Some(color_class) {
+            return;
+        }
+
+        if let Some(old_class) = imp.sender_color_class.take() {
+            imp.sender_label.remove_css_class(&old_class);
+        }
 
         imp.sender_label.add_css_class(color_class);
         imp.sender_color_class.replace(Some(color_class.into()));

@@ -290,14 +290,21 @@ impl ChatActionBar {
             let result = chat
                 .send_message(target_topic_id.clone(), target_reply_to, message)
                 .await;
-            if let Err(e) = result {
-                log::warn!("Error sending a message: {:?}", e);
-            }
+            let sent_ok = match result {
+                Ok(_) => true,
+                Err(e) => {
+                    log::warn!("Error sending a message: {:?}", e);
+                    false
+                }
+            };
 
             if self.chat().map(|c| c.id()) == Some(target_chat_id)
                 && *self.imp().topic_id.borrow() == target_topic_id
             {
                 self.reset();
+                if sent_ok {
+                    self.emit_message_sent();
+                }
             }
         }
     }

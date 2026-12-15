@@ -453,9 +453,33 @@ impl MessageAudio {
 
         let minithumb = minithumbnail
             .as_ref()
-            .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
+            .and_then(|m| texture_cache::get_cached_minithumbnail(&m.data));
         if let Some(pic) = imp.cover_picture.borrow().as_ref() {
             pic.set_paintable(minithumb.as_ref());
+        }
+        if minithumb.is_none() {
+            if let Some(mini) = minithumbnail {
+                if !mini.data.is_empty() {
+                    utils::spawn(clone!(
+                        #[weak(rename_to = obj)]
+                        self,
+                        async move {
+                            if let Some(tex) =
+                                texture_cache::load_minithumbnail_async(mini.data).await
+                            {
+                                let imp = obj.imp();
+                                if imp.cover_generation.get() == cover_gen {
+                                    if let Some(pic) = imp.cover_picture.borrow().as_ref() {
+                                        if pic.paintable().is_none() {
+                                            pic.set_paintable(Some(&tex));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    ));
+                }
+            }
         }
 
         let Some(thumb) = thumbnail else {

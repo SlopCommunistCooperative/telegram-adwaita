@@ -58,10 +58,16 @@ mod imp {
         pub(super) unread_message_total: Cell<i32>,
         pub(super) unread_message_unmuted: Cell<i32>,
         pub(super) include_muted: Cell<bool>,
+        pub(super) is_fetching: Cell<bool>,
+        pub(super) all_loaded: Cell<bool>,
         pub(super) settings: OnceCell<gio::Settings>,
         pub(super) settings_handler: RefCell<Option<glib::SignalHandlerId>>,
         #[property(get)]
         pub(super) unread_chat_count: Cell<i32>,
+        #[property(get)]
+        pub(super) unread_total_chat_count: Cell<i32>,
+        #[property(get)]
+        pub(super) has_unmuted_unread: Cell<bool>,
         #[property(get)]
         pub(super) unread_message_count: Cell<i32>,
     }
@@ -181,25 +187,59 @@ impl ChatList {
     }
 
     pub(crate) fn fetch(&self) {
-        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-            let Some(session) = obj.session() else {
-                return;
-            };
-            let client_id = session.client_id();
-            if client_id == 0 || session.client().is_none() {
-                return;
-            }
-            let result = tdlib::functions::load_chats(Some(obj.list_type().0), 20, client_id).await;
+        let imp = self.imp();
+        if imp.is_fetching.get() || imp.all_loaded.get() {
+            return;
+        }
+        imp.is_fetching.set(true);
 
-            if let Err(err) = result {
-                // Error 404 means that all chats have been loaded
-                if err.code != 404 {
-                    log::error!("Received an error for LoadChats: {}", err.code);
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                loop {
+                    let Some(session) = obj.session() else {
+                        obj.imp().is_fetching.set(false);
+                        return;
+                    };
+                    let client_id = session.client_id();
+                    if client_id == 0 || session.client().is_none() {
+                        obj.imp().is_fetching.set(false);
+                        return;
+                    }
+                    match tdlib::functions::load_chats(Some(obj.list_type().0), 50, client_id).await
+                    {
+                        Ok(()) => continue,
+                        Err(err) => {
+                            // Error 404 means that all chats in this chat list have been loaded.
+                            if err.code == 404 {
+                                obj.imp().all_loaded.set(true);
+                            } else {
+                                log::warn!(
+                                    "Received an error for LoadChats ({:?}): {} {}",
+                                    obj.list_type().0,
+                                    err.code,
+                                    err.message
+                                );
+                            }
+                            obj.imp().is_fetching.set(false);
+                            return;
+                        }
+                    }
                 }
-            } else {
-                obj.fetch();
             }
-        }));
+        ));
+    }
+
+    pub(crate) fn ensure_loaded(&self) {
+        if !self.imp().all_loaded.get() {
+            self.fetch();
+        }
+    }
+
+    pub(crate) fn reset_and_fetch(&self) {
+        self.imp().all_loaded.set(false);
+        self.fetch();
     }
 
     pub(crate) fn update_chat_position(
@@ -287,11 +327,23 @@ impl ChatList {
     fn refresh_effective_unread_counts(&self) {
         let imp = self.imp();
         let include_muted = imp.include_muted.get();
-        let effective_chats =
-            effective_unread_count(include_muted, imp.unread_total.get(), imp.unread_unmuted.get());
+        let total_chats = imp.unread_total.get();
+        let unmuted_chats = imp.unread_unmuted.get();
+        let effective_chats = effective_unread_count(include_muted, total_chats, unmuted_chats);
         if imp.unread_chat_count.get() != effective_chats {
             imp.unread_chat_count.set(effective_chats);
             self.notify_unread_chat_count();
+        }
+
+        if imp.unread_total_chat_count.get() != total_chats {
+            imp.unread_total_chat_count.set(total_chats);
+            self.notify_unread_total_chat_count();
+        }
+
+        let has_unmuted = unmuted_chats > 0;
+        if imp.has_unmuted_unread.get() != has_unmuted {
+            imp.has_unmuted_unread.set(has_unmuted);
+            self.notify_has_unmuted_unread();
         }
 
         let effective_messages = effective_unread_count(

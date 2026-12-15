@@ -847,6 +847,14 @@ fn run_gstreamer_worker(
     sender.send_blocking(WorkerMessage::Done).ok();
 }
 
+struct FirstFrameCallback(Box<dyn Fn(&gdk::Texture)>);
+
+impl std::fmt::Debug for FirstFrameCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FirstFrameCallback(..)")
+    }
+}
+
 mod imp {
     use std::sync::OnceLock;
 
@@ -869,6 +877,7 @@ mod imp {
         pub(super) frames: RefCell<Option<async_channel::Receiver<WorkerMessage>>>,
         pub(super) generation: Cell<u64>,
         pub(super) failed: Cell<bool>,
+        pub(super) first_frame_cb: RefCell<Option<FirstFrameCallback>>,
     }
 
     #[glib::object_subclass]
@@ -889,6 +898,8 @@ mod imp {
             self.parent_constructed();
 
             let picture = gtk::Picture::new();
+            picture.set_can_shrink(true);
+            picture.set_content_fit(gtk::ContentFit::Contain);
             self.obj().set_child(Some(&picture));
             self.picture.set(picture).unwrap();
         }
@@ -942,6 +953,26 @@ impl WebmAnimation {
             .property("path", path)
             .property("looped", looped)
             .build()
+    }
+
+    /// Sets an initial thumbnail/frame-0 paintable so mounting `WebmAnimation` never flashes blank.
+    pub(crate) fn set_initial_paintable(&self, paintable: Option<&impl IsA<gdk::Paintable>>) {
+        if let Some(picture) = self.imp().picture.get() {
+            picture.set_paintable(paintable);
+        }
+    }
+
+    /// Registers a one-shot callback fired when frame 0 finishes decoding so callers can cache it.
+    pub(crate) fn set_first_frame_callback<F: Fn(&gdk::Texture) + 'static>(&self, cb: F) {
+        self.imp()
+            .first_frame_cb
+            .replace(Some(FirstFrameCallback(Box::new(cb))));
+    }
+
+    /// Stops the background decoder thread immediately without blocking the GTK main thread.
+    pub(crate) fn stop(&self) {
+        self.set_is_playing(false);
+        self.stop_worker();
     }
 
     /// Restarts the animation from the beginning.
@@ -1040,6 +1071,9 @@ impl WebmAnimation {
                         );
                         if let Some(picture) = obj.imp().picture.get() {
                             picture.set_paintable(Some(&texture));
+                        }
+                        if let Some(cb) = obj.imp().first_frame_cb.take() {
+                            (cb.0)(texture.upcast_ref());
                         }
                     }
                     WorkerMessage::Done => {

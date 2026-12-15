@@ -553,7 +553,7 @@ impl ChatInfoWindow {
         if let Some(v) = verification {
             if v.is_verified {
                 badges_box.append(&build_badge(
-                    "emblem-ok-symbolic",
+                    "tg-circle-check-filled-symbolic",
                     &gettext("Verified"),
                     "accent",
                     &gettext("Verified by Telegram"),

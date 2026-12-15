@@ -35,6 +35,7 @@ use self::utils::ApplicationOptions;
 
 fn main() -> glib::ExitCode {
     ensure_uninstalled_gsettings_schema_dir();
+    ui::emoji_font::register_bundled_emoji_font();
 
     let app = setup_cli(Application::default());
 

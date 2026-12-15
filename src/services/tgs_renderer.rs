@@ -29,8 +29,8 @@ const MAX_RENDER_DIMENSION: u32 = 512;
 const ANIMATION_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
 
 /// Dedicated memory budget for frame-0 textures so static/resting frames are
-/// never evicted by mid-loop animation frames (12 MiB).
-const FIRST_FRAME_CACHE_MAX_BYTES: usize = 12 * 1024 * 1024;
+/// never evicted by mid-loop animation frames (48 MiB).
+const FIRST_FRAME_CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
 
 /// Memory budget for intermediate animated frame textures (36 MiB).
 const ANIM_FRAME_CACHE_MAX_BYTES: usize = 36 * 1024 * 1024;

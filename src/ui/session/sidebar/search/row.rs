@@ -97,13 +97,20 @@ impl Row {
             })
             .unwrap_or_default()
         {
-            imp.list_item.get().unwrap().set_activatable(true);
+            if let Some(list_item) = imp.list_item.get() {
+                list_item.set_activatable(true);
+                list_item.set_focusable(true);
+            }
             self.update_or_create_item_row(item);
         } else if let Some(section) = item
             .as_ref()
             .and_then(|i| i.downcast_ref::<ui::SidebarSearchSection>())
         {
-            imp.list_item.get().unwrap().set_activatable(false);
+            if let Some(list_item) = imp.list_item.get() {
+                list_item.set_activatable(false);
+                list_item.set_selectable(false);
+                list_item.set_focusable(false);
+            }
             self.update_or_create_section_row(section.section_type());
         } else {
             if let Some(child) = imp.child.take() {

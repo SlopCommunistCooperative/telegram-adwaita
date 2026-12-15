@@ -4,17 +4,44 @@ using Adw 1;
 menu primary_menu {
   section {
     item {
+      label: _("_My Profile");
+      action: "session.show-profile";
+    }
+
+    item {
+      label: _("_Saved Messages");
+      action: "session.open-saved-messages";
+    }
+
+    item {
       label: _("_Contacts");
       action: "session.show-contacts";
+    }
+
+    item {
+      label: _("_Archived Chats");
+      action: "sidebar.show-archived-chats";
+    }
+
+    item {
+      label: _("Switch _Account");
+      action: "sidebar.show-sessions";
     }
   }
 
   section {
     item {
-      label: _("_Preferences");
+      label: _("_Settings");
       action: "session.show-preferences";
     }
 
+    item {
+      label: _("Chat _Folders");
+      action: "session.show-folders-preferences";
+    }
+  }
+
+  section {
     item {
       label: _("_Keyboard Shortcuts");
       action: "win.show-help-overlay";
@@ -42,10 +69,14 @@ template $PaplSidebar : Widget {
           Button {
             action-name: "sidebar.start-search";
             icon-name: "system-search-symbolic";
+            tooltip-text: _("Search Chats (Ctrl+Shift+F)");
+            focus-on-click: false;
           }
 
           Button {
-            action-name: "sidebar.show-sessions";
+            action-name: "session.show-preferences";
+            tooltip-text: _("My Profile & Settings");
+            focus-on-click: false;
 
             styles [
               "image-button",
@@ -114,7 +145,8 @@ template $PaplSidebar : Widget {
                     }
 
                     Label archive_unread_label {
-                      label: "6";
+                      label: "";
+                      visible: false;
                       valign: center;
 
                       styles [
@@ -140,6 +172,8 @@ template $PaplSidebar : Widget {
           MenuButton {
             icon-name: "open-menu-symbolic";
             menu-model: primary_menu;
+            tooltip-text: _("Main Menu");
+            focus-on-click: false;
           }
         }
 

@@ -337,7 +337,7 @@ impl MessagePoll {
                 progress_bar.set_visible(show_results);
 
                 if is_correct {
-                    status_icon.set_icon_name(Some("emblem-ok-symbolic"));
+                    status_icon.set_icon_name(Some("tg-circle-check-filled-symbolic"));
                     status_icon.set_visible(true);
                 } else if is_wrong {
                     status_icon.set_icon_name(Some("window-close-symbolic"));

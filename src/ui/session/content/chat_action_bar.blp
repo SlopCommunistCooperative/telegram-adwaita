@@ -47,8 +47,9 @@ template $PaplChatActionBar  {
       Button {
         styles ["circular"]
 
+        focus-on-click: false;
         action-name: "chat-action-bar.cancel-action";
-        icon-name: "big-x";
+        icon-name: "big-x-symbolic";
       }
     };
   }
@@ -62,24 +63,35 @@ template $PaplChatActionBar  {
           Button select_file_button {
             styles ["circular"]
 
+            focus-on-click: false;
             valign: end;
             action-name: "chat-action-bar.select-file";
-            icon-name: "mail-attachment-symbolic";
+            icon-name: "tg-paperclip-symbolic";
           }
 
           MenuButton bot_commands_button {
-            styles ["circular"]
+            styles ["circular", "bot-commands-button"]
 
+            focus-on-click: false;
+            always-show-arrow: false;
             valign: end;
             visible: false;
-            label: "/";
             tooltip-text: _("Bot Commands");
             direction: up;
+
+            child: Label {
+              label: "/";
+              halign: center;
+              valign: center;
+
+              styles ["heading", "bot-commands-slash"]
+            };
           }
 
           Button bot_web_app_button {
             styles ["pill"]
 
+            focus-on-click: false;
             valign: end;
             visible: false;
           }
@@ -93,6 +105,7 @@ template $PaplChatActionBar  {
           ToggleButton keyboard_toggle_button {
             styles ["circular", "flat"]
 
+            focus-on-click: false;
             valign: end;
             visible: false;
             icon-name: "input-keyboard-symbolic";
@@ -102,6 +115,7 @@ template $PaplChatActionBar  {
           Button send_message_button {
             styles ["circular", "suggested-action"]
 
+            focus-on-click: false;
             valign: end;
             action-name: "chat-action-bar.send-message";
             icon-name: "go-up-symbolic";
@@ -110,10 +124,11 @@ template $PaplChatActionBar  {
           Button record_voice_button {
             styles ["circular", "suggested-action"]
 
+            focus-on-click: false;
             valign: end;
             visible: false;
             action-name: "chat-action-bar.start-voice-recording";
-            icon-name: "audio-input-microphone-symbolic";
+            icon-name: "tg-microphone-symbolic";
             tooltip-text: _("Record Voice Message");
           }
         };

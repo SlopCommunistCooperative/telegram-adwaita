@@ -2,23 +2,25 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use adw::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
 use glib::Properties;
 use gtk::glib;
-use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
 use crate::model;
 use crate::ui;
 use crate::utils;
 
+const CHIP_ICON_SIZE: i32 = 18;
+const PICKER_ICON_SIZE: i32 = 24;
+const QUICK_STRIP_MAX: usize = 7;
+
 #[derive(Debug)]
 struct ReactionChip {
-    container: gtk::FlowBoxChild,
     button: gtk::Button,
-    emoji_label: gtk::Label,
-    custom_icon: ui::CustomEmojiIcon,
+    icon: ui::CustomEmojiIcon,
     count_label: gtk::Label,
     reaction_type: RefCell<Option<tdlib::enums::ReactionType>>,
     is_chosen: Cell<bool>,
@@ -34,15 +36,19 @@ mod imp {
         pub(super) always_show_add: Cell<bool>,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) interaction_handler: RefCell<Option<glib::SignalHandlerId>>,
-        pub(super) flow_box: RefCell<Option<gtk::FlowBox>>,
+        pub(super) wrap_box: RefCell<Option<adw::WrapBox>>,
         pub(super) chip_pool: RefCell<Vec<ReactionChip>>,
         pub(super) add_button: RefCell<Option<gtk::Button>>,
-        pub(super) add_container: RefCell<Option<gtk::FlowBoxChild>>,
         pub(super) picker_popover: RefCell<Option<gtk::Popover>>,
-        pub(super) picker_flow: RefCell<Option<gtk::FlowBox>>,
+        pub(super) picker_quick_bar: RefCell<Option<gtk::Box>>,
+        pub(super) picker_more_box: RefCell<Option<gtk::Box>>,
+        pub(super) picker_more_wrap: RefCell<Option<adw::WrapBox>>,
+        pub(super) picker_custom_section: RefCell<Option<gtk::Box>>,
+        pub(super) picker_custom_wrap: RefCell<Option<adw::WrapBox>>,
         pub(super) picker_status_label: RefCell<Option<gtk::Label>>,
         pub(super) picker_loaded_msg_id: Cell<Option<(i64, i64)>>,
         pub(super) picker_generation: Cell<u64>,
+        pub(super) are_tags: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -75,7 +81,7 @@ mod imp {
             match pspec.name() {
                 "message" => self
                     .obj()
-                    .set_message(value.get::<Option<model::Message>>().unwrap().as_ref()),
+                    .set_message(value.get::<Option<model::Message>>().ok().flatten().as_ref()),
                 _ => self.derived_set_property(id, value, pspec),
             }
         }
@@ -157,7 +163,7 @@ impl MessageReactionsBar {
             popover.popdown();
         }
         imp.picker_loaded_msg_id.set(None);
-
+        imp.are_tags.set(false);
         imp.message.set(message);
 
         if let Some(message) = message {
@@ -165,6 +171,7 @@ impl MessageReactionsBar {
                 #[weak(rename_to = obj)]
                 self,
                 move |_| {
+                    obj.imp().picker_loaded_msg_id.set(None);
                     obj.refresh_reactions();
                 }
             ));
@@ -181,51 +188,117 @@ impl MessageReactionsBar {
         popover.popup();
     }
 
+    fn build_ui(&self) {
+        let imp = self.imp();
+
+        let wrap_box = adw::WrapBox::builder()
+            .child_spacing(5)
+            .line_spacing(4)
+            .valign(gtk::Align::Start)
+            .build();
+        wrap_box.set_parent(self);
+
+        let add_button = gtk::Button::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text(gettext("Add Reaction"))
+            .focus_on_click(false)
+            .css_classes(["flat", "reaction-add-button"])
+            .build();
+        add_button.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.open_picker();
+            }
+        ));
+        wrap_box.append(&add_button);
+
+        imp.wrap_box.replace(Some(wrap_box));
+        imp.add_button.replace(Some(add_button));
+    }
+
     fn ensure_picker_popover(&self) -> gtk::Popover {
         let imp = self.imp();
         if let Some(popover) = imp.picker_popover.borrow().clone() {
             return popover;
         }
 
-        let picker_flow = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .homogeneous(true)
-            .row_spacing(4)
-            .column_spacing(4)
-            .min_children_per_line(4)
-            .max_children_per_line(7)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(6)
-            .margin_end(6)
+        let quick_bar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .css_classes(["reaction-quick-strip"])
             .build();
 
         let status_label = gtk::Label::builder()
             .label(gettext("Loading reactions…"))
-            .margin_top(8)
-            .margin_bottom(8)
-            .margin_start(12)
-            .margin_end(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(10)
+            .margin_end(10)
+            .css_classes(["dim-label", "caption"])
             .build();
-        status_label.add_css_class("dim-label");
-        status_label.add_css_class("caption");
+
+        let more_wrap = adw::WrapBox::builder()
+            .child_spacing(4)
+            .line_spacing(4)
+            .build();
+
+        let custom_header = gtk::Label::builder()
+            .label(gettext("Your Custom Emoji"))
+            .xalign(0.0)
+            .margin_top(6)
+            .css_classes(["dim-label", "caption", "heading"])
+            .build();
+
+        let custom_wrap = adw::WrapBox::builder()
+            .child_spacing(4)
+            .line_spacing(4)
+            .build();
+
+        let custom_section = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .visible(false)
+            .build();
+        custom_section.append(&custom_header);
+        custom_section.append(&custom_wrap);
+
+        let more_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(4)
+            .margin_bottom(4)
+            .margin_start(4)
+            .margin_end(4)
+            .build();
+        more_box.append(&more_wrap);
+        more_box.append(&custom_section);
 
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .propagate_natural_height(true)
-            .propagate_natural_width(true)
             .max_content_height(220)
-            .child(&picker_flow)
+            .min_content_width(272)
+            .child(&more_box)
             .build();
 
         let popover_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
             .build();
+        popover_box.append(&quick_bar);
         popover_box.append(&status_label);
         popover_box.append(&scrolled);
 
-        let popover = gtk::Popover::builder().child(&popover_box).build();
+        let popover = gtk::Popover::builder()
+            .css_classes(["reaction-picker-popover"])
+            .child(&popover_box)
+            .build();
         if let Some(add_button) = imp.add_button.borrow().clone() {
             popover.set_parent(&add_button);
         } else {
@@ -244,48 +317,13 @@ impl MessageReactionsBar {
         ));
 
         imp.picker_popover.replace(Some(popover.clone()));
-        imp.picker_flow.replace(Some(picker_flow));
+        imp.picker_quick_bar.replace(Some(quick_bar));
+        imp.picker_more_box.replace(Some(more_box));
+        imp.picker_more_wrap.replace(Some(more_wrap));
+        imp.picker_custom_section.replace(Some(custom_section));
+        imp.picker_custom_wrap.replace(Some(custom_wrap));
         imp.picker_status_label.replace(Some(status_label));
         popover
-    }
-
-    fn build_ui(&self) {
-        let imp = self.imp();
-
-        let flow_box = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .homogeneous(false)
-            .row_spacing(4)
-            .column_spacing(4)
-            .min_children_per_line(1)
-            .max_children_per_line(12)
-            .valign(gtk::Align::Start)
-            .build();
-        flow_box.set_parent(self);
-
-        let add_button = gtk::Button::builder()
-            .icon_name("list-add-symbolic")
-            .tooltip_text(gettext("Add Reaction"))
-            .build();
-        add_button.add_css_class("circular");
-        add_button.add_css_class("flat");
-        add_button.connect_clicked(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |_| {
-                obj.open_picker();
-            }
-        ));
-
-        let add_container = gtk::FlowBoxChild::builder()
-            .child(&add_button)
-            .focusable(false)
-            .build();
-        flow_box.append(&add_container);
-
-        imp.flow_box.replace(Some(flow_box));
-        imp.add_button.replace(Some(add_button));
-        imp.add_container.replace(Some(add_container));
     }
 
     fn refresh_reactions(&self) {
@@ -302,102 +340,94 @@ impl MessageReactionsBar {
             .borrow()
             .as_ref()
             .is_some_and(|p| p.is_visible());
-        self.set_visible(has_reactions || imp.always_show_add.get() || popover_open);
+        let visible = has_reactions || imp.always_show_add.get() || popover_open;
+        if self.is_visible() != visible {
+            self.set_visible(visible);
+        }
 
-        let flow_box = imp.flow_box.borrow().clone();
-        let Some(flow_box) = flow_box else {
+        let Some(wrap_box) = imp.wrap_box.borrow().clone() else {
             return;
         };
+        let add_button = imp.add_button.borrow().clone();
 
-        // Ensure enough pooled chips exist (inserted before the `+` button).
+        // Ensure enough pooled chips exist, kept ahead of the `+` button.
         let current_pool_len = imp.chip_pool.borrow().len();
         if current_pool_len < reactions.len() {
-            let add_idx = imp
-                .add_container
-                .borrow()
-                .as_ref()
-                .map(|c| c.index())
-                .unwrap_or(-1);
             let mut new_chips = Vec::with_capacity(reactions.len() - current_pool_len);
             for idx in current_pool_len..reactions.len() {
                 let chip = self.create_chip(idx);
-                if add_idx >= 0 {
-                    flow_box.insert(&chip.container, idx as i32);
+                if let Some(ref add_btn) = add_button {
+                    wrap_box.insert_child_after(&chip.button, add_btn.prev_sibling().as_ref());
                 } else {
-                    flow_box.append(&chip.container);
+                    wrap_box.append(&chip.button);
                 }
                 new_chips.push(chip);
             }
             imp.chip_pool.borrow_mut().extend(new_chips);
         }
 
-        // Bind data to pooled chips without keeping RefCell borrowed across GTK calls.
         let session = imp.message.upgrade().map(|m| m.chat_().session_());
         let pool_len = imp.chip_pool.borrow().len();
         for idx in 0..pool_len {
             let binding = imp.chip_pool.borrow();
             let chip = &binding[idx];
-            let container = chip.container.clone();
             let button = chip.button.clone();
-            let emoji_label = chip.emoji_label.clone();
-            let custom_icon = chip.custom_icon.clone();
+            let icon = chip.icon.clone();
             let count_label = chip.count_label.clone();
 
             if let Some(info) = reactions.get(idx) {
                 chip.reaction_type.replace(Some(info.reaction_type.clone()));
                 chip.is_chosen.set(info.is_chosen);
-                let custom_emoji_id = info.custom_emoji_id();
-                let emoji_text = info.display_label();
-                let count_text = info.total_count.to_string();
+                let reaction_type = info.reaction_type.clone();
+                let count_text = utils::format_compact_count(info.total_count);
                 let is_chosen = info.is_chosen;
                 drop(binding);
 
-                if let (Some(cid), Some(sess)) = (custom_emoji_id, session.as_ref()) {
-                    emoji_label.set_visible(false);
-                    custom_icon.set_visible(true);
-                    custom_icon.set_custom_emoji(cid, sess, Some("✨"));
-                } else {
-                    custom_icon.set_visible(false);
-                    custom_icon.clear();
-                    emoji_label.set_label(&emoji_text);
-                    emoji_label.set_visible(true);
-                }
+                bind_reaction_icon(&icon, &reaction_type, session.as_ref());
                 count_label.set_label(&count_text);
+                count_label.set_visible(!count_text.is_empty());
+
                 if is_chosen {
-                    button.add_css_class("suggested-action");
-                } else {
-                    button.remove_css_class("suggested-action");
+                    if !button.has_css_class("chosen") {
+                        button.add_css_class("chosen");
+                    }
+                } else if button.has_css_class("chosen") {
+                    button.remove_css_class("chosen");
                 }
-                container.set_visible(true);
+                if !button.is_visible() {
+                    button.set_visible(true);
+                }
             } else {
                 chip.reaction_type.replace(None);
                 chip.is_chosen.set(false);
                 drop(binding);
-                custom_icon.set_visible(false);
-                custom_icon.clear();
-                container.set_visible(false);
+                icon.clear();
+                if button.is_visible() {
+                    button.set_visible(false);
+                }
             }
         }
     }
 
     fn create_chip(&self, chip_index: usize) -> ReactionChip {
-        let emoji_label = gtk::Label::new(None);
-        let custom_icon = ui::CustomEmojiIcon::with_size(18);
-        custom_icon.set_visible(false);
-        let count_label = gtk::Label::new(None);
-        count_label.add_css_class("caption");
-        count_label.add_css_class("numeric");
+        let icon = ui::CustomEmojiIcon::with_size(CHIP_ICON_SIZE);
+        let count_label = gtk::Label::builder()
+            .css_classes(["reaction-count", "numeric"])
+            .build();
 
         let content_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(4)
+            .spacing(5)
+            .valign(gtk::Align::Center)
             .build();
-        content_box.append(&emoji_label);
-        content_box.append(&custom_icon);
+        content_box.append(&icon);
         content_box.append(&count_label);
 
-        let button = gtk::Button::builder().child(&content_box).build();
-        button.add_css_class("pill");
+        let button = gtk::Button::builder()
+            .child(&content_box)
+            .focus_on_click(false)
+            .css_classes(["flat", "reaction-chip"])
+            .build();
 
         button.connect_clicked(clone!(
             #[weak(rename_to = obj)]
@@ -407,16 +437,9 @@ impl MessageReactionsBar {
             }
         ));
 
-        let container = gtk::FlowBoxChild::builder()
-            .child(&button)
-            .focusable(false)
-            .build();
-
         ReactionChip {
-            container,
             button,
-            emoji_label,
-            custom_icon,
+            icon,
             count_label,
             reaction_type: RefCell::new(None),
             is_chosen: Cell::new(false),
@@ -433,10 +456,9 @@ impl MessageReactionsBar {
             (reaction, chip.is_chosen.get())
         };
 
-        let Some(reaction_type) = reaction_type else {
-            return;
-        };
-        self.toggle_reaction(reaction_type, is_chosen);
+        if let Some(reaction_type) = reaction_type {
+            self.toggle_reaction(reaction_type, is_chosen);
+        }
     }
 
     fn toggle_reaction(&self, reaction_type: tdlib::enums::ReactionType, currently_chosen: bool) {
@@ -445,18 +467,31 @@ impl MessageReactionsBar {
         };
         let chat = message.chat_();
         let message_id = message.id();
+        let update_recent = !self.imp().are_tags.get();
 
-        utils::spawn(async move {
-            let res = if currently_chosen {
-                chat.remove_reaction(message_id, reaction_type).await
-            } else {
-                chat.add_reaction(message_id, reaction_type, false, true)
-                    .await
-            };
-            if let Err(e) = res {
-                log::warn!("Failed to toggle reaction on message {message_id}: {e:?}");
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let res = match reaction_type {
+                    tdlib::enums::ReactionType::Paid => {
+                        chat.add_pending_paid_reaction(message_id, 1).await
+                    }
+                    other => {
+                        if currently_chosen {
+                            chat.remove_reaction(message_id, other).await
+                        } else {
+                            chat.add_reaction(message_id, other, false, update_recent)
+                                .await
+                        }
+                    }
+                };
+                if let Err(e) = res {
+                    log::warn!("Failed to toggle reaction on message {message_id}: {e:?}");
+                    utils::show_toast(&obj, e.message);
+                }
             }
-        });
+        ));
     }
 
     fn ensure_available_reactions_loaded(&self) {
@@ -465,9 +500,7 @@ impl MessageReactionsBar {
             return;
         };
         let chat = message.chat_();
-        let chat_id = chat.id();
-        let message_id = message.id();
-        let key = (chat_id, message_id);
+        let key = (chat.id(), message.id());
 
         if imp.picker_loaded_msg_id.get() == Some(key) {
             return;
@@ -480,24 +513,18 @@ impl MessageReactionsBar {
             label.set_label(&gettext("Loading reactions…"));
             label.set_visible(true);
         }
-        if let Some(flow) = imp.picker_flow.borrow().clone() {
-            flow.remove_all();
-        }
+        clear_picker_containers(imp);
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let res = chat.get_available_reactions(message_id).await;
-
+                let res = chat.get_available_reactions(key.1).await;
                 if obj.imp().picker_generation.get() != gen {
                     return;
                 }
-
                 match res {
-                    Ok(avail) => {
-                        obj.populate_picker(key, avail);
-                    }
+                    Ok(avail) => obj.populate_picker(key, avail, gen),
                     Err(e) => {
                         log::warn!("Failed to load available reactions: {e:?}");
                         if let Some(label) = obj.imp().picker_status_label.borrow().as_ref() {
@@ -514,29 +541,49 @@ impl MessageReactionsBar {
         &self,
         key: (i64, i64),
         avail: tdlib::types::AvailableReactions,
+        gen: u64,
     ) {
         let imp = self.imp();
-        let flow = imp.picker_flow.borrow().clone();
+        imp.are_tags.set(avail.are_tags);
+        clear_picker_containers(imp);
+
+        let quick_bar = imp.picker_quick_bar.borrow().clone();
+        let more_wrap = imp.picker_more_wrap.borrow().clone();
         let status_label = imp.picker_status_label.borrow().clone();
-        let Some(flow) = flow else {
+        let (Some(quick_bar), Some(more_wrap)) = (quick_bar, more_wrap) else {
             return;
         };
 
-        flow.remove_all();
+        if let Some(reason) = avail.unavailability_reason {
+            if let Some(label) = status_label {
+                let msg = match reason {
+                    tdlib::enums::ReactionUnavailabilityReason::Guest => {
+                        gettext("Join this chat to add reactions")
+                    }
+                    tdlib::enums::ReactionUnavailabilityReason::AnonymousAdministrator => {
+                        gettext("Anonymous admins cannot react here")
+                    }
+                };
+                label.set_label(&msg);
+                label.set_visible(true);
+            }
+            imp.picker_loaded_msg_id.set(Some(key));
+            return;
+        }
 
-        let mut unique: Vec<tdlib::enums::ReactionType> = Vec::new();
+        let mut unique: Vec<tdlib::types::AvailableReaction> = Vec::new();
         for item in avail
             .top_reactions
             .into_iter()
             .chain(avail.recent_reactions)
             .chain(avail.popular_reactions)
         {
-            if !unique.contains(&item.r#type) {
-                unique.push(item.r#type);
+            if !unique.iter().any(|u| u.r#type == item.r#type) {
+                unique.push(item);
             }
         }
 
-        if unique.is_empty() {
+        if unique.is_empty() && !avail.allow_custom_emoji {
             if let Some(label) = status_label {
                 label.set_label(&gettext("No reactions available"));
                 label.set_visible(true);
@@ -549,52 +596,210 @@ impl MessageReactionsBar {
             label.set_visible(false);
         }
 
+        let chosen_reactions: Vec<tdlib::enums::ReactionType> = imp
+            .message
+            .upgrade()
+            .map(|m| {
+                m.interaction_info()
+                    .reactions()
+                    .into_iter()
+                    .filter(|r| r.is_chosen)
+                    .map(|r| r.reaction_type)
+                    .collect()
+            })
+            .unwrap_or_default();
         let session = imp.message.upgrade().map(|m| m.chat_().session_());
-        for reaction_type in unique {
-            let btn = match (&reaction_type, session.as_ref()) {
-                (tdlib::enums::ReactionType::CustomEmoji(data), Some(sess)) => {
-                    let icon = ui::CustomEmojiIcon::with_size(22);
-                    icon.set_custom_emoji(data.custom_emoji_id, sess, Some("✨"));
-                    gtk::Button::builder().child(&icon).build()
-                }
-                _ => {
-                    let label_text =
-                        model::MessageInteractionInfo::reaction_display_label(&reaction_type);
-                    gtk::Button::builder().label(&label_text).build()
-                }
-            };
-            btn.add_css_class("flat");
-            btn.add_css_class("circular");
 
-            btn.connect_clicked(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                move |_| {
-                    if let Some(popover) = obj.imp().picker_popover.borrow().as_ref() {
-                        popover.popdown();
-                    }
-                    let currently_chosen = obj
-                        .imp()
-                        .message
-                        .upgrade()
-                        .map(|m| {
-                            m.interaction_info()
-                                .reactions()
-                                .iter()
-                                .any(|r| r.reaction_type == reaction_type && r.is_chosen)
-                        })
-                        .unwrap_or(false);
-                    obj.toggle_reaction(reaction_type.clone(), currently_chosen);
-                }
-            ));
+        for (idx, item) in unique.into_iter().enumerate() {
+            let is_chosen = chosen_reactions.contains(&item.r#type);
+            let btn = self.build_picker_reaction_button(
+                item.r#type,
+                is_chosen,
+                item.needs_premium,
+                session.as_ref(),
+            );
+            if idx < QUICK_STRIP_MAX {
+                quick_bar.append(&btn);
+            } else {
+                more_wrap.append(&btn);
+            }
+        }
 
-            let child = gtk::FlowBoxChild::builder()
-                .child(&btn)
-                .focusable(false)
-                .build();
-            flow.append(&child);
+        // Load the user's installed Telegram custom emoji sets when allowed.
+        if avail.allow_custom_emoji {
+            if let Some(sess) = session {
+                self.load_custom_emoji_reactions(sess, chosen_reactions, gen);
+            }
         }
 
         imp.picker_loaded_msg_id.set(Some(key));
+    }
+
+    fn load_custom_emoji_reactions(
+        &self,
+        session: model::ClientStateSession,
+        chosen_reactions: Vec<tdlib::enums::ReactionType>,
+        gen: u64,
+    ) {
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            session,
+            async move {
+                let Ok(sets) = session
+                    .get_installed_sticker_sets(tdlib::enums::StickerType::CustomEmoji)
+                    .await
+                else {
+                    return;
+                };
+                if obj.imp().picker_generation.get() != gen {
+                    return;
+                }
+                let Some(custom_wrap) = obj.imp().picker_custom_wrap.borrow().clone() else {
+                    return;
+                };
+                let Some(custom_section) = obj.imp().picker_custom_section.borrow().clone() else {
+                    return;
+                };
+
+                let mut added = 0usize;
+                for set in sets.into_iter().take(6) {
+                    let Ok(full_set) = session.get_sticker_set(set.id).await else {
+                        continue;
+                    };
+                    if obj.imp().picker_generation.get() != gen {
+                        return;
+                    }
+                    for sticker in full_set.stickers.into_iter().take(16) {
+                        let tdlib::enums::StickerFullType::CustomEmoji(meta) = &sticker.full_type
+                        else {
+                            continue;
+                        };
+                        let rtype = tdlib::enums::ReactionType::CustomEmoji(
+                            tdlib::types::ReactionTypeCustomEmoji {
+                                custom_emoji_id: meta.custom_emoji_id,
+                            },
+                        );
+                        let is_chosen = chosen_reactions.contains(&rtype);
+                        let btn =
+                            obj.build_picker_reaction_button(rtype, is_chosen, false, Some(&session));
+                        custom_wrap.append(&btn);
+                        added += 1;
+                        if added >= 48 {
+                            break;
+                        }
+                    }
+                    if added >= 48 {
+                        break;
+                    }
+                }
+                custom_section.set_visible(added > 0);
+            }
+        ));
+    }
+
+    fn build_picker_reaction_button(
+        &self,
+        reaction_type: tdlib::enums::ReactionType,
+        is_chosen: bool,
+        needs_premium: bool,
+        session: Option<&model::ClientStateSession>,
+    ) -> gtk::Button {
+        let icon = ui::CustomEmojiIcon::with_size(PICKER_ICON_SIZE);
+        bind_reaction_icon(&icon, &reaction_type, session);
+
+        let child: gtk::Widget = if needs_premium {
+            let overlay = gtk::Overlay::new();
+            overlay.set_child(Some(&icon));
+            let lock = gtk::Image::builder()
+                .icon_name("tg-lock-symbolic")
+                .pixel_size(10)
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::End)
+                .css_classes(["reaction-lock-badge"])
+                .build();
+            overlay.add_overlay(&lock);
+            overlay.upcast()
+        } else {
+            icon.upcast()
+        };
+
+        let mut classes = vec!["flat", "circular", "reaction-picker-button"];
+        if is_chosen {
+            classes.push("chosen");
+        }
+        let btn = gtk::Button::builder()
+            .child(&child)
+            .focus_on_click(false)
+            .css_classes(classes)
+            .build();
+        if needs_premium {
+            btn.set_tooltip_text(Some(&gettext("Requires Telegram Premium")));
+        }
+
+        btn.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                if let Some(popover) = obj.imp().picker_popover.borrow().as_ref() {
+                    popover.popdown();
+                }
+                let currently_chosen = obj
+                    .imp()
+                    .message
+                    .upgrade()
+                    .map(|m| {
+                        m.interaction_info()
+                            .reactions()
+                            .iter()
+                            .any(|r| r.reaction_type == reaction_type && r.is_chosen)
+                    })
+                    .unwrap_or(false);
+                obj.toggle_reaction(reaction_type.clone(), currently_chosen);
+            }
+        ));
+
+        btn
+    }
+}
+
+fn bind_reaction_icon(
+    icon: &ui::CustomEmojiIcon,
+    reaction_type: &tdlib::enums::ReactionType,
+    session: Option<&model::ClientStateSession>,
+) {
+    match (reaction_type, session) {
+        (tdlib::enums::ReactionType::CustomEmoji(data), Some(sess)) => {
+            icon.set_custom_emoji(data.custom_emoji_id, sess, Some("✨"));
+        }
+        (tdlib::enums::ReactionType::Emoji(data), Some(sess)) => {
+            icon.set_emoji_reaction(&data.emoji, sess);
+        }
+        (other, _) => {
+            let label = model::MessageInteractionInfo::reaction_display_label(other);
+            icon.set_fallback_text(&label);
+        }
+    }
+}
+
+fn clear_picker_containers(imp: &imp::MessageReactionsBar) {
+    if let Some(bar) = imp.picker_quick_bar.borrow().as_ref() {
+        while let Some(child) = bar.first_child() {
+            bar.remove(&child);
+        }
+    }
+    if let Some(wrap) = imp.picker_more_wrap.borrow().as_ref() {
+        while let Some(child) = wrap.first_child() {
+            wrap.remove(&child);
+        }
+    }
+    if let Some(wrap) = imp.picker_custom_wrap.borrow().as_ref() {
+        while let Some(child) = wrap.first_child() {
+            wrap.remove(&child);
+        }
+    }
+    if let Some(section) = imp.picker_custom_section.borrow().as_ref() {
+        section.set_visible(false);
     }
 }

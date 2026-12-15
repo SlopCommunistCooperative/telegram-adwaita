@@ -59,8 +59,19 @@ impl ChatActionBar {
         ));
 
         // "Commands" menu
-        let popover = gtk::Popover::new();
-        popover.set_child(Some(imp.menu_list.widget()));
+        imp.menu_list.set_menu_mode(true);
+        let popover = gtk::Popover::builder()
+            .has_arrow(false)
+            .position(gtk::PositionType::Top)
+            .halign(gtk::Align::Start)
+            .child(imp.menu_list.widget())
+            .css_classes(["menu", "bot-commands-popover"])
+            .build();
+        popover.connect_show(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| obj.hide_autocomplete()
+        ));
         imp.bot_commands_button.set_popover(Some(&popover));
         imp.menu_list.set_on_pick(clone!(
             #[weak(rename_to = obj)]
@@ -158,7 +169,7 @@ impl ChatActionBar {
         }
     }
 
-    /// Loads the commands and the menu button of the bot of the current private chat.
+    /// Loads the commands and the menu button for the current chat (private bots and group bots).
     pub(super) fn fetch_bot_info(&self) {
         let imp = self.imp();
         let generation = imp.bot_info_generation.get() + 1;
@@ -167,42 +178,100 @@ impl ChatActionBar {
         let Some(chat) = self.chat() else {
             return;
         };
-        let model::ChatType::Private(user) = chat.chat_type() else {
-            return;
-        };
-        if !user.is_bot() {
-            return;
-        }
-
-        let user_id = user.id();
+        let target_chat_id = chat.id();
         let session = chat.session_();
-        utils::spawn(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            async move {
-                let result = session.get_user_full_info(user_id).await;
-                let imp = obj.imp();
-                if imp.bot_info_generation.get() != generation {
-                    return;
-                }
 
-                match result {
-                    Ok(info) => {
-                        let bot_info = info.bot_info;
-                        imp.bot_commands.replace(
-                            bot_info
-                                .as_ref()
-                                .map(|b| b.commands.clone())
-                                .unwrap_or_default(),
-                        );
-                        imp.bot_menu_button
-                            .replace(bot_info.and_then(|b| b.menu_button));
-                        obj.update_bot_ui();
+        match chat.chat_type() {
+            model::ChatType::Private(user) if user.is_bot() => {
+                let user_id = user.id();
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    async move {
+                        let result = session.get_user_full_info(user_id).await;
+                        let imp = obj.imp();
+                        if imp.bot_info_generation.get() != generation
+                            || obj.chat().map(|c| c.id()) != Some(target_chat_id)
+                        {
+                            return;
+                        }
+
+                        match result {
+                            Ok(info) => {
+                                let bot_info = info.bot_info;
+                                imp.bot_commands.replace(
+                                    bot_info
+                                        .as_ref()
+                                        .map(|b| b.commands.clone())
+                                        .unwrap_or_default(),
+                                );
+                                imp.bot_menu_button
+                                    .replace(bot_info.and_then(|b| b.menu_button));
+                                obj.update_bot_ui();
+                            }
+                            Err(e) => {
+                                log::warn!("Failed to get bot info (user={user_id}): {e:?}")
+                            }
+                        }
                     }
-                    Err(e) => log::warn!("Failed to get bot info (user={user_id}): {e:?}"),
-                }
+                ));
             }
-        ));
+            model::ChatType::BasicGroup(group) => {
+                let group_id = group.id();
+                let chat_info = model::ChatInfoDomain::from_session(&session);
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    async move {
+                        let result = chat_info.get_basic_group_full_info(group_id).await;
+                        let imp = obj.imp();
+                        if imp.bot_info_generation.get() != generation
+                            || obj.chat().map(|c| c.id()) != Some(target_chat_id)
+                        {
+                            return;
+                        }
+                        if let Ok(info) = result {
+                            let commands: Vec<tdlib::types::BotCommand> = info
+                                .bot_commands
+                                .into_iter()
+                                .flat_map(|bc| bc.commands)
+                                .collect();
+                            imp.bot_commands.replace(commands);
+                            imp.bot_menu_button.replace(None);
+                            obj.update_bot_ui();
+                        }
+                    }
+                ));
+            }
+            model::ChatType::Supergroup(sg) if !sg.is_channel() => {
+                let sg_id = sg.id();
+                let chat_info = model::ChatInfoDomain::from_session(&session);
+                utils::spawn(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    async move {
+                        let result = chat_info.get_supergroup_full_info(sg_id).await;
+                        let imp = obj.imp();
+                        if imp.bot_info_generation.get() != generation
+                            || obj.chat().map(|c| c.id()) != Some(target_chat_id)
+                        {
+                            return;
+                        }
+                        if let Ok(info) = result {
+                            let commands: Vec<tdlib::types::BotCommand> = info
+                                .bot_commands
+                                .into_iter()
+                                .flat_map(|bc| bc.commands)
+                                .collect();
+                            imp.bot_commands.replace(commands);
+                            imp.bot_menu_button.replace(None);
+                            obj.update_bot_ui();
+                        }
+                    }
+                ));
+            }
+            _ => {}
+        }
     }
 
     /// Shows or hides the "Commands" / Mini App menu buttons.
@@ -229,9 +298,8 @@ impl ChatActionBar {
             None => imp.bot_web_app_button.set_visible(false),
         }
 
-        // A Mini App menu button replaces the commands button.
-        imp.bot_commands_button
-            .set_visible(has_commands && menu_button.is_none());
+        // Keep `/` commands accessible whenever the bot exposes commands.
+        imp.bot_commands_button.set_visible(has_commands);
         imp.menu_list.set_commands(imp.bot_commands.borrow().iter());
 
         self.update_command_autocomplete();
@@ -313,8 +381,8 @@ impl ChatActionBar {
             .halign(gtk::Align::Start)
             .focusable(false)
             .child(list.widget())
+            .css_classes(["menu", "bot-commands-popover"])
             .build();
-        popover.add_css_class("menu");
         popover.set_parent(&*imp.message_entry);
 
         list.set_on_pick(clone!(
@@ -637,9 +705,11 @@ impl ChatActionBar {
 
         if self.chat().map(|c| c.id()) == Some(target_chat_id)
             && *self.imp().topic_id.borrow() == target_topic_id
-            && matches!(self.imp().state.get(), ChatActionBarState::Replying(_))
         {
-            self.set_state(ChatActionBarState::Composing);
+            if matches!(self.imp().state.get(), ChatActionBarState::Replying(_)) {
+                self.set_state(ChatActionBarState::Composing);
+            }
+            self.emit_message_sent();
         }
         Ok(())
     }

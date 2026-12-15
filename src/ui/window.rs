@@ -73,6 +73,23 @@ mod imp {
 
             // Load latest window state
             obj.load_window_size();
+
+            // Clear keyboard focus indicator on any mouse/touch pointer press so Adwaita
+            // focus rings only appear when navigating with Tab / arrow keys.
+            let pointer_click = gtk::GestureClick::builder()
+                .button(0)
+                .propagation_phase(gtk::PropagationPhase::Capture)
+                .build();
+            pointer_click.connect_pressed(clone!(
+                #[weak]
+                obj,
+                move |_, _, _, _| {
+                    if gtk::prelude::GtkWindowExt::gets_focus_visible(&obj) {
+                        gtk::prelude::GtkWindowExt::set_focus_visible(&obj, false);
+                    }
+                }
+            ));
+            obj.add_controller(pointer_click);
         }
     }
 
@@ -105,6 +122,19 @@ mod imp {
         ) -> glib::Propagation {
             if key == gdk::Key::w && modifier == gdk::ModifierType::CONTROL_MASK {
                 self.obj().close();
+            } else if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+                gtk::prelude::GtkWindowExt::set_focus_visible(&*self.obj(), true);
+            } else if matches!(
+                key,
+                gdk::Key::Up | gdk::Key::Down | gdk::Key::Left | gdk::Key::Right
+            ) {
+                let focus_widget = gtk::prelude::GtkWindowExt::focus(&*self.obj());
+                let in_text_input = focus_widget.as_ref().is_some_and(|w| {
+                    w.is::<gtk::TextView>() || w.is::<gtk::Editable>()
+                });
+                if !in_text_input {
+                    gtk::prelude::GtkWindowExt::set_focus_visible(&*self.obj(), true);
+                }
             }
 
             glib::Propagation::Proceed

@@ -148,6 +148,29 @@ impl Deref for AppSettings {
     }
 }
 
+/// Formats an integer count compactly for badges (e.g. `1200` -> `"1.2K"`, `15400` -> `"15K"`).
+pub(crate) fn format_compact_count(count: i32) -> String {
+    if count <= 0 {
+        return String::new();
+    }
+    if count < 1_000 {
+        count.to_string()
+    } else if count < 10_000 {
+        let tenths = count / 100;
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        if frac == 0 {
+            format!("{whole}K")
+        } else {
+            format!("{whole}.{frac}K")
+        }
+    } else if count < 1_000_000 {
+        format!("{}K", count / 1_000)
+    } else {
+        format!("{}M", count / 1_000_000)
+    }
+}
+
 pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -891,5 +914,18 @@ mod tests {
         set_time_format_mode(TIME_FORMAT_SYSTEM);
         set_autoplay_animations(true);
         set_send_with_ctrl_enter(false);
+    }
+
+    #[test]
+    fn compact_count_formats_large_numbers_cleanly() {
+        assert_eq!(format_compact_count(0), "");
+        assert_eq!(format_compact_count(7), "7");
+        assert_eq!(format_compact_count(999), "999");
+        assert_eq!(format_compact_count(1_000), "1K");
+        assert_eq!(format_compact_count(1_250), "1.2K");
+        assert_eq!(format_compact_count(2_000), "2K");
+        assert_eq!(format_compact_count(12_345), "12K");
+        assert_eq!(format_compact_count(338_000), "338K");
+        assert_eq!(format_compact_count(1_500_000), "1M");
     }
 }

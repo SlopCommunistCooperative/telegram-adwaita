@@ -96,11 +96,8 @@ impl super::ChatHistory {
         // `model[model_pos]` lands at `model_len - 1 - model_pos` regardless of sponsored count.
         let reversed_pos = model_len.saturating_sub(1).saturating_sub(model_pos);
         self.set_sticky(false);
-        imp.list_view.scroll_to(
-            reversed_pos,
-            gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT,
-            None,
-        );
+        imp.list_view
+            .scroll_to(reversed_pos, gtk::ListScrollFlags::NONE, None);
         true
     }
 
@@ -277,6 +274,9 @@ impl super::ChatHistory {
             let viewed_message_ids: Vec<i64> = {
                 let viewed = imp.viewed_message_ids.borrow();
                 let mut reported = imp.reported_viewed_message_ids.borrow_mut();
+                if reported.len() > 2000 {
+                    reported.retain(|id| viewed.contains(id));
+                }
                 viewed
                     .iter()
                     .copied()

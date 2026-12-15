@@ -3,6 +3,7 @@ mod appearance;
 mod data;
 mod folders;
 mod form_kit;
+mod hub;
 mod notifications;
 mod privacy;
 mod proxy;
@@ -27,13 +28,15 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct PreferencesDialog {
         pub(super) session: OnceCell<ui::Session>,
+        pub(super) toast_overlay: OnceCell<adw::ToastOverlay>,
+        pub(super) nav_view: OnceCell<adw::NavigationView>,
     }
 
     #[glib::object_subclass]
     impl ObjectSubclass for PreferencesDialog {
         const NAME: &'static str = "PaplPreferencesDialog";
         type Type = super::PreferencesDialog;
-        type ParentType = adw::PreferencesDialog;
+        type ParentType = adw::Dialog;
     }
 
     impl ObjectImpl for PreferencesDialog {
@@ -66,28 +69,29 @@ mod imp {
             self.parent_constructed();
 
             let obj = self.obj();
-            obj.set_title(&gettext("Preferences"));
-            obj.set_content_width(820);
+            obj.set_title(&gettext("Settings"));
+            obj.set_content_width(540);
             obj.set_content_height(700);
-            obj.set_search_enabled(true);
 
-            obj.add(&account::build_page(&obj));
-            obj.add(&notifications::build_page(&obj));
-            obj.add(&privacy::build_page(&obj));
-            obj.add(&data::build_page(&obj));
-            obj.add(&folders::build_page(&obj));
-            obj.add(&appearance::build_page(&obj));
+            let nav_view = adw::NavigationView::new();
+            nav_view.add(&hub::build_hub_page(&obj));
+
+            let toast_overlay = adw::ToastOverlay::new();
+            toast_overlay.set_child(Some(&nav_view));
+            obj.set_child(Some(&toast_overlay));
+
+            let _ = self.nav_view.set(nav_view);
+            let _ = self.toast_overlay.set(toast_overlay);
         }
     }
 
     impl WidgetImpl for PreferencesDialog {}
     impl AdwDialogImpl for PreferencesDialog {}
-    impl PreferencesDialogImpl for PreferencesDialog {}
 }
 
 glib::wrapper! {
     pub(crate) struct PreferencesDialog(ObjectSubclass<imp::PreferencesDialog>)
-        @extends gtk::Widget, adw::Dialog, adw::PreferencesDialog,
+        @extends gtk::Widget, adw::Dialog,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::ShortcutManager;
 }
 
@@ -112,6 +116,12 @@ impl PreferencesDialog {
         gio::Settings::new(config::APP_ID)
     }
 
+    pub(crate) fn add_toast(&self, toast: adw::Toast) {
+        if let Some(overlay) = self.imp().toast_overlay.get() {
+            overlay.add_toast(toast);
+        }
+    }
+
     pub(crate) fn show_toast(&self, message: &str) {
         self.add_toast(adw::Toast::new(message));
     }
@@ -124,6 +134,47 @@ impl PreferencesDialog {
             format!("{context}: {}", err.message)
         };
         self.show_toast(&msg);
+    }
+
+    pub(crate) fn push_subpage(&self, page: &adw::NavigationPage) {
+        if let Some(nav_view) = self.imp().nav_view.get() {
+            nav_view.push(page);
+        }
+    }
+
+    pub(crate) fn pop_subpage(&self) -> bool {
+        self.imp()
+            .nav_view
+            .get()
+            .is_some_and(|nav_view| nav_view.pop())
+    }
+
+    /// Deep-link / action compatibility: navigates directly to a named settings section.
+    pub(crate) fn set_visible_page_name(&self, name: &str) {
+        self.open_section(name);
+    }
+
+    pub(super) fn open_section(&self, name: &str) {
+        let (title, page) = match name {
+            "account" => (gettext("Account"), account::build_page(self)),
+            "notifications" => (gettext("Notifications"), notifications::build_page(self)),
+            "privacy" => (gettext("Privacy and Security"), privacy::build_page(self)),
+            "devices" => {
+                let page = adw::PreferencesPage::new();
+                page.add(&security_devices::build_security_group(self));
+                (gettext("Devices"), page)
+            }
+            "data" => (gettext("Data and Storage"), data::build_page(self)),
+            "folders" => (gettext("Chat Folders"), folders::build_page(self)),
+            "proxy" => {
+                let page = adw::PreferencesPage::new();
+                page.add(&proxy::build_proxy_group(self));
+                (gettext("Network and Proxy"), page)
+            }
+            "appearance" => (gettext("General Settings"), appearance::build_page(self)),
+            _ => return,
+        };
+        self.push_preferences_subpage(&title, &page);
     }
 
     /// Wraps an `adw::PreferencesPage` in an `adw::NavigationPage` with a header bar
@@ -147,7 +198,6 @@ impl PreferencesDialog {
 
     /// Wraps any widget in an `adw::NavigationPage` with a header bar and pushes it
     /// onto the preferences dialog's navigation stack.
-    #[allow(dead_code)]
     pub(crate) fn push_widget_subpage(
         &self,
         title: &str,

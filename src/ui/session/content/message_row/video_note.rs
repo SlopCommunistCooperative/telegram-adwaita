@@ -21,9 +21,8 @@ use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;
 
-const VIDEO_NOTE_SIZE: i32 = 200;
-const VIDEO_NOTE_RADIUS: f32 = 100.0;
-const VIDEO_NOTE_THUMB_SIZE: u32 = 400;
+const VIDEO_NOTE_SIZE: i32 = 212;
+const VIDEO_NOTE_THUMB_SIZE: u32 = 424;
 
 mod clip_imp {
     use super::*;
@@ -41,12 +40,20 @@ mod clip_imp {
     impl ObjectImpl for CircleClipBin {}
 
     impl WidgetImpl for CircleClipBin {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::ConstantSize
+        }
+
+        fn measure(&self, _orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            (VIDEO_NOTE_SIZE, VIDEO_NOTE_SIZE, -1, -1)
+        }
+
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let widget = self.obj();
             let w = widget.width() as f32;
             let h = widget.height() as f32;
             if w > 0.0 && h > 0.0 {
-                let radius = (w.min(h) * 0.5).min(VIDEO_NOTE_RADIUS);
+                let radius = w.min(h) * 0.5;
                 let rect = graphene::Rect::new(0.0, 0.0, w, h);
                 let rounded = gsk::RoundedRect::from_rect(rect, radius);
                 snapshot.push_rounded_clip(&rounded);
@@ -92,12 +99,15 @@ mod imp {
         pub(super) thumb_paintable: RefCell<Option<gdk::Paintable>>,
         pub(super) media_file: RefCell<Option<ui::PlayerStream>>,
 
+        pub(super) container: RefCell<Option<gtk::Box>>,
+        pub(super) overlay: RefCell<Option<gtk::Overlay>>,
         pub(super) picture: RefCell<Option<gtk::Picture>>,
         pub(super) duration_label: RefCell<Option<gtk::Label>>,
         pub(super) play_button: RefCell<Option<gtk::Button>>,
         pub(super) mute_button: RefCell<Option<gtk::Button>>,
         pub(super) spinner: RefCell<Option<adw::Spinner>>,
         pub(super) indicators: RefCell<Option<ui::MessageIndicators>>,
+        pub(super) reactions_bar: RefCell<Option<ui::MessageReactionsBar>>,
     }
 
     #[glib::object_subclass]
@@ -158,6 +168,10 @@ mod imp {
     }
 
     impl WidgetImpl for MessageVideoNote {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::ConstantSize
+        }
+
         fn unmap(&self) {
             self.parent_unmap();
             self.obj().clear_media();
@@ -187,8 +201,23 @@ impl ui::MessageBaseExt for MessageVideoNote {
 
         imp.scope.unbind();
         imp.message.set(Some(message));
+        let align = if message.is_outgoing() {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        };
+        if let Some(container) = imp.container.borrow().as_ref() {
+            container.set_halign(align);
+        }
+        if let Some(overlay) = imp.overlay.borrow().as_ref() {
+            overlay.set_halign(align);
+        }
         if let Some(indicators) = imp.indicators.borrow().as_ref() {
             indicators.set_message(message.upcast_ref());
+        }
+        if let Some(reactions_bar) = imp.reactions_bar.borrow().as_ref() {
+            reactions_bar.set_halign(align);
+            reactions_bar.set_message(Some(message));
         }
 
         let handler_id = message.connect_content_notify(clone!(
@@ -221,6 +250,15 @@ impl MessageVideoNote {
         imp.message.set(None);
         if let Some(indicators) = imp.indicators.borrow().as_ref() {
             indicators.unbind();
+        }
+        if let Some(reactions_bar) = imp.reactions_bar.borrow().as_ref() {
+            reactions_bar.set_message(None);
+        }
+    }
+
+    pub(crate) fn open_reaction_picker(&self) {
+        if let Some(reactions_bar) = self.imp().reactions_bar.borrow().as_ref() {
+            reactions_bar.open_picker();
         }
     }
 
@@ -287,13 +325,20 @@ impl MessageVideoNote {
     fn build_ui(&self) {
         let imp = self.imp();
 
+        let container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .build();
+        container.set_parent(self);
+
         let overlay = gtk::Overlay::builder()
             .width_request(VIDEO_NOTE_SIZE)
             .height_request(VIDEO_NOTE_SIZE)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .build();
-        overlay.set_parent(self);
 
         let picture = gtk::Picture::builder()
             .width_request(VIDEO_NOTE_SIZE)
@@ -335,6 +380,7 @@ impl MessageVideoNote {
 
         let mute_button = gtk::Button::builder()
             .icon_name("audio-volume-high-symbolic")
+            .focus_on_click(false)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
             .margin_top(6)
@@ -351,6 +397,7 @@ impl MessageVideoNote {
 
         let play_button = gtk::Button::builder()
             .icon_name("media-playback-start-symbolic")
+            .focus_on_click(false)
             .width_request(44)
             .height_request(44)
             .halign(gtk::Align::Center)
@@ -387,12 +434,21 @@ impl MessageVideoNote {
         overlay.add_overlay(&spinner);
         overlay.add_overlay(&indicators);
 
+        let reactions_bar = ui::MessageReactionsBar::new();
+        reactions_bar.set_halign(gtk::Align::Start);
+
+        container.append(&overlay);
+        container.append(&reactions_bar);
+
+        imp.container.replace(Some(container));
+        imp.overlay.replace(Some(overlay));
         imp.picture.replace(Some(picture));
         imp.duration_label.replace(Some(duration_label));
         imp.play_button.replace(Some(play_button));
         imp.mute_button.replace(Some(mute_button));
         imp.spinner.replace(Some(spinner));
         imp.indicators.replace(Some(indicators));
+        imp.reactions_bar.replace(Some(reactions_bar));
     }
 
     fn update_content(&self, message: &model::Message) {

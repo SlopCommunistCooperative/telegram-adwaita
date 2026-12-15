@@ -31,8 +31,11 @@ fn tgs_assets_dir() -> PathBuf {
 pub(crate) fn run_capture_showcase(out_dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(out_dir)?;
 
-    // Register the app's own CSS on the default display so every widget uses our real theme.
+    // Register the app's own CSS and icon resource path on the default display.
     if let Some(display) = gdk::Display::default() {
+        gtk::IconTheme::for_display(&display)
+            .add_resource_path("/io/github/mrcook1e/TelegramAdwaita/icons");
+
         let provider = gtk::CssProvider::new();
         provider.load_from_resource("/io/github/mrcook1e/TelegramAdwaita/style.css");
         gtk::style_context_add_provider_for_display(
@@ -405,7 +408,7 @@ fn make_sidebar_chat_row(
     top.append(&name_lbl);
     if verified {
         let badge = gtk::Image::builder()
-            .icon_name("emblem-ok-symbolic")
+            .icon_name("tg-circle-check-filled-symbolic")
             .pixel_size(13)
             .css_classes(["accent"])
             .build();

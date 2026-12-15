@@ -206,10 +206,30 @@ pub(crate) fn load_thumbnail_preview<F>(
         }
     }
 
-    let minithumb = minithumbnail
+    let full_loaded = Rc::new(std::cell::Cell::new(false));
+    let cached_mini = minithumbnail
         .as_ref()
-        .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
-    on_texture(minithumb, false);
+        .and_then(|m| texture_cache::get_cached_minithumbnail(&m.data));
+    if let Some(mini) = cached_mini {
+        on_texture(Some(mini), false);
+    } else {
+        on_texture(None, false);
+        if let Some(mini) = minithumbnail {
+            if !mini.data.is_empty() {
+                let data = mini.data;
+                let scope_mini = scope.clone();
+                let on_texture_mini = Rc::clone(&on_texture);
+                let full_loaded_mini = Rc::clone(&full_loaded);
+                utils::spawn(async move {
+                    if let Some(tex) = texture_cache::load_minithumbnail_async(data).await {
+                        if scope_mini.is_thumb_current(thumb_gen) && !full_loaded_mini.get() {
+                            on_texture_mini(Some(tex), false);
+                        }
+                    }
+                });
+            }
+        }
+    }
 
     let Some(thumb) = thumbnail else {
         return;
@@ -227,6 +247,7 @@ pub(crate) fn load_thumbnail_preview<F>(
             if let Some(tex) = texture_cache::load_file_texture(thumb_file_id, path, max_size).await
             {
                 if scope_clone.is_thumb_current(thumb_gen) {
+                    full_loaded.set(true);
                     on_texture(Some(tex), true);
                 }
             }
@@ -245,6 +266,7 @@ pub(crate) fn load_thumbnail_preview<F>(
                             .await
                     {
                         if scope_clone.is_thumb_current(thumb_gen) {
+                            full_loaded.set(true);
                             on_texture(Some(tex), true);
                         }
                     }

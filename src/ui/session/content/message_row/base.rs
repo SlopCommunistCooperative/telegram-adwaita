@@ -86,8 +86,13 @@ pub(crate) trait MessageBaseExt:
 {
     type Message: IsA<glib::Object>;
 
+    #[allow(dead_code)]
     fn new(message: &Self::Message) -> Self {
         glib::Object::builder().property("message", message).build()
+    }
+
+    fn new_empty() -> Self {
+        glib::Object::new()
     }
 
     fn set_message(&self, message: &Self::Message);

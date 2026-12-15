@@ -1,6 +1,8 @@
 mod client_manager_view;
 mod client_view;
 mod components;
+pub(crate) mod emoji_font;
+pub(crate) mod icons;
 mod login;
 pub(crate) mod navigation;
 mod session;

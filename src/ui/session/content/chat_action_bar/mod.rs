@@ -264,6 +264,11 @@ mod imp {
     }
 
     impl ObjectImpl for ChatActionBar {
+        fn signals() -> &'static [glib::subclass::Signal] {
+            static SIGNALS: OnceLock<Vec<glib::subclass::Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| vec![glib::subclass::Signal::builder("message-sent").build()])
+        }
+
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
@@ -468,6 +473,7 @@ impl ChatActionBar {
     }
 
     fn show_emoji_chooser(&self, parent: &impl IsA<gtk::Widget>) {
+        self.hide_autocomplete();
         let imp = self.imp();
         let chooser = {
             let mut slot = imp.emoji_chooser.borrow_mut();
@@ -521,11 +527,26 @@ impl ChatActionBar {
                         ));
                     }
                 ));
+                picker.connect_backspace(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move || {
+                        obj.imp().message_entry.delete_before_cursor();
+                    }
+                ));
+                picker.connect_show(clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move |_| {
+                        obj.imp().message_entry.set_emoji_picker_active(true);
+                    }
+                ));
                 picker.connect_hide(clone!(
                     #[weak(rename_to = obj)]
                     self,
                     move |picker| {
                         picker.pause_animations();
+                        obj.imp().message_entry.set_emoji_picker_active(false);
                         obj.imp().message_entry.grab_focus();
                     }
                 ));
@@ -574,9 +595,11 @@ impl ChatActionBar {
             log::warn!("Error sending sticker: {:?}", e);
         } else if self.chat().map(|c| c.id()) == Some(target_chat_id)
             && *self.imp().topic_id.borrow() == target_topic_id
-            && matches!(self.imp().state.get(), ChatActionBarState::Replying(_))
         {
-            self.set_state(ChatActionBarState::Composing);
+            if matches!(self.imp().state.get(), ChatActionBarState::Replying(_)) {
+                self.set_state(ChatActionBarState::Composing);
+            }
+            self.emit_message_sent();
         }
     }
 
@@ -619,9 +642,11 @@ impl ChatActionBar {
             log::warn!("Error sending animation: {:?}", e);
         } else if self.chat().map(|c| c.id()) == Some(target_chat_id)
             && *self.imp().topic_id.borrow() == target_topic_id
-            && matches!(self.imp().state.get(), ChatActionBarState::Replying(_))
         {
-            self.set_state(ChatActionBarState::Composing);
+            if matches!(self.imp().state.get(), ChatActionBarState::Replying(_)) {
+                self.set_state(ChatActionBarState::Composing);
+            }
+            self.emit_message_sent();
         }
     }
 
@@ -674,6 +699,16 @@ impl ChatActionBar {
                 self.imp().state.get().replying(),
             );
             window.set_topic_id(self.imp().topic_id.borrow().clone());
+            window.connect_close_request(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_| {
+                    obj.emit_message_sent();
+                    glib::Propagation::Proceed
+                }
+            ));
             window.present();
         }
     }
@@ -947,6 +982,23 @@ impl ChatActionBar {
             .get()
             .unwrap()
             .set_target(supergroup.as_ref());
+    }
+
+    pub(crate) fn connect_message_sent<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_closure(
+            "message-sent",
+            false,
+            glib::closure_local!(move |obj: Self| {
+                f(&obj);
+            }),
+        )
+    }
+
+    pub(super) fn emit_message_sent(&self) {
+        self.emit_by_name::<()>("message-sent", &[]);
     }
 }
 
