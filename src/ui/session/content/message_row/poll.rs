@@ -507,14 +507,10 @@ impl MessagePoll {
             return;
         };
         let chat = message.chat_();
-        let chat_id = chat.id();
         let message_id = message.id();
-        let client_id = chat.session_().client_().id();
 
         utils::spawn(async move {
-            if let Err(e) =
-                tdlib::functions::set_poll_answer(chat_id, message_id, next_ids, client_id).await
-            {
+            if let Err(e) = chat.set_poll_answer(message_id, next_ids).await {
                 log::warn!("Failed to set poll answer (msg={message_id}): {e:?}");
             }
         });
@@ -525,12 +521,10 @@ impl MessagePoll {
             return;
         };
         let chat = message.chat_();
-        let chat_id = chat.id();
         let message_id = message.id();
-        let client_id = chat.session_().client_().id();
 
         utils::spawn(async move {
-            if let Err(e) = tdlib::functions::stop_poll(chat_id, message_id, client_id).await {
+            if let Err(e) = chat.stop_poll(message_id).await {
                 log::warn!("Failed to stop poll (msg={message_id}): {e:?}");
             }
         });

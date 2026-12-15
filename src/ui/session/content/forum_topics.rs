@@ -342,44 +342,30 @@ impl ForumTopicsBar {
         }
 
         let chat_id = chat.id();
-        let sg_id = supergroup.id();
-        let client_id = chat.session_().client_().id();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let sg_result = tdlib::functions::get_supergroup(sg_id, client_id).await;
+                let is_forum = matches!(chat.is_forum().await, Ok(true));
                 if obj.imp().load_generation.get() != gen {
                     return;
                 }
-
-                let is_forum = matches!(
-                    sg_result,
-                    Ok(tdlib::enums::Supergroup::Supergroup(sg)) if sg.is_forum
-                );
                 if !is_forum {
                     obj.set_visible(false);
                     return;
                 }
 
-                let topics_result = tdlib::functions::get_forum_topics(
-                    chat_id,
-                    String::new(),
-                    0,
-                    0,
-                    0,
-                    TOPIC_FETCH_LIMIT,
-                    client_id,
-                )
-                .await;
+                let topics_result = chat
+                    .get_forum_topics(String::new(), 0, 0, 0, TOPIC_FETCH_LIMIT)
+                    .await;
 
                 if obj.imp().load_generation.get() != gen {
                     return;
                 }
 
                 match topics_result {
-                    Ok(tdlib::enums::ForumTopics::ForumTopics(data)) => {
+                    Ok(data) => {
                         *obj.imp().topics.borrow_mut() = data.topics;
                         obj.rebuild_pills();
                         obj.set_visible(true);
@@ -657,23 +643,13 @@ impl ForumTopicsDialog {
             stack.set_visible_child_name("loading");
         }
 
-        let chat_id = chat.id();
-        let client_id = chat.session_().client_().id();
-
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = tdlib::functions::get_forum_topics(
-                    chat_id,
-                    query.clone(),
-                    0,
-                    0,
-                    0,
-                    TOPIC_FETCH_LIMIT,
-                    client_id,
-                )
-                .await;
+                let result = chat
+                    .get_forum_topics(query.clone(), 0, 0, 0, TOPIC_FETCH_LIMIT)
+                    .await;
 
                 let imp = obj.imp();
                 if imp.load_generation.get() != gen {
@@ -688,7 +664,7 @@ impl ForumTopicsDialog {
                 }
 
                 match result {
-                    Ok(tdlib::enums::ForumTopics::ForumTopics(data)) => {
+                    Ok(data) => {
                         if query.is_empty() {
                             list_box.append(&obj.build_all_topics_row());
                         }

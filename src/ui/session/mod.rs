@@ -252,21 +252,10 @@ impl Session {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let client_id = model.client_().id();
-                let chat_id = match tdlib::functions::get_chat(id, client_id).await {
-                    Ok(tdlib::enums::Chat::Chat(data)) => Some(data.id),
-                    // Positive ids that aren't chats yet are user ids without a private chat.
-                    Err(_) if id > 0 => {
-                        match tdlib::functions::create_private_chat(id, true, client_id).await {
-                            Ok(tdlib::enums::Chat::Chat(data)) => Some(data.id),
-                            Err(e) => {
-                                log::warn!("Failed to create private chat {id}: {e:?}");
-                                None
-                            }
-                        }
-                    }
+                let chat_id = match model.resolve_or_create_private_chat(id).await {
+                    Ok(chat_id) => Some(chat_id),
                     Err(e) => {
-                        log::warn!("Failed to get chat {id}: {e:?}");
+                        log::warn!("Failed to open chat {id}: {e:?}");
                         None
                     }
                 };

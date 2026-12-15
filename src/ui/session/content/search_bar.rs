@@ -343,26 +343,15 @@ impl ChatSearchBar {
         imp.next_from_message_id.set(0);
         imp.is_loading_more.set(false);
 
-        let chat_id = chat.id();
         let topic_id = imp.topic_id.borrow().clone();
-        let client_id = chat.session_().client_().id();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = tdlib::functions::search_chat_messages(
-                    chat_id,
-                    topic_id,
-                    query,
-                    None,
-                    0,
-                    0,
-                    SEARCH_PAGE_LIMIT,
-                    None,
-                    client_id,
-                )
-                .await;
+                let result = chat
+                    .search_messages(topic_id, query, 0, 0, SEARCH_PAGE_LIMIT, None)
+                    .await;
 
                 let imp = obj.imp();
                 if imp.search_generation.get() != gen {
@@ -370,7 +359,7 @@ impl ChatSearchBar {
                 }
 
                 match result {
-                    Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) => {
+                    Ok(found) => {
                         let ids: Vec<i64> = found.messages.into_iter().map(|m| m.id).collect();
                         let total = if found.total_count >= 0 {
                             found.total_count.max(ids.len() as i32)
@@ -411,26 +400,15 @@ impl ChatSearchBar {
         let gen = imp.search_generation.get();
         imp.is_loading_more.set(true);
 
-        let chat_id = chat.id();
         let topic_id = imp.topic_id.borrow().clone();
-        let client_id = chat.session_().client_().id();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = tdlib::functions::search_chat_messages(
-                    chat_id,
-                    topic_id,
-                    query,
-                    None,
-                    from_message_id,
-                    0,
-                    SEARCH_PAGE_LIMIT,
-                    None,
-                    client_id,
-                )
-                .await;
+                let result = chat
+                    .search_messages(topic_id, query, from_message_id, 0, SEARCH_PAGE_LIMIT, None)
+                    .await;
 
                 let imp = obj.imp();
                 if imp.search_generation.get() != gen {
@@ -438,7 +416,7 @@ impl ChatSearchBar {
                 }
                 imp.is_loading_more.set(false);
 
-                if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = result {
+                if let Ok(found) = result {
                     let mut ids = imp.message_ids.borrow_mut();
                     let prev_len = ids.len();
                     for msg in found.messages {

@@ -444,29 +444,14 @@ impl MessageReactionsBar {
             return;
         };
         let chat = message.chat_();
-        let chat_id = chat.id();
         let message_id = message.id();
-        let client_id = chat.session_().client_().id();
 
         utils::spawn(async move {
             let res = if currently_chosen {
-                tdlib::functions::remove_message_reaction(
-                    chat_id,
-                    message_id,
-                    reaction_type,
-                    client_id,
-                )
-                .await
+                chat.remove_reaction(message_id, reaction_type).await
             } else {
-                tdlib::functions::add_message_reaction(
-                    chat_id,
-                    message_id,
-                    reaction_type,
-                    false,
-                    true,
-                    client_id,
-                )
-                .await
+                chat.add_reaction(message_id, reaction_type, false, true)
+                    .await
             };
             if let Err(e) = res {
                 log::warn!("Failed to toggle reaction on message {message_id}: {e:?}");
@@ -499,26 +484,18 @@ impl MessageReactionsBar {
             flow.remove_all();
         }
 
-        let client_id = chat.session_().client_().id();
-
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let res = tdlib::functions::get_message_available_reactions(
-                    chat_id,
-                    message_id,
-                    8,
-                    client_id,
-                )
-                .await;
+                let res = chat.get_available_reactions(message_id).await;
 
                 if obj.imp().picker_generation.get() != gen {
                     return;
                 }
 
                 match res {
-                    Ok(tdlib::enums::AvailableReactions::AvailableReactions(avail)) => {
+                    Ok(avail) => {
                         obj.populate_picker(key, avail);
                     }
                     Err(e) => {

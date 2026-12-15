@@ -142,11 +142,28 @@ impl Window {
         self.notifier()
             .withdraw(&chat_notification_id(client_id, chat_id));
 
+        let chat = self
+            .client_manager_view()
+            .client_manager()
+            .sessions()
+            .into_iter()
+            .find(|s| s.client_().id() == client_id)
+            .and_then(|s| s.try_chat(chat_id));
+
         utils::spawn(async move {
-            if let Err(e) =
-                tdlib::functions::view_messages(chat_id, vec![message_id], None, true, client_id)
+            let result = match chat {
+                Some(chat) => chat.mark_messages_viewed(vec![message_id], true).await,
+                None => {
+                    model::Chat::mark_messages_viewed_for_client(
+                        client_id,
+                        chat_id,
+                        vec![message_id],
+                        true,
+                    )
                     .await
-            {
+                }
+            };
+            if let Err(e) = result {
                 log::warn!("Failed to mark chat {chat_id} as read: {e:?}");
             }
         });

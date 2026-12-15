@@ -358,22 +358,12 @@ impl Row {
     fn pin_message(&self) {
         if let Some(message) = self.primary_message() {
             let chat = message.chat_();
-            let chat_id = chat.id();
             let message_id = message.id();
-            let client_id = chat.session_().client_().id();
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 async move {
-                    match tdlib::functions::pin_chat_message(
-                        chat_id,
-                        message_id,
-                        false,
-                        false,
-                        client_id,
-                    )
-                    .await
-                    {
+                    match chat.pin_message(message_id, false, false).await {
                         Ok(()) => {
                             utils::show_toast(&obj, gettext("Message pinned"));
                             let _ = obj.activate_action("chat-history.refresh-pinned", None);

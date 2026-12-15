@@ -265,7 +265,6 @@ impl PinnedMessageBar {
 
         let chat_id = chat.id();
         let topic_id = imp.topic_id.borrow().clone();
-        let client_id = chat.session_().client_().id();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -273,18 +272,16 @@ impl PinnedMessageBar {
             #[weak]
             chat,
             async move {
-                let result = tdlib::functions::search_chat_messages(
-                    chat_id,
-                    topic_id,
-                    String::new(),
-                    None,
-                    0,
-                    0,
-                    1,
-                    Some(tdlib::enums::SearchMessagesFilter::Pinned),
-                    client_id,
-                )
-                .await;
+                let result = chat
+                    .search_messages(
+                        topic_id,
+                        String::new(),
+                        0,
+                        0,
+                        1,
+                        Some(tdlib::enums::SearchMessagesFilter::Pinned),
+                    )
+                    .await;
 
                 let imp = obj.imp();
                 if imp.load_generation.get() != gen {
@@ -292,7 +289,7 @@ impl PinnedMessageBar {
                 }
 
                 match result {
-                    Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) => {
+                    Ok(found) => {
                         if let Some(td_msg) = found.messages.into_iter().next() {
                             let message = model::Message::new(&chat, td_msg);
                             let msg_id = message.id();
@@ -334,15 +331,13 @@ impl PinnedMessageBar {
             return;
         }
 
-        let chat_id = chat.id();
-        let client_id = chat.session_().client_().id();
         self.imp().unpin_button.set_sensitive(false);
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let res = tdlib::functions::unpin_chat_message(chat_id, message_id, client_id).await;
+                let res = chat.unpin_message(message_id).await;
                 obj.imp().unpin_button.set_sensitive(true);
                 match res {
                     Ok(_) => obj.refresh(),

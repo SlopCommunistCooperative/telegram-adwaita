@@ -143,6 +143,14 @@ mod imp {
 
             let obj = &*self.obj();
 
+            self.search.connect_chat_selected(clone!(
+                #[weak]
+                obj,
+                move |_, chat| {
+                    obj.set_selected_chat(Some(&chat));
+                }
+            ));
+
             let session_expr = Self::Type::this_expression("session");
 
             session_expr

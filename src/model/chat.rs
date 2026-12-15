@@ -13,7 +13,9 @@ use gtk::subclass::prelude::*;
 
 use crate::model;
 use crate::types::ChatId;
+use crate::types::ClientId;
 use crate::types::MessageId;
+use crate::types::UserId;
 
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "ChatType")]
@@ -787,21 +789,379 @@ impl Chat {
         &self,
         topic: Option<tdlib::enums::MessageTopic>,
     ) -> Result<Option<MessageId>, tdlib::types::Error> {
-        let client_id = self.session_().client_().id();
-        let result = tdlib::functions::search_chat_messages(
-            self.id(),
-            topic,
-            String::new(),
-            None,
-            0,
-            0,
-            100,
-            Some(tdlib::enums::SearchMessagesFilter::UnreadMention),
-            client_id,
-        )
-        .await;
+        let data = self
+            .search_messages(
+                topic,
+                String::new(),
+                0,
+                0,
+                100,
+                Some(tdlib::enums::SearchMessagesFilter::UnreadMention),
+            )
+            .await?;
 
-        let tdlib::enums::FoundChatMessages::FoundChatMessages(data) = result?;
         Ok(data.messages.iter().map(|m| m.id).min())
+    }
+
+    fn client_id(&self) -> Result<ClientId, tdlib::types::Error> {
+        self.session()
+            .map(|s| s.client_().id())
+            .ok_or_else(|| tdlib::types::Error {
+                code: -1,
+                message: "Chat session is no longer available".into(),
+            })
+    }
+
+    // === Message Pinning ===
+
+    pub(crate) async fn pin_message(
+        &self,
+        message_id: MessageId,
+        disable_notification: bool,
+        only_for_self: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::pin_chat_message(
+            self.id(),
+            message_id,
+            disable_notification,
+            only_for_self,
+            self.client_id()?,
+        )
+        .await
+    }
+
+    pub(crate) async fn unpin_message(
+        &self,
+        message_id: MessageId,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::unpin_chat_message(self.id(), message_id, self.client_id()?).await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn unpin_all_messages(&self) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::unpin_all_chat_messages(self.id(), self.client_id()?).await
+    }
+
+    // === Reactions ===
+
+    pub(crate) async fn get_available_reactions(
+        &self,
+        message_id: MessageId,
+    ) -> Result<tdlib::types::AvailableReactions, tdlib::types::Error> {
+        const REACTION_PICKER_ROW_SIZE: i32 = 8;
+        let tdlib::enums::AvailableReactions::AvailableReactions(avail) =
+            tdlib::functions::get_message_available_reactions(
+                self.id(),
+                message_id,
+                REACTION_PICKER_ROW_SIZE,
+                self.client_id()?,
+            )
+            .await?;
+        Ok(avail)
+    }
+
+    pub(crate) async fn add_reaction(
+        &self,
+        message_id: MessageId,
+        reaction: tdlib::enums::ReactionType,
+        is_big: bool,
+        update_recent: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::add_message_reaction(
+            self.id(),
+            message_id,
+            reaction,
+            is_big,
+            update_recent,
+            self.client_id()?,
+        )
+        .await
+    }
+
+    pub(crate) async fn remove_reaction(
+        &self,
+        message_id: MessageId,
+        reaction: tdlib::enums::ReactionType,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::remove_message_reaction(
+            self.id(),
+            message_id,
+            reaction,
+            self.client_id()?,
+        )
+        .await
+    }
+
+    // === Polls ===
+
+    pub(crate) async fn set_poll_answer(
+        &self,
+        message_id: MessageId,
+        option_ids: Vec<i32>,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::set_poll_answer(self.id(), message_id, option_ids, self.client_id()?)
+            .await
+    }
+
+    pub(crate) async fn stop_poll(&self, message_id: MessageId) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::stop_poll(self.id(), message_id, self.client_id()?).await
+    }
+
+    // === Read Receipts & Search ===
+
+    pub(crate) async fn mark_messages_viewed(
+        &self,
+        message_ids: Vec<MessageId>,
+        force_read: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        Self::mark_messages_viewed_for_client(
+            self.client_id()?,
+            self.id(),
+            message_ids,
+            force_read,
+        )
+        .await
+    }
+
+    pub(crate) async fn mark_messages_viewed_for_client(
+        client_id: ClientId,
+        chat_id: ChatId,
+        message_ids: Vec<MessageId>,
+        force_read: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::view_messages(chat_id, message_ids, None, force_read, client_id).await
+    }
+
+    pub(crate) async fn search_messages(
+        &self,
+        topic_id: Option<tdlib::enums::MessageTopic>,
+        query: String,
+        from_message_id: MessageId,
+        offset: i32,
+        limit: i32,
+        filter: Option<tdlib::enums::SearchMessagesFilter>,
+    ) -> Result<tdlib::types::FoundChatMessages, tdlib::types::Error> {
+        let tdlib::enums::FoundChatMessages::FoundChatMessages(found) =
+            tdlib::functions::search_chat_messages(
+                self.id(),
+                topic_id,
+                query,
+                None,
+                from_message_id,
+                offset,
+                limit,
+                filter,
+                self.client_id()?,
+            )
+            .await?;
+        Ok(found)
+    }
+
+    // === Forum Topics ===
+
+    pub(crate) async fn is_forum(&self) -> Result<bool, tdlib::types::Error> {
+        let Some(supergroup) = self.chat_type().supergroup().cloned() else {
+            return Ok(false);
+        };
+        if supergroup.is_channel() {
+            return Ok(false);
+        }
+        let tdlib::enums::Supergroup::Supergroup(sg) =
+            tdlib::functions::get_supergroup(supergroup.id(), self.client_id()?).await?;
+        Ok(sg.is_forum)
+    }
+
+    pub(crate) async fn get_forum_topics(
+        &self,
+        query: String,
+        offset_date: i32,
+        offset_message_id: MessageId,
+        offset_forum_topic_id: i32,
+        limit: i32,
+    ) -> Result<tdlib::types::ForumTopics, tdlib::types::Error> {
+        let tdlib::enums::ForumTopics::ForumTopics(data) = tdlib::functions::get_forum_topics(
+            self.id(),
+            query,
+            offset_date,
+            offset_message_id,
+            offset_forum_topic_id,
+            limit,
+            self.client_id()?,
+        )
+        .await?;
+        Ok(data)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn create_forum_topic(
+        &self,
+        name: String,
+        icon: tdlib::types::ForumTopicIcon,
+    ) -> Result<tdlib::types::ForumTopicInfo, tdlib::types::Error> {
+        let tdlib::enums::ForumTopicInfo::ForumTopicInfo(info) =
+            tdlib::functions::create_forum_topic(self.id(), name, false, icon, self.client_id()?)
+                .await?;
+        Ok(info)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn toggle_forum_topic_is_closed(
+        &self,
+        forum_topic_id: i32,
+        is_closed: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::toggle_forum_topic_is_closed(
+            self.id(),
+            forum_topic_id,
+            is_closed,
+            self.client_id()?,
+        )
+        .await
+    }
+
+    // === Quick Text & Bot Sharing ===
+
+    #[allow(dead_code)]
+    pub(crate) async fn send_text_content(
+        &self,
+        topic_id: Option<tdlib::enums::MessageTopic>,
+        reply_to: Option<tdlib::enums::InputMessageReplyTo>,
+        text: String,
+    ) -> Result<tdlib::types::Message, tdlib::types::Error> {
+        let content =
+            tdlib::enums::InputMessageContent::InputMessageText(tdlib::types::InputMessageText {
+                text: tdlib::types::FormattedText {
+                    text,
+                    entities: Vec::new(),
+                },
+                link_preview_options: None,
+                clear_draft: false,
+            });
+        let tdlib::enums::Message::Message(msg) = tdlib::functions::send_message(
+            self.id(),
+            topic_id,
+            reply_to,
+            None,
+            content,
+            self.client_id()?,
+        )
+        .await?;
+        Ok(msg)
+    }
+
+    pub(crate) async fn share_users_with_bot(
+        &self,
+        message_id: MessageId,
+        button_id: i32,
+        shared_user_ids: Vec<UserId>,
+        only_check: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::share_users_with_bot(
+            self.id(),
+            message_id,
+            button_id,
+            shared_user_ids,
+            only_check,
+            self.client_id()?,
+        )
+        .await
+    }
+
+    pub(crate) async fn share_chat_with_bot(
+        &self,
+        message_id: MessageId,
+        button_id: i32,
+        shared_chat_id: ChatId,
+        only_check: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::share_chat_with_bot(
+            self.id(),
+            message_id,
+            button_id,
+            shared_chat_id,
+            only_check,
+            self.client_id()?,
+        )
+        .await
+    }
+}
+
+impl model::ClientStateSession {
+    /// Resolves `id` as a chat, or creates its private chat when `id > 0` refers to a user.
+    pub(crate) async fn resolve_or_create_private_chat(
+        &self,
+        id: ChatId,
+    ) -> Result<ChatId, tdlib::types::Error> {
+        let client_id = self.client_().id();
+        match tdlib::functions::get_chat(id, client_id).await {
+            Ok(tdlib::enums::Chat::Chat(data)) => Ok(data.id),
+            // Positive ids that aren't chats yet are user ids without a private chat.
+            Err(_) if id > 0 => {
+                let tdlib::enums::Chat::Chat(data) =
+                    tdlib::functions::create_private_chat(id, true, client_id).await?;
+                Ok(data.id)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) async fn create_private_chat(
+        &self,
+        user_id: UserId,
+        force: bool,
+    ) -> Result<ChatId, tdlib::types::Error> {
+        let tdlib::enums::Chat::Chat(data) =
+            tdlib::functions::create_private_chat(user_id, force, self.client_().id()).await?;
+        Ok(data.id)
+    }
+
+    pub(crate) async fn search_chats(
+        &self,
+        query: String,
+        limit: i32,
+    ) -> Result<Vec<ChatId>, tdlib::types::Error> {
+        let tdlib::enums::Chats::Chats(data) =
+            tdlib::functions::search_chats(query, limit, self.client_().id()).await?;
+        Ok(data.chat_ids)
+    }
+
+    pub(crate) async fn search_chats_on_server(
+        &self,
+        query: String,
+        limit: i32,
+    ) -> Result<Vec<ChatId>, tdlib::types::Error> {
+        let tdlib::enums::Chats::Chats(data) =
+            tdlib::functions::search_chats_on_server(query, limit, self.client_().id()).await?;
+        Ok(data.chat_ids)
+    }
+
+    pub(crate) async fn search_contacts(
+        &self,
+        query: String,
+        limit: i32,
+    ) -> Result<Vec<UserId>, tdlib::types::Error> {
+        let tdlib::enums::Users::Users(data) =
+            tdlib::functions::search_contacts(query, limit, self.client_().id()).await?;
+        Ok(data.user_ids)
+    }
+
+    pub(crate) async fn search_public_chats(
+        &self,
+        query: String,
+    ) -> Result<Vec<ChatId>, tdlib::types::Error> {
+        let tdlib::enums::Chats::Chats(data) =
+            tdlib::functions::search_public_chats(query, self.client_().id()).await?;
+        Ok(data.chat_ids)
+    }
+
+    pub(crate) async fn clear_recently_found_chats(&self) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::clear_recently_found_chats(self.client_().id()).await
+    }
+
+    pub(crate) async fn add_recently_found_chat(
+        &self,
+        chat_id: ChatId,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::add_recently_found_chat(chat_id, self.client_().id()).await
     }
 }

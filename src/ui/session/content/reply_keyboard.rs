@@ -186,7 +186,6 @@ pub(crate) async fn handle_keyboard_button(
         return;
     };
     let session = chat.session_();
-    let client_id = session.client_().id();
 
     match button.r#type {
         T::Text => {
@@ -255,15 +254,9 @@ pub(crate) async fn handle_keyboard_button(
                 return;
             };
 
-            if let Err(e) = tdlib::functions::share_users_with_bot(
-                chat.id(),
-                message_id,
-                request.id,
-                user_ids,
-                false,
-                client_id,
-            )
-            .await
+            if let Err(e) = chat
+                .share_users_with_bot(message_id, request.id, user_ids, false)
+                .await
             {
                 log::warn!("Failed to share users with bot: {e:?}");
                 utils::show_toast(
@@ -285,15 +278,9 @@ pub(crate) async fn handle_keyboard_button(
             // Let TDLib verify the chat against the request (admin rights, forum, ...)
             // before actually sharing it.
             for only_check in [true, false] {
-                if let Err(e) = tdlib::functions::share_chat_with_bot(
-                    chat.id(),
-                    message_id,
-                    request.id,
-                    shared,
-                    only_check,
-                    client_id,
-                )
-                .await
+                if let Err(e) = chat
+                    .share_chat_with_bot(message_id, request.id, shared, only_check)
+                    .await
                 {
                     log::warn!("Failed to share chat with bot (only_check={only_check}): {e:?}");
                     utils::show_toast(
