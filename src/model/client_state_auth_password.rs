@@ -129,4 +129,21 @@ impl ClientStateAuthPassword {
             }
         }
     }
+
+    pub(crate) async fn delete_account(&self, reason: String) -> Result<(), tdlib::types::Error> {
+        let Some(client) = self.auth().and_then(|a| a.client()) else {
+            return Err(tdlib::types::Error {
+                code: -1,
+                message: "Client is no longer available".into(),
+            });
+        };
+
+        match tdlib::functions::delete_account(reason, String::new(), client.id()).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                log::error!("Failed to delete account: {e:?}");
+                Err(e)
+            }
+        }
+    }
 }

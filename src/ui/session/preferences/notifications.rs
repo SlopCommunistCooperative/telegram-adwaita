@@ -8,6 +8,7 @@ use gtk::gio;
 use gtk::glib;
 
 use super::PreferencesDialog;
+use crate::model;
 use crate::utils;
 
 pub(super) fn build_page(dialog: &PreferencesDialog) -> adw::PreferencesPage {
@@ -194,7 +195,10 @@ fn confirm_reset_all(dialog: &PreferencesDialog, scope_controls: &[ScopeControls
                     #[weak]
                     dialog,
                     async move {
-                        match tdlib::functions::reset_all_notification_settings(client_id).await {
+                        match model::SettingsDomain::new(client_id)
+                            .reset_all_notification_settings()
+                            .await
+                        {
                             Ok(()) => {
                                 for scope in &controls {
                                     scope.load(&dialog);
@@ -253,12 +257,13 @@ fn open_exceptions_subpage(dialog: &PreferencesDialog) {
         #[weak]
         loading_row,
         async move {
-            let result =
-                tdlib::functions::get_chat_notification_settings_exceptions(None, false, client_id)
-                    .await;
+            let settings_domain = model::SettingsDomain::new(client_id);
+            let result = settings_domain
+                .get_chat_notification_settings_exceptions(None, false)
+                .await;
 
             let chat_ids = match result {
-                Ok(tdlib::enums::Chats::Chats(chats)) => chats.chat_ids,
+                Ok(chats) => chats.chat_ids,
                 Err(err) => {
                     group.remove(&loading_row);
                     dialog
@@ -277,10 +282,8 @@ fn open_exceptions_subpage(dialog: &PreferencesDialog) {
                 {
                     Some((chat.title(), chat.notification_settings().0))
                 } else {
-                    match tdlib::functions::get_chat(chat_id, client_id).await {
-                        Ok(tdlib::enums::Chat::Chat(td_chat)) => {
-                            Some((td_chat.title, td_chat.notification_settings))
-                        }
+                    match settings_domain.get_chat(chat_id).await {
+                        Ok(td_chat) => Some((td_chat.title, td_chat.notification_settings)),
                         Err(err) => {
                             log::warn!(
                                 "Failed to fetch chat {chat_id} for notification exceptions: {err:?}"
@@ -341,12 +344,12 @@ fn open_exceptions_subpage(dialog: &PreferencesDialog) {
                             #[weak]
                             reset_button,
                             async move {
-                                match tdlib::functions::set_chat_notification_settings(
-                                    chat_id,
-                                    default_chat_notification_settings(),
-                                    client_id,
-                                )
-                                .await
+                                match settings_domain
+                                    .set_chat_notification_settings(
+                                        chat_id,
+                                        default_chat_notification_settings(),
+                                    )
+                                    .await
                                 {
                                     Ok(()) => {
                                         group.remove(&row);
@@ -527,15 +530,11 @@ impl ScopeControls {
             #[weak]
             dialog,
             async move {
-                match tdlib::functions::get_scope_notification_settings(
-                    controls.scope.clone(),
-                    client_id,
-                )
-                .await
+                match model::SettingsDomain::new(client_id)
+                    .get_scope_notification_settings(controls.scope.clone())
+                    .await
                 {
-                    Ok(tdlib::enums::ScopeNotificationSettings::ScopeNotificationSettings(
-                        settings,
-                    )) => {
+                    Ok(settings) => {
                         controls.apply(settings);
                     }
                     Err(err) => {
@@ -622,12 +621,9 @@ impl ScopeControls {
             #[weak]
             dialog,
             async move {
-                if let Err(err) = tdlib::functions::set_scope_notification_settings(
-                    controls.scope.clone(),
-                    updated,
-                    client_id,
-                )
-                .await
+                if let Err(err) = model::SettingsDomain::new(client_id)
+                    .set_scope_notification_settings(controls.scope.clone(), updated)
+                    .await
                 {
                     controls.apply(previous);
                     dialog

@@ -5,6 +5,7 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
 
+use crate::model;
 use crate::utils;
 
 use super::PreferencesDialog;
@@ -117,8 +118,8 @@ fn update_summary_row(dialog: &PreferencesDialog, summary_row: &adw::ActionRow) 
         #[weak]
         summary_row,
         async move {
-            match tdlib::functions::get_proxies(client_id).await {
-                Ok(tdlib::enums::AddedProxies::AddedProxies(added)) => {
+            match model::SettingsDomain::new(client_id).get_proxies().await {
+                Ok(added) => {
                     summary_row.set_subtitle(&format_summary_subtitle(&added.proxies));
                 }
                 Err(err) => {
@@ -229,7 +230,9 @@ fn open_proxy_settings_subpage(dialog: &PreferencesDialog, summary_row: &adw::Ac
                 switch.set_sensitive(false);
                 let view = view.clone();
                 utils::spawn(async move {
-                    let res = tdlib::functions::enable_proxy(proxy_id, client_id).await;
+                    let res = model::SettingsDomain::new(client_id)
+                        .enable_proxy(proxy_id)
+                        .await;
                     if let Some(dialog) = view.dialog.upgrade() {
                         match res {
                             Ok(()) => {
@@ -250,7 +253,7 @@ fn open_proxy_settings_subpage(dialog: &PreferencesDialog, summary_row: &adw::Ac
                 switch.set_sensitive(false);
                 let view = view.clone();
                 utils::spawn(async move {
-                    let res = tdlib::functions::disable_proxy(client_id).await;
+                    let res = model::SettingsDomain::new(client_id).disable_proxy().await;
                     if let Some(dialog) = view.dialog.upgrade() {
                         match res {
                             Ok(()) => {
@@ -307,7 +310,7 @@ fn refresh_proxy_settings(view: &ProxySettingsView) {
 
     let view = view.clone();
     utils::spawn(async move {
-        let result = tdlib::functions::get_proxies(client_id).await;
+        let result = model::SettingsDomain::new(client_id).get_proxies().await;
         if view.refresh_generation.get() != gen {
             return;
         }
@@ -316,7 +319,7 @@ fn refresh_proxy_settings(view: &ProxySettingsView) {
         };
 
         match result {
-            Ok(tdlib::enums::AddedProxies::AddedProxies(added)) => {
+            Ok(added) => {
                 let proxies = added.proxies;
                 if let Some(summary_row) = view.summary_row.upgrade() {
                     summary_row.set_subtitle(&format_summary_subtitle(&proxies));
@@ -430,7 +433,10 @@ fn build_saved_proxy_row(
                 #[weak]
                 btn,
                 async move {
-                    match tdlib::functions::enable_proxy(proxy_id, client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .enable_proxy(proxy_id)
+                        .await
+                    {
                         Ok(()) => {
                             view.last_proxy_id.set(Some(proxy_id));
                             if let Some(dialog) = view.dialog.upgrade() {
@@ -545,7 +551,9 @@ fn spawn_ping_row(
         #[weak]
         row,
         async move {
-            let res = tdlib::functions::ping_proxy(Some(proxy), client_id).await;
+            let res = model::SettingsDomain::new(client_id)
+                .ping_proxy(Some(proxy))
+                .await;
             if let Some(btn) = button_weak.and_then(|w| w.upgrade()) {
                 btn.set_sensitive(true);
             }
@@ -554,7 +562,7 @@ fn spawn_ping_row(
             }
 
             let status = match res {
-                Ok(tdlib::enums::Seconds::Seconds(s)) if s.seconds >= 0.0 => {
+                Ok(s) if s.seconds >= 0.0 => {
                     let ms = (s.seconds * 1000.0).round().max(1.0) as i64;
                     crate::gettext_fmt!("{} ms", ms)
                 }
@@ -597,7 +605,10 @@ fn confirm_remove_proxy(view: &ProxySettingsView, added: &tdlib::types::AddedPro
         };
         let view = view.clone();
         utils::spawn(async move {
-            match tdlib::functions::remove_proxy(proxy_id, client_id).await {
+            match model::SettingsDomain::new(client_id)
+                .remove_proxy(proxy_id)
+                .await
+            {
                 Ok(()) => {
                     if let Some(dialog) = view.dialog.upgrade() {
                         dialog.show_toast(&gettext("Proxy removed"));
@@ -850,23 +861,19 @@ fn open_proxy_form_subpage(
                 #[weak]
                 test_button_row,
                 async move {
-                    match tdlib::functions::test_proxy(
-                        proxy.clone(),
-                        0,
-                        TEST_TIMEOUT_SECONDS,
-                        client_id,
-                    )
-                    .await
+                    let settings_domain = model::SettingsDomain::new(client_id);
+                    match settings_domain
+                        .test_proxy(proxy.clone(), 0, TEST_TIMEOUT_SECONDS)
+                        .await
                     {
                         Ok(()) => {
-                            let msg =
-                                match tdlib::functions::ping_proxy(Some(proxy), client_id).await {
-                                    Ok(tdlib::enums::Seconds::Seconds(s)) if s.seconds >= 0.0 => {
-                                        let ms = (s.seconds * 1000.0).round().max(1.0) as i64;
-                                        crate::gettext_fmt!("Connected · {} ms", ms)
-                                    }
-                                    Ok(_) | Err(_) => gettext("Connected"),
-                                };
+                            let msg = match settings_domain.ping_proxy(Some(proxy)).await {
+                                Ok(s) if s.seconds >= 0.0 => {
+                                    let ms = (s.seconds * 1000.0).round().max(1.0) as i64;
+                                    crate::gettext_fmt!("Connected · {} ms", ms)
+                                }
+                                Ok(_) | Err(_) => gettext("Connected"),
+                            };
                             test_status_row.set_subtitle(&msg);
                             dialog.show_toast(&msg);
                         }
@@ -919,12 +926,12 @@ fn open_proxy_form_subpage(
                     #[weak]
                     dialog,
                     async move {
+                        let settings_domain = model::SettingsDomain::new(client_id);
                         let res = match edit_id {
                             Some(proxy_id) => {
-                                tdlib::functions::edit_proxy(proxy_id, proxy, enable, client_id)
-                                    .await
+                                settings_domain.edit_proxy(proxy_id, proxy, enable).await
                             }
-                            None => tdlib::functions::add_proxy(proxy, enable, client_id).await,
+                            None => settings_domain.add_proxy(proxy, enable).await,
                         };
 
                         match res {

@@ -292,7 +292,8 @@ async fn on_change_profile_photo(dialog: &PreferencesDialog) {
         photo: tdlib::enums::InputFile::Local(tdlib::types::InputFileLocal { path }),
     });
 
-    match tdlib::functions::set_profile_photo(photo, true, client_id).await {
+    let settings_domain = model::SettingsDomain::new(client_id);
+    match settings_domain.set_profile_photo(photo, true).await {
         Ok(()) => dialog.show_toast(&gettext("Profile photo updated")),
         Err(err) => dialog.show_error_toast(&gettext("Failed to update profile photo"), &err),
     }
@@ -306,8 +307,9 @@ async fn on_delete_profile_photo(dialog: &PreferencesDialog) {
         return;
     };
 
-    let photos = match tdlib::functions::get_user_profile_photos(me.id(), 0, 1, client_id).await {
-        Ok(tdlib::enums::ChatPhotos::ChatPhotos(photos)) => photos,
+    let settings_domain = model::SettingsDomain::new(client_id);
+    let photos = match settings_domain.get_user_profile_photos(me.id(), 0, 1).await {
+        Ok(photos) => photos,
         Err(err) => {
             dialog.show_error_toast(&gettext("Failed to load profile photos"), &err);
             return;
@@ -338,7 +340,7 @@ async fn on_delete_profile_photo(dialog: &PreferencesDialog) {
         return;
     }
 
-    match tdlib::functions::delete_profile_photo(photo_id, client_id).await {
+    match settings_domain.delete_profile_photo(photo_id).await {
         Ok(()) => dialog.show_toast(&gettext("Profile photo deleted")),
         Err(err) => dialog.show_error_toast(&gettext("Failed to delete profile photo"), &err),
     }
@@ -404,7 +406,7 @@ fn build_profile_info_group(
                 #[weak]
                 dialog,
                 async move {
-                    match tdlib::functions::set_bio(bio, client_id).await {
+                    match model::SettingsDomain::new(client_id).set_bio(bio).await {
                         Ok(()) => dialog.show_toast(&gettext("Bio updated")),
                         Err(err) => dialog.show_error_toast(&gettext("Failed to update bio"), &err),
                     }
@@ -435,7 +437,10 @@ fn build_profile_info_group(
                 #[weak]
                 row,
                 async move {
-                    match tdlib::functions::set_username(username.clone(), client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .set_username(username.clone())
+                        .await
+                    {
                         Ok(()) => {
                             set_entry_text_silently(&row, &username);
                             dialog.show_toast(&gettext("Username updated"));
@@ -549,9 +554,7 @@ fn load_account_details(
         #[weak]
         premium_badge,
         async move {
-            if let Ok(tdlib::enums::User::User(td_user)) =
-                tdlib::functions::get_user(user_id, client_id).await
-            {
+            if let Ok(td_user) = model::SettingsDomain::new(client_id).get_user(user_id).await {
                 premium_badge.set_visible(td_user.is_premium);
             }
         }
@@ -569,10 +572,11 @@ fn load_account_details(
         #[strong]
         bio_max_len,
         async move {
-            if let Ok(tdlib::enums::OptionValue::Integer(opt)) =
-                tdlib::functions::get_option("bio_length_max".to_string(), client_id).await
+            if let Ok(Some(value)) = model::SettingsDomain::new(client_id)
+                .get_option_integer("bio_length_max")
+                .await
             {
-                if let Ok(max) = usize::try_from(opt.value) {
+                if let Ok(max) = usize::try_from(value) {
                     if max > 0 {
                         bio_max_len.set(max);
                         update_bio_counter(&bio_row, &bio_len_label, max);
@@ -600,8 +604,11 @@ fn load_account_details(
         #[weak]
         personal_channel_row,
         async move {
-            let full_info = match tdlib::functions::get_user_full_info(user_id, client_id).await {
-                Ok(tdlib::enums::UserFullInfo::UserFullInfo(info)) => info,
+            let full_info = match model::SettingsDomain::new(client_id)
+                .get_user_full_info(user_id)
+                .await
+            {
+                Ok(info) => info,
                 Err(err) => {
                     dialog.show_error_toast(&gettext("Failed to load profile information"), &err);
                     return;
@@ -743,7 +750,8 @@ fn push_birthdate_subpage(
                 #[strong]
                 birthdate,
                 async move {
-                    match tdlib::functions::set_birthdate(Some(new_birthdate.clone()), client_id)
+                    match model::SettingsDomain::new(client_id)
+                        .set_birthdate(Some(new_birthdate.clone()))
                         .await
                     {
                         Ok(()) => {
@@ -780,7 +788,10 @@ fn push_birthdate_subpage(
                 #[strong]
                 birthdate,
                 async move {
-                    match tdlib::functions::set_birthdate(None, client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .set_birthdate(None)
+                        .await
+                    {
                         Ok(()) => {
                             *birthdate.borrow_mut() = None;
                             main_row.set_subtitle(&format_birthdate(None));
@@ -847,8 +858,11 @@ fn push_personal_channel_subpage(
         #[strong]
         personal_chat_id,
         async move {
-            let chats = match tdlib::functions::get_suitable_personal_chats(client_id).await {
-                Ok(tdlib::enums::Chats::Chats(chats)) => chats,
+            let chats = match model::SettingsDomain::new(client_id)
+                .get_suitable_personal_chats()
+                .await
+            {
+                Ok(chats) => chats,
                 Err(err) => {
                     group.remove(&loading_row);
                     let err_row = adw::ActionRow::builder()
@@ -938,7 +952,10 @@ fn build_personal_channel_option_row(
                 #[strong]
                 personal_chat_id,
                 async move {
-                    match tdlib::functions::set_personal_chat(chat_id, client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .set_personal_chat(chat_id)
+                        .await
+                    {
                         Ok(()) => {
                             personal_chat_id.set(chat_id);
                             main_row.set_subtitle(&title_owned);
@@ -1034,7 +1051,7 @@ async fn on_log_out(dialog: &PreferencesDialog) {
     };
 
     let client = dialog.session_model().and_then(|m| m.client());
-    match tdlib::functions::log_out(client_id).await {
+    match model::SettingsDomain::new(client_id).log_out().await {
         Ok(()) => {
             if let Some(client) = client {
                 client.remove();
@@ -1098,8 +1115,8 @@ async fn resolve_chat_title(
     if let Some(chat) = session_model.and_then(|s| s.try_chat(chat_id)) {
         return chat.title();
     }
-    match tdlib::functions::get_chat(chat_id, client_id).await {
-        Ok(tdlib::enums::Chat::Chat(chat)) => chat.title,
+    match model::SettingsDomain::new(client_id).get_chat(chat_id).await {
+        Ok(chat) => chat.title,
         Err(_) => format!("Chat {chat_id}"),
     }
 }
@@ -1131,7 +1148,10 @@ fn connect_name_apply(
                 #[weak]
                 dialog,
                 async move {
-                    match tdlib::functions::set_name(first, last, client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .set_name(first, last)
+                        .await
+                    {
                         Ok(()) => dialog.show_toast(&gettext("Name updated")),
                         Err(err) => {
                             dialog.show_error_toast(&gettext("Failed to update name"), &err)

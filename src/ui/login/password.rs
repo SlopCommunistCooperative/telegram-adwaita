@@ -254,23 +254,24 @@ impl Password {
                 move |response| {
                     if response == "delete" {
                         obj.freeze(true);
-                        let client_id = obj.model().unwrap().auth().unwrap().client().unwrap().id();
+                        let Some(model) = obj.model() else {
+                            obj.freeze(false);
+                            return;
+                        };
 
                         utils::spawn(clone!(
                             #[weak]
                             obj,
                             async move {
-                                let result = tdlib::functions::delete_account(
-                                    "Cloud password lost and not recoverable".into(),
-                                    String::new(),
-                                    client_id,
-                                )
-                                .await;
+                                let result = model
+                                    .delete_account(
+                                        "Cloud password lost and not recoverable".into(),
+                                    )
+                                    .await;
 
                                 // Just unfreeze in case of an error, else stay frozen until we are
                                 // redirected to the welcome page.
                                 if let Err(e) = result {
-                                    log::error!("Failed to delete account: {e:?}");
                                     utils::show_toast(
                                         &obj,
                                         gettext_f(

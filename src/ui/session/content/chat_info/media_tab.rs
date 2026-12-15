@@ -155,7 +155,7 @@ impl MediaTab {
         let expected_gen = generation.get();
         let chat_id = chat.id();
         let session = chat.session_();
-        let client_id = session.client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&session);
 
         self.spinner.set_visible(true);
         self.spinner.start();
@@ -172,18 +172,14 @@ impl MediaTab {
             #[weak]
             session,
             async move {
-                let res = tdlib::functions::search_chat_messages(
-                    chat_id,
-                    None,
-                    String::new(),
-                    None,
-                    from_message_id,
-                    0,
-                    MEDIA_PAGE_SIZE,
-                    Some(tdlib::enums::SearchMessagesFilter::PhotoAndVideo),
-                    client_id,
-                )
-                .await;
+                let res = chat_info
+                    .search_chat_messages(
+                        chat_id,
+                        from_message_id,
+                        MEDIA_PAGE_SIZE,
+                        tdlib::enums::SearchMessagesFilter::PhotoAndVideo,
+                    )
+                    .await;
 
                 if gen_rc.get() != expected_gen {
                     return;
@@ -194,7 +190,7 @@ impl MediaTab {
                 tab.load_more_btn.set_sensitive(true);
 
                 match res {
-                    Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) => {
+                    Ok(found) => {
                         let next_id = found.next_from_message_id;
                         let mut added = 0usize;
 

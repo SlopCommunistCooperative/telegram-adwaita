@@ -6,6 +6,7 @@ use gettextrs::gettext;
 use gtk::glib;
 
 use crate::i18n::{gettext_f, ngettext_f};
+use crate::model;
 use crate::utils;
 
 use super::PreferencesDialog;
@@ -83,8 +84,11 @@ fn load_sessions_summary(dialog: &PreferencesDialog, sessions_row: &adw::ActionR
         #[weak]
         sessions_row,
         async move {
-            match tdlib::functions::get_active_sessions(client_id).await {
-                Ok(tdlib::enums::Sessions::Sessions(sessions)) => {
+            match model::SettingsDomain::new(client_id)
+                .get_active_sessions()
+                .await
+            {
+                Ok(sessions) => {
                     update_sessions_row_subtitle(&sessions_row, sessions.sessions.len());
                 }
                 Err(err) => {
@@ -106,8 +110,11 @@ fn load_password_summary(dialog: &PreferencesDialog, two_factor_row: &adw::Actio
         #[weak]
         two_factor_row,
         async move {
-            match tdlib::functions::get_password_state(client_id).await {
-                Ok(tdlib::enums::PasswordState::PasswordState(state)) => {
+            match model::SettingsDomain::new(client_id)
+                .get_password_state()
+                .await
+            {
+                Ok(state) => {
                     update_two_factor_row_subtitle(&two_factor_row, &state);
                 }
                 Err(err) => {
@@ -246,7 +253,10 @@ fn open_devices_subpage(dialog: &PreferencesDialog, sessions_row: &adw::ActionRo
                 #[strong]
                 last_ttl_idx,
                 async move {
-                    match tdlib::functions::set_inactive_session_ttl(days, client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .set_inactive_session_ttl(days)
+                        .await
+                    {
                         Ok(()) => {
                             last_ttl_idx.set(selected_idx);
                             dialog.show_toast(&gettext("Auto-termination period updated"));
@@ -311,7 +321,10 @@ fn open_devices_subpage(dialog: &PreferencesDialog, sessions_row: &adw::ActionRo
                     }
 
                     terminate_others_btn.set_sensitive(false);
-                    match tdlib::functions::terminate_all_other_sessions(client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .terminate_all_other_sessions()
+                        .await
+                    {
                         Ok(()) => {
                             dialog.show_toast(&gettext("All other sessions terminated"));
                             ctx.refresh().await;
@@ -380,8 +393,11 @@ impl DevicesRefreshContext {
             return;
         };
 
-        let sessions = match tdlib::functions::get_active_sessions(client_id).await {
-            Ok(tdlib::enums::Sessions::Sessions(sessions)) => sessions,
+        let sessions = match model::SettingsDomain::new(client_id)
+            .get_active_sessions()
+            .await
+        {
+            Ok(sessions) => sessions,
             Err(err) => {
                 clear_group_rows(&this_device_group, &self.this_device_rows);
                 add_status_row(
@@ -620,10 +636,9 @@ fn build_other_session_expander(
                 #[strong]
                 calls_guard,
                 async move {
-                    if let Err(err) = tdlib::functions::toggle_session_can_accept_calls(
-                        session_id, active, client_id,
-                    )
-                    .await
+                    if let Err(err) = model::SettingsDomain::new(client_id)
+                        .toggle_session_can_accept_calls(session_id, active)
+                        .await
                     {
                         calls_guard.set(true);
                         row.set_active(!active);
@@ -668,10 +683,9 @@ fn build_other_session_expander(
                 #[strong]
                 secret_guard,
                 async move {
-                    if let Err(err) = tdlib::functions::toggle_session_can_accept_secret_chats(
-                        session_id, active, client_id,
-                    )
-                    .await
+                    if let Err(err) = model::SettingsDomain::new(client_id)
+                        .toggle_session_can_accept_secret_chats(session_id, active)
+                        .await
                     {
                         secret_guard.set(true);
                         row.set_active(!active);
@@ -732,7 +746,10 @@ fn build_other_session_expander(
                     }
 
                     terminate_btn.set_sensitive(false);
-                    match tdlib::functions::terminate_session(session_id, client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .terminate_session(session_id)
+                        .await
+                    {
                         Ok(()) => {
                             if let Some(group) = ctx.other_sessions_group.upgrade() {
                                 let expander_widget: gtk::Widget = expander.upcast();
@@ -821,8 +838,11 @@ fn open_two_factor_subpage(dialog: &PreferencesDialog, two_factor_row: &adw::Act
         #[strong]
         groups,
         async move {
-            match tdlib::functions::get_password_state(client_id).await {
-                Ok(tdlib::enums::PasswordState::PasswordState(state)) => {
+            match model::SettingsDomain::new(client_id)
+                .get_password_state()
+                .await
+            {
+                Ok(state) => {
                     populate_two_factor_page(&dialog, &two_factor_row, &page, &groups, &state);
                 }
                 Err(err) => {
@@ -1018,9 +1038,11 @@ fn build_confirm_email_group(
                 #[weak]
                 confirm_btn,
                 async move {
-                    match tdlib::functions::check_recovery_email_address_code(code, client_id).await
+                    match model::SettingsDomain::new(client_id)
+                        .check_recovery_email_address_code(code)
+                        .await
                     {
-                        Ok(tdlib::enums::PasswordState::PasswordState(new_state)) => {
+                        Ok(new_state) => {
                             dialog.show_toast(&gettext("Recovery email confirmed"));
                             populate_two_factor_page(
                                 &dialog,
@@ -1139,17 +1161,11 @@ fn build_enable_password_group(
                 #[weak]
                 enable_btn,
                 async move {
-                    match tdlib::functions::set_password(
-                        String::new(),
-                        new_pw,
-                        hint,
-                        set_email,
-                        email,
-                        client_id,
-                    )
-                    .await
+                    match model::SettingsDomain::new(client_id)
+                        .set_password(String::new(), new_pw, hint, set_email, email)
+                        .await
                     {
-                        Ok(tdlib::enums::PasswordState::PasswordState(new_state)) => {
+                        Ok(new_state) => {
                             if new_state.recovery_email_address_code_info.is_some() {
                                 dialog.show_toast(&gettext(
                                     "Confirmation code sent to recovery email",
@@ -1276,17 +1292,11 @@ fn build_change_password_group(
                 #[weak]
                 change_btn,
                 async move {
-                    match tdlib::functions::set_password(
-                        old_pw,
-                        new_pw,
-                        hint,
-                        false,
-                        String::new(),
-                        client_id,
-                    )
-                    .await
+                    match model::SettingsDomain::new(client_id)
+                        .set_password(old_pw, new_pw, hint, false, String::new())
+                        .await
                     {
-                        Ok(tdlib::enums::PasswordState::PasswordState(new_state)) => {
+                        Ok(new_state) => {
                             dialog.show_toast(&gettext("Password updated"));
                             populate_two_factor_page(
                                 &dialog,
@@ -1381,8 +1391,11 @@ fn build_recovery_email_group(
                 #[weak]
                 update_btn,
                 async move {
-                    match tdlib::functions::set_recovery_email_address(pw, email, client_id).await {
-                        Ok(tdlib::enums::PasswordState::PasswordState(new_state)) => {
+                    match model::SettingsDomain::new(client_id)
+                        .set_recovery_email_address(pw, email)
+                        .await
+                    {
+                        Ok(new_state) => {
                             if new_state.recovery_email_address_code_info.is_some() {
                                 dialog.show_toast(&gettext(
                                     "Confirmation code sent to recovery email",
@@ -1487,17 +1500,17 @@ fn build_disable_password_group(
                     }
 
                     disable_btn.set_sensitive(false);
-                    match tdlib::functions::set_password(
-                        old_pw,
-                        String::new(),
-                        String::new(),
-                        false,
-                        String::new(),
-                        client_id,
-                    )
-                    .await
+                    match model::SettingsDomain::new(client_id)
+                        .set_password(
+                            old_pw,
+                            String::new(),
+                            String::new(),
+                            false,
+                            String::new(),
+                        )
+                        .await
                     {
-                        Ok(tdlib::enums::PasswordState::PasswordState(new_state)) => {
+                        Ok(new_state) => {
                             dialog.show_toast(&gettext("Two-step verification disabled"));
                             populate_two_factor_page(
                                 &dialog,

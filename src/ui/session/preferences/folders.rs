@@ -129,8 +129,9 @@ fn resolve_chat_title_async(
         #[weak]
         avatar,
         async move {
-            if let Ok(tdlib::enums::Chat::Chat(chat)) =
-                tdlib::functions::get_chat(chat_id, client_id).await
+            if let Ok(chat) = model::SettingsDomain::new(client_id)
+                .get_chat(chat_id)
+                .await
             {
                 if let Some(model_chat) = session.try_chat(chat_id) {
                     row.set_title(&model_chat.title());
@@ -466,7 +467,9 @@ fn reorder_folder(dialog: &PreferencesDialog, folder_id: i32, delta: isize, butt
         #[weak]
         button,
         async move {
-            let res = tdlib::functions::reorder_chat_folders(ids, main_pos, client_id).await;
+            let res = model::SettingsDomain::new(client_id)
+                .reorder_chat_folders(ids, main_pos)
+                .await;
             button.set_sensitive(true);
             if let Err(err) = res {
                 dialog.show_error_toast(&gettext("Failed to reorder folders"), &err);
@@ -484,8 +487,11 @@ fn open_folder_editor(dialog: &PreferencesDialog, folder_id: i32) {
         #[weak]
         dialog,
         async move {
-            match tdlib::functions::get_chat_folder(folder_id, client_id).await {
-                Ok(tdlib::enums::ChatFolder::ChatFolder(folder)) => {
+            match model::SettingsDomain::new(client_id)
+                .get_chat_folder(folder_id)
+                .await
+            {
+                Ok(folder) => {
                     push_folder_editor_subpage(&dialog, Some((folder_id, folder)));
                 }
                 Err(err) => {
@@ -525,12 +531,9 @@ fn confirm_delete_folder(dialog: &PreferencesDialog, folder_id: i32, folder_titl
                         #[weak]
                         dialog,
                         async move {
-                            match tdlib::functions::delete_chat_folder(
-                                folder_id,
-                                Vec::new(),
-                                client_id,
-                            )
-                            .await
+                            match model::SettingsDomain::new(client_id)
+                                .delete_chat_folder(folder_id, Vec::new())
+                                .await
                             {
                                 Ok(()) => dialog.show_toast(&gettext("Folder deleted")),
                                 Err(err) => dialog
@@ -566,11 +569,13 @@ fn load_recommended_folders(dialog: &PreferencesDialog, group: &adw::Preferences
         #[weak]
         loading_row,
         async move {
-            let res = tdlib::functions::get_recommended_chat_folders(client_id).await;
+            let res = model::SettingsDomain::new(client_id)
+                .get_recommended_chat_folders()
+                .await;
             group.remove(&loading_row);
 
             match res {
-                Ok(tdlib::enums::RecommendedChatFolders::RecommendedChatFolders(data)) => {
+                Ok(data) => {
                     if data.chat_folders.is_empty() {
                         let empty_row = adw::ActionRow::builder()
                             .title(gettext("No recommended folders available"))
@@ -617,11 +622,9 @@ fn load_recommended_folders(dialog: &PreferencesDialog, group: &adw::Preferences
                                     #[weak]
                                     btn,
                                     async move {
-                                        match tdlib::functions::create_chat_folder(
-                                            folder_clone,
-                                            cid,
-                                        )
-                                        .await
+                                        match model::SettingsDomain::new(cid)
+                                            .create_chat_folder(folder_clone)
+                                            .await
                                         {
                                             Ok(_) => {
                                                 btn.set_label(&gettext("Added"));
@@ -733,17 +736,15 @@ fn push_join_by_link_subpage(dialog: &PreferencesDialog) {
                 #[strong]
                 preview_rows,
                 async move {
-                    let res =
-                        tdlib::functions::check_chat_folder_invite_link(link.clone(), client_id)
-                            .await;
+                    let res = model::SettingsDomain::new(client_id)
+                        .check_chat_folder_invite_link(link.clone())
+                        .await;
                     btn.set_sensitive(true);
 
                     clear_group_rows(&preview_group, &preview_rows);
 
                     match res {
-                        Ok(tdlib::enums::ChatFolderInviteLinkInfo::ChatFolderInviteLinkInfo(
-                            info,
-                        )) => {
+                        Ok(info) => {
                             preview_group.set_visible(true);
                             let folder_title = info.chat_folder_info.name.text.text.clone();
                             let icon_name = info.chat_folder_info.icon.name.clone();
@@ -865,10 +866,9 @@ fn push_join_by_link_subpage(dialog: &PreferencesDialog) {
                                         #[weak]
                                         btn,
                                         async move {
-                                            match tdlib::functions::add_chat_folder_by_invite_link(
-                                                link_str, chat_ids, cid,
-                                            )
-                                            .await
+                                            match model::SettingsDomain::new(cid)
+                                                .add_chat_folder_by_invite_link(link_str, chat_ids)
+                                                .await
                                             {
                                                 Ok(()) => {
                                                     dialog.show_toast(&gettext("Folder added"));
@@ -1102,28 +1102,23 @@ fn push_folder_editor_subpage(
                     #[strong]
                     links_rows,
                     async move {
+                        let settings_domain = model::SettingsDomain::new(client_id);
                         let chat_ids =
-                            match tdlib::functions::get_chats_for_chat_folder_invite_link(
-                                fid, client_id,
-                            )
-                            .await
+                            match settings_domain
+                                .get_chats_for_chat_folder_invite_link(fid)
+                                .await
                             {
-                                Ok(tdlib::enums::Chats::Chats(chats))
-                                    if !chats.chat_ids.is_empty() =>
-                                {
-                                    chats.chat_ids
-                                }
+                                Ok(chats) if !chats.chat_ids.is_empty() => chats.chat_ids,
                                 _ => fallback_ids,
                             };
 
-                        let res = tdlib::functions::create_chat_folder_invite_link(
-                            fid, link_name, chat_ids, client_id,
-                        )
-                        .await;
+                        let res = settings_domain
+                            .create_chat_folder_invite_link(fid, link_name, chat_ids)
+                            .await;
                         row.set_sensitive(true);
 
                         match res {
-                            Ok(tdlib::enums::ChatFolderInviteLink::ChatFolderInviteLink(link)) => {
+                            Ok(link) => {
                                 link_name_entry.set_text("");
                                 dialog.clipboard().set_text(&link.invite_link);
                                 dialog.show_toast(&gettext("Invite link created and copied"));
@@ -1243,9 +1238,10 @@ fn push_folder_editor_subpage(
                 #[weak]
                 btn,
                 async move {
+                    let settings_domain = model::SettingsDomain::new(client_id);
                     let res = match folder_id {
-                        Some(id) => tdlib::functions::edit_chat_folder(id, folder, client_id).await,
-                        None => tdlib::functions::create_chat_folder(folder, client_id).await,
+                        Some(id) => settings_domain.edit_chat_folder(id, folder).await,
+                        None => settings_domain.create_chat_folder(folder).await,
                     };
                     match res {
                         Ok(_) => {
@@ -1291,10 +1287,12 @@ fn load_invite_links(
         #[strong]
         rows,
         async move {
-            let res = tdlib::functions::get_chat_folder_invite_links(folder_id, client_id).await;
+            let res = model::SettingsDomain::new(client_id)
+                .get_chat_folder_invite_links(folder_id)
+                .await;
             clear_group_rows(&group, &rows);
 
-            if let Ok(tdlib::enums::ChatFolderInviteLinks::ChatFolderInviteLinks(data)) = res {
+            if let Ok(data) = res {
                 for link in data.invite_links {
                     let title = if link.name.is_empty() {
                         link.invite_link.clone()
@@ -1367,10 +1365,9 @@ fn load_invite_links(
                                 #[weak]
                                 btn,
                                 async move {
-                                    match tdlib::functions::delete_chat_folder_invite_link(
-                                        folder_id, url, cid,
-                                    )
-                                    .await
+                                    match model::SettingsDomain::new(cid)
+                                        .delete_chat_folder_invite_link(folder_id, url)
+                                        .await
                                     {
                                         Ok(()) => {
                                             dialog.show_toast(&gettext("Invite link deleted"));

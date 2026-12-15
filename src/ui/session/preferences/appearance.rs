@@ -8,6 +8,7 @@ use glib::clone;
 use gtk::gio;
 use gtk::glib;
 
+use crate::model;
 use crate::ui;
 use crate::utils;
 
@@ -378,21 +379,17 @@ fn build_language_group(
     language_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
 
     if let Some(client_id) = dialog.client_id() {
+        let settings_domain = model::SettingsDomain::new(client_id);
         utils::spawn(clone!(
             #[weak]
             language_row,
             async move {
-                if let Ok(tdlib::enums::OptionValue::String(opt)) =
-                    tdlib::functions::get_option("language_pack_id".into(), client_id).await
-                {
-                    if opt.value.is_empty() {
+                if let Ok(Some(id)) = settings_domain.get_option_string("language_pack_id").await {
+                    if id.is_empty() {
                         language_row.set_subtitle(&gettext("System Default"));
                         return;
                     }
-                    let id = opt.value;
-                    if let Ok(tdlib::enums::LanguagePackInfo::LanguagePackInfo(info)) =
-                        tdlib::functions::get_language_pack_info(id.clone(), client_id).await
-                    {
+                    if let Ok(info) = settings_domain.get_language_pack_info(id.clone()).await {
                         let label = format_language_title(&info);
                         language_row.set_subtitle(&label);
                     } else {
@@ -459,8 +456,11 @@ fn open_cloud_backgrounds_subpage(dialog: &PreferencesDialog) {
         #[weak]
         loading_row,
         async move {
-            match tdlib::functions::get_installed_backgrounds(for_dark, client_id).await {
-                Ok(tdlib::enums::Backgrounds::Backgrounds(data)) => {
+            match model::SettingsDomain::new(client_id)
+                .get_installed_backgrounds(for_dark)
+                .await
+            {
+                Ok(data) => {
                     group.remove(&loading_row);
                     if data.backgrounds.is_empty() {
                         let empty = adw::ActionRow::builder()
@@ -574,12 +574,11 @@ fn build_background_row(
                         (None, Some(bg_clone.r#type.clone()))
                     };
 
-                    match tdlib::functions::set_default_background(
-                        input_bg, bg_type, for_dark, client_id,
-                    )
-                    .await
+                    match model::SettingsDomain::new(client_id)
+                        .set_default_background(input_bg, bg_type, for_dark)
+                        .await
                     {
-                        Ok(tdlib::enums::Background::Background(applied)) => {
+                        Ok(applied) => {
                             ui::Background::apply_custom_background(&applied);
                             dialog.show_toast(&gettext("Background applied"));
                         }
@@ -733,14 +732,15 @@ fn open_language_subpage(
         #[weak]
         search_entry,
         async move {
+            let settings_domain = model::SettingsDomain::new(client_id);
             let current_tdlib_id =
-                match tdlib::functions::get_option("language_pack_id".into(), client_id).await {
-                    Ok(tdlib::enums::OptionValue::String(opt)) => opt.value,
+                match settings_domain.get_option_string("language_pack_id").await {
+                    Ok(Some(val)) => val,
                     _ => settings.string("language-pack-id").to_string(),
                 };
 
-            match tdlib::functions::get_localization_target_info(false, client_id).await {
-                Ok(tdlib::enums::LocalizationTargetInfo::LocalizationTargetInfo(info)) => {
+            match settings_domain.get_localization_target_info(false).await {
+                Ok(info) => {
                     list_group.remove(&loading_row);
 
                     let active_id = Rc::new(RefCell::new(current_tdlib_id));
@@ -802,19 +802,12 @@ fn open_language_subpage(
                                             let opt_value = if id_for_rpc.is_empty() {
                                                 None
                                             } else {
-                                                Some(tdlib::enums::OptionValue::String(
-                                                    tdlib::types::OptionValueString {
-                                                        value: id_for_rpc.clone(),
-                                                    },
-                                                ))
+                                                Some(id_for_rpc.clone())
                                             };
 
-                                            match tdlib::functions::set_option(
-                                                "language_pack_id".into(),
-                                                opt_value,
-                                                client_id,
-                                            )
-                                            .await
+                                            match settings_domain
+                                                .set_option_string("language_pack_id", opt_value)
+                                                .await
                                             {
                                                 Ok(()) => {
                                                     if let Err(e) = settings.set_string(

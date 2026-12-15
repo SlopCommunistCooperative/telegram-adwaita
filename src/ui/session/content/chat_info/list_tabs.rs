@@ -199,7 +199,7 @@ impl SharedListTab {
         let expected_gen = generation.get();
         let chat_id = chat.id();
         let session = chat.session_();
-        let client_id = session.client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&session);
         let filter = self.kind.td_filter();
 
         self.spinner.set_visible(true);
@@ -215,18 +215,9 @@ impl SharedListTab {
             #[weak]
             session,
             async move {
-                let res = tdlib::functions::search_chat_messages(
-                    chat_id,
-                    None,
-                    String::new(),
-                    None,
-                    from_message_id,
-                    0,
-                    LIST_PAGE_SIZE,
-                    Some(filter),
-                    client_id,
-                )
-                .await;
+                let res = chat_info
+                    .search_chat_messages(chat_id, from_message_id, LIST_PAGE_SIZE, filter)
+                    .await;
 
                 if gen_rc.get() != expected_gen {
                     return;
@@ -237,7 +228,7 @@ impl SharedListTab {
                 tab.load_more_btn.set_sensitive(true);
 
                 match res {
-                    Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) => {
+                    Ok(found) => {
                         let next_id = found.next_from_message_id;
                         let mut added_rows = 0usize;
 
@@ -535,7 +526,7 @@ fn resolve_sender_title(
     gen_rc: &Rc<Cell<u64>>,
     expected_gen: u64,
 ) {
-    let client_id = session.client_().id();
+    let chat_info = model::ChatInfoDomain::from_session(session);
     let gen_rc = gen_rc.clone();
 
     match sender_id {
@@ -547,9 +538,7 @@ fn resolve_sender_title(
                 #[weak]
                 session,
                 async move {
-                    if let Ok(tdlib::enums::User::User(td_user)) =
-                        tdlib::functions::get_user(user_id, client_id).await
-                    {
+                    if let Ok(td_user) = chat_info.get_user(user_id).await {
                         if gen_rc.get() != expected_gen {
                             return;
                         }
@@ -574,9 +563,7 @@ fn resolve_sender_title(
                 #[weak]
                 row,
                 async move {
-                    if let Ok(tdlib::enums::Chat::Chat(td_chat)) =
-                        tdlib::functions::get_chat(sender_chat_id, client_id).await
-                    {
+                    if let Ok(td_chat) = chat_info.get_chat(sender_chat_id).await {
                         if gen_rc.get() != expected_gen {
                             return;
                         }

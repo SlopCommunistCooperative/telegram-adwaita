@@ -599,7 +599,7 @@ impl ChatInfoWindow {
         }
 
         let chat_id = chat.id();
-        let client_id = chat.session_().client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&chat.session_());
         let expected_gen = self.imp().load_generation.get();
         let gen_rc = self.imp().load_generation.clone();
 
@@ -607,11 +607,7 @@ impl ChatInfoWindow {
             #[weak(rename_to = obj)]
             self,
             async move {
-                match tdlib::functions::set_chat_notification_settings(
-                    chat_id, settings, client_id,
-                )
-                .await
-                {
+                match chat_info.set_chat_notification_settings(chat_id, settings).await {
                     Ok(()) => {
                         if gen_rc.get() == expected_gen {
                             let msg = if currently_muted {
@@ -801,9 +797,8 @@ impl ChatInfoWindow {
                     Some(tdlib::enums::BlockList::Main)
                 };
 
-                match tdlib::functions::set_message_sender_block_list(sender, block_list, client_id)
-                    .await
-                {
+                let chat_info = model::ChatInfoDomain::new(client_id);
+                match chat_info.set_message_sender_block_list(sender, block_list).await {
                     Ok(()) => {
                         if gen_rc.get() == expected_gen {
                             obj.imp().is_blocked_override.set(Some(!currently_blocked));
@@ -830,7 +825,7 @@ impl ChatInfoWindow {
     fn confirm_and_leave_chat(&self, chat: &model::Chat, is_channel: bool) {
         let chat_id = chat.id();
         let chat_title = chat.title();
-        let client_id = chat.session_().client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&chat.session_());
         let expected_gen = self.imp().load_generation.get();
         let gen_rc = self.imp().load_generation.clone();
 
@@ -873,7 +868,7 @@ impl ChatInfoWindow {
                     return;
                 }
 
-                match tdlib::functions::leave_chat(chat_id, client_id).await {
+                match chat_info.leave_chat(chat_id).await {
                     Ok(()) => {
                         obj.close();
                     }
@@ -1020,7 +1015,7 @@ impl ChatInfoWindow {
         );
 
         let user_id = user.id();
-        let client_id = chat.session_().client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&chat.session_());
         let expected_gen = imp.load_generation.get();
         let gen_rc = imp.load_generation.clone();
 
@@ -1031,8 +1026,8 @@ impl ChatInfoWindow {
             chat,
             async move {
                 let (user_res, full_res) = futures::future::join(
-                    tdlib::functions::get_user(user_id, client_id),
-                    tdlib::functions::get_user_full_info(user_id, client_id),
+                    chat_info.get_user(user_id),
+                    chat_info.get_user_full_info(user_id),
                 )
                 .await;
 
@@ -1041,7 +1036,7 @@ impl ChatInfoWindow {
                 }
 
                 let td_user = match user_res {
-                    Ok(tdlib::enums::User::User(u)) => Some(u),
+                    Ok(u) => Some(u),
                     Err(e) => {
                         log::warn!("Failed to get user {user_id}: {e:?}");
                         None
@@ -1053,7 +1048,7 @@ impl ChatInfoWindow {
                 }
 
                 let full_info = match full_res {
-                    Ok(tdlib::enums::UserFullInfo::UserFullInfo(info)) => Some(info),
+                    Ok(info) => Some(info),
                     Err(e) => {
                         log::warn!("Failed to get user full info {user_id}: {e:?}");
                         None
@@ -1169,7 +1164,7 @@ impl ChatInfoWindow {
 
         let basic_group_id = basic_group.id();
         let session = chat.session_();
-        let client_id = session.client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&session);
         let expected_gen = imp.load_generation.get();
         let gen_rc = imp.load_generation.clone();
 
@@ -1179,8 +1174,8 @@ impl ChatInfoWindow {
             #[weak]
             session,
             async move {
-                match tdlib::functions::get_basic_group_full_info(basic_group_id, client_id).await {
-                    Ok(tdlib::enums::BasicGroupFullInfo::BasicGroupFullInfo(info)) => {
+                match chat_info.get_basic_group_full_info(basic_group_id).await {
+                    Ok(info) => {
                         if gen_rc.get() != expected_gen {
                             return;
                         }
@@ -1265,7 +1260,7 @@ impl ChatInfoWindow {
 
         let supergroup_id = supergroup.id();
         let session = chat.session_();
-        let client_id = session.client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&session);
         let expected_gen = imp.load_generation.get();
         let gen_rc = imp.load_generation.clone();
 
@@ -1278,8 +1273,8 @@ impl ChatInfoWindow {
             session,
             async move {
                 let (sg_res, full_res) = futures::future::join(
-                    tdlib::functions::get_supergroup(supergroup_id, client_id),
-                    tdlib::functions::get_supergroup_full_info(supergroup_id, client_id),
+                    chat_info.get_supergroup(supergroup_id),
+                    chat_info.get_supergroup_full_info(supergroup_id),
                 )
                 .await;
 
@@ -1288,7 +1283,7 @@ impl ChatInfoWindow {
                 }
 
                 let td_sg = match sg_res {
-                    Ok(tdlib::enums::Supergroup::Supergroup(sg)) => Some(sg),
+                    Ok(sg) => Some(sg),
                     Err(e) => {
                         log::warn!("Failed to get supergroup {supergroup_id}: {e:?}");
                         None
@@ -1300,7 +1295,7 @@ impl ChatInfoWindow {
                 }
 
                 let full_info = match full_res {
-                    Ok(tdlib::enums::SupergroupFullInfo::SupergroupFullInfo(info)) => Some(info),
+                    Ok(info) => Some(info),
                     Err(e) => {
                         log::warn!("Failed to get supergroup full info {supergroup_id}: {e:?}");
                         None
@@ -1341,9 +1336,7 @@ impl ChatInfoWindow {
                 {
                     if let Some(cached) = session.try_chat(linked_id) {
                         Some(cached.title())
-                    } else if let Ok(tdlib::enums::Chat::Chat(td_linked)) =
-                        tdlib::functions::get_chat(linked_id, client_id).await
-                    {
+                    } else if let Ok(td_linked) = chat_info.get_chat(linked_id).await {
                         if gen_rc.get() != expected_gen {
                             return;
                         }

@@ -8,6 +8,7 @@ use gtk::glib;
 
 use super::proxy;
 use super::PreferencesDialog;
+use crate::model;
 use crate::utils;
 
 const MB: i64 = 1024 * 1024;
@@ -261,21 +262,11 @@ fn build_storage_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
                 #[strong]
                 total_size_bytes,
                 async move {
-                    match tdlib::functions::optimize_storage(
-                        size_bytes,
-                        ttl_secs,
-                        -1,
-                        -1,
-                        vec![],
-                        vec![],
-                        vec![],
-                        false,
-                        50,
-                        client_id,
-                    )
-                    .await
+                    match model::SettingsDomain::new(client_id)
+                        .optimize_storage_limits(size_bytes, ttl_secs, 50)
+                        .await
                     {
-                        Ok(tdlib::enums::StorageStatistics::StorageStatistics(stats)) => {
+                        Ok(stats) => {
                             total_size_bytes.set(stats.size);
                             summary_row
                                 .set_subtitle(&format_storage_subtitle(stats.size, stats.count));
@@ -346,21 +337,11 @@ fn build_storage_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
                     let previous_size = total_size_bytes.get();
                     btn.set_sensitive(false);
 
-                    match tdlib::functions::optimize_storage(
-                        0,
-                        0,
-                        0,
-                        0,
-                        vec![],
-                        vec![],
-                        vec![],
-                        false,
-                        0,
-                        client_id,
-                    )
-                    .await
+                    match model::SettingsDomain::new(client_id)
+                        .clear_all_storage()
+                        .await
                     {
-                        Ok(tdlib::enums::StorageStatistics::StorageStatistics(stats)) => {
+                        Ok(stats) => {
                             total_size_bytes.set(stats.size);
                             summary_row
                                 .set_subtitle(&format_storage_subtitle(stats.size, stats.count));
@@ -403,16 +384,15 @@ fn refresh_storage_summary(
         #[strong]
         total_size_bytes,
         async move {
-            if let Ok(tdlib::enums::StorageStatisticsFast::StorageStatisticsFast(fast)) =
-                tdlib::functions::get_storage_statistics_fast(client_id).await
-            {
+            let settings_domain = model::SettingsDomain::new(client_id);
+            if let Ok(fast) = settings_domain.get_storage_statistics_fast().await {
                 total_size_bytes.set(fast.files_size);
                 summary_row
                     .set_subtitle(&format_storage_subtitle(fast.files_size, fast.file_count));
             }
 
-            match tdlib::functions::get_storage_statistics(50, client_id).await {
-                Ok(tdlib::enums::StorageStatistics::StorageStatistics(stats)) => {
+            match settings_domain.get_storage_statistics(50).await {
+                Ok(stats) => {
                     total_size_bytes.set(stats.size);
                     summary_row.set_subtitle(&format_storage_subtitle(stats.size, stats.count));
                 }
@@ -498,8 +478,11 @@ fn open_storage_subpage(
         #[strong]
         chat_rows,
         async move {
-            match tdlib::functions::get_storage_statistics(50, client_id).await {
-                Ok(tdlib::enums::StorageStatistics::StorageStatistics(stats)) => {
+            match model::SettingsDomain::new(client_id)
+                .get_storage_statistics(50)
+                .await
+            {
+                Ok(stats) => {
                     populate_storage_subpage(
                         &dialog,
                         &summary_row,
@@ -627,21 +610,11 @@ fn populate_storage_subpage(
                     #[strong]
                     chat_rows,
                     async move {
-                        match tdlib::functions::optimize_storage(
-                            0,
-                            0,
-                            0,
-                            0,
-                            types_to_clear,
-                            vec![],
-                            vec![],
-                            false,
-                            50,
-                            client_id,
-                        )
-                        .await
+                        match model::SettingsDomain::new(client_id)
+                            .clear_storage_file_types(types_to_clear, 50)
+                            .await
                         {
-                            Ok(tdlib::enums::StorageStatistics::StorageStatistics(new_stats)) => {
+                            Ok(new_stats) => {
                                 let freed = prev_size.saturating_sub(new_stats.size);
                                 populate_storage_subpage(
                                     &dialog,
@@ -758,21 +731,11 @@ fn populate_storage_subpage(
                     #[strong]
                     chat_rows,
                     async move {
-                        match tdlib::functions::optimize_storage(
-                            0,
-                            0,
-                            0,
-                            0,
-                            vec![],
-                            vec![chat_id],
-                            vec![],
-                            false,
-                            50,
-                            client_id,
-                        )
-                        .await
+                        match model::SettingsDomain::new(client_id)
+                            .clear_storage_chat(chat_id, 50)
+                            .await
                         {
-                            Ok(tdlib::enums::StorageStatistics::StorageStatistics(new_stats)) => {
+                            Ok(new_stats) => {
                                 let freed = prev_size.saturating_sub(new_stats.size);
                                 populate_storage_subpage(
                                     &dialog,
@@ -1025,10 +988,11 @@ fn build_auto_download_group(dialog: &PreferencesDialog) -> adw::PreferencesGrou
             #[strong]
             presets_state,
             async move {
-                match tdlib::functions::get_auto_download_settings_presets(client_id).await {
-                    Ok(tdlib::enums::AutoDownloadSettingsPresets::AutoDownloadSettingsPresets(
-                        presets,
-                    )) => {
+                match model::SettingsDomain::new(client_id)
+                    .get_auto_download_settings_presets()
+                    .await
+                {
+                    Ok(presets) => {
                         loading.set(true);
                         if let Some(w) = controls.preset_row.upgrade() {
                             w.set_selected(2);
@@ -1065,12 +1029,13 @@ fn build_auto_download_group(dialog: &PreferencesDialog) -> adw::PreferencesGrou
                 #[weak]
                 dialog,
                 async move {
-                    if let Err(err) = tdlib::functions::set_auto_download_settings(
-                        settings_to_apply.clone(),
-                        tdlib::enums::NetworkType::WiFi,
-                        client_id,
-                    )
-                    .await
+                    let settings_domain = model::SettingsDomain::new(client_id);
+                    if let Err(err) = settings_domain
+                        .set_auto_download_settings(
+                            settings_to_apply.clone(),
+                            tdlib::enums::NetworkType::WiFi,
+                        )
+                        .await
                     {
                         dialog.show_error_toast(
                             &gettext("Failed to update Wi-Fi auto-download settings"),
@@ -1078,12 +1043,12 @@ fn build_auto_download_group(dialog: &PreferencesDialog) -> adw::PreferencesGrou
                         );
                         return;
                     }
-                    if let Err(err) = tdlib::functions::set_auto_download_settings(
-                        settings_to_apply,
-                        tdlib::enums::NetworkType::Other,
-                        client_id,
-                    )
-                    .await
+                    if let Err(err) = settings_domain
+                        .set_auto_download_settings(
+                            settings_to_apply,
+                            tdlib::enums::NetworkType::Other,
+                        )
+                        .await
                     {
                         dialog.show_error_toast(
                             &gettext("Failed to update auto-download settings"),
@@ -1239,19 +1204,16 @@ fn build_archive_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
             #[strong]
             apply_archive_to_ui,
             async move {
-                if let Ok(tdlib::enums::OptionValue::Boolean(opt)) = tdlib::functions::get_option(
-                    "can_archive_and_mute_new_chats_from_unknown_users".to_string(),
-                    client_id,
-                )
-                .await
+                let settings_domain = model::SettingsDomain::new(client_id);
+                if let Ok(Some(val)) = settings_domain
+                    .get_option_boolean("can_archive_and_mute_new_chats_from_unknown_users")
+                    .await
                 {
-                    can_archive_unknown.set(opt.value);
+                    can_archive_unknown.set(val);
                 }
 
-                match tdlib::functions::get_archive_chat_list_settings(client_id).await {
-                    Ok(tdlib::enums::ArchiveChatListSettings::ArchiveChatListSettings(
-                        settings,
-                    )) => {
+                match settings_domain.get_archive_chat_list_settings().await {
+                    Ok(settings) => {
                         *last_settings.borrow_mut() = settings.clone();
                         apply_archive_to_ui(&settings);
                     }
@@ -1304,11 +1266,9 @@ fn build_archive_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
                 #[strong]
                 apply_archive_to_ui,
                 async move {
-                    match tdlib::functions::set_archive_chat_list_settings(
-                        new_settings.clone(),
-                        client_id,
-                    )
-                    .await
+                    match model::SettingsDomain::new(client_id)
+                        .set_archive_chat_list_settings(new_settings.clone())
+                        .await
                     {
                         Ok(()) => {
                             *last_settings.borrow_mut() = new_settings;

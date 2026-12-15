@@ -7,6 +7,7 @@ use glib::clone;
 use gtk::glib;
 
 use crate::i18n::{gettext_f, ngettext_f};
+use crate::model;
 use crate::utils;
 
 use super::{security_devices, PreferencesDialog};
@@ -132,11 +133,11 @@ fn build_privacy_rules_group(dialog: &PreferencesDialog) -> adw::PreferencesGrou
                 #[strong]
                 cached_rules,
                 async move {
-                    match tdlib::functions::get_user_privacy_setting_rules(setting, client_id).await
+                    match model::SettingsDomain::new(client_id)
+                        .get_user_privacy_setting_rules(setting)
+                        .await
                     {
-                        Ok(tdlib::enums::UserPrivacySettingRules::UserPrivacySettingRules(
-                            rules,
-                        )) => {
+                        Ok(rules) => {
                             row.set_subtitle(&format_rules_summary(&rules.rules));
                             cached_rules.replace(Some(rules));
                         }
@@ -408,8 +409,11 @@ fn open_rule_editor(
             #[strong]
             is_updating,
             async move {
-                match tdlib::functions::get_user_privacy_setting_rules(setting, client_id).await {
-                    Ok(tdlib::enums::UserPrivacySettingRules::UserPrivacySettingRules(rules)) => {
+                match model::SettingsDomain::new(client_id)
+                    .get_user_privacy_setting_rules(setting)
+                    .await
+                {
+                    Ok(rules) => {
                         main_row.set_subtitle(&format_rules_summary(&rules.rules));
                         cached_rules.replace(Some(rules.clone()));
                         sync_editor(&rules);
@@ -473,12 +477,9 @@ fn open_rule_editor(
                         #[strong]
                         cached_rules,
                         async move {
-                            match tdlib::functions::set_user_privacy_setting_rules(
-                                setting,
-                                new_rules.clone(),
-                                client_id,
-                            )
-                            .await
+                            match model::SettingsDomain::new(client_id)
+                                .set_user_privacy_setting_rules(setting, new_rules.clone())
+                                .await
                             {
                                 Ok(()) => {
                                     main_row.set_subtitle(&format_rules_summary(&new_rules.rules));
@@ -559,12 +560,9 @@ fn open_rule_editor(
                             #[strong]
                             cached_rules,
                             async move {
-                                match tdlib::functions::set_user_privacy_setting_rules(
-                                    setting,
-                                    new_rules.clone(),
-                                    client_id,
-                                )
-                                .await
+                                match model::SettingsDomain::new(client_id)
+                                    .set_user_privacy_setting_rules(setting, new_rules.clone())
+                                    .await
                                 {
                                     Ok(()) => {
                                         main_row
@@ -732,10 +730,11 @@ fn build_messages_read_receipts_group(dialog: &PreferencesDialog) -> adw::Prefer
             #[strong]
             is_loading_read_date,
             async move {
-                match tdlib::functions::get_read_date_privacy_settings(client_id).await {
-                    Ok(tdlib::enums::ReadDatePrivacySettings::ReadDatePrivacySettings(
-                        settings,
-                    )) => {
+                match model::SettingsDomain::new(client_id)
+                    .get_read_date_privacy_settings()
+                    .await
+                {
+                    Ok(settings) => {
                         is_loading_read_date.set(true);
                         read_date_row.set_active(settings.show_read_date);
                         read_date_row.set_sensitive(true);
@@ -757,8 +756,11 @@ fn build_messages_read_receipts_group(dialog: &PreferencesDialog) -> adw::Prefer
             #[strong]
             saved_paid_star_count,
             async move {
-                match tdlib::functions::get_new_chat_privacy_settings(client_id).await {
-                    Ok(tdlib::enums::NewChatPrivacySettings::NewChatPrivacySettings(settings)) => {
+                match model::SettingsDomain::new(client_id)
+                    .get_new_chat_privacy_settings()
+                    .await
+                {
+                    Ok(settings) => {
                         is_loading_new_chat.set(true);
                         saved_paid_star_count.set(settings.incoming_paid_message_star_count);
                         new_chat_row.set_active(!settings.allow_new_chats_from_unknown_users);
@@ -797,8 +799,9 @@ fn build_messages_read_receipts_group(dialog: &PreferencesDialog) -> adw::Prefer
                 is_loading_read_date,
                 async move {
                     let settings = tdlib::types::ReadDatePrivacySettings { show_read_date };
-                    if let Err(err) =
-                        tdlib::functions::set_read_date_privacy_settings(settings, client_id).await
+                    if let Err(err) = model::SettingsDomain::new(client_id)
+                        .set_read_date_privacy_settings(settings)
+                        .await
                     {
                         dialog
                             .show_error_toast(&gettext("Failed to update read date privacy"), &err);
@@ -845,8 +848,9 @@ fn build_messages_read_receipts_group(dialog: &PreferencesDialog) -> adw::Prefer
                         allow_new_chats_from_unknown_users: allow_unknown,
                         incoming_paid_message_star_count: star_count,
                     };
-                    if let Err(err) =
-                        tdlib::functions::set_new_chat_privacy_settings(settings, client_id).await
+                    if let Err(err) = model::SettingsDomain::new(client_id)
+                        .set_new_chat_privacy_settings(settings)
+                        .await
                     {
                         dialog
                             .show_error_toast(&gettext("Failed to update new chat privacy"), &err);
@@ -885,15 +889,11 @@ fn build_blocked_users_group(dialog: &PreferencesDialog) -> adw::PreferencesGrou
             #[strong]
             blocked_count,
             async move {
-                match tdlib::functions::get_blocked_message_senders(
-                    tdlib::enums::BlockList::Main,
-                    0,
-                    1,
-                    client_id,
-                )
-                .await
+                match model::SettingsDomain::new(client_id)
+                    .get_blocked_message_senders(tdlib::enums::BlockList::Main, 0, 1)
+                    .await
                 {
-                    Ok(tdlib::enums::MessageSenders::MessageSenders(senders)) => {
+                    Ok(senders) => {
                         blocked_count.set(senders.total_count);
                         update_blocked_count_subtitle(&blocked_row, senders.total_count);
                     }
@@ -980,15 +980,12 @@ fn open_blocked_users_subpage(
         #[strong]
         blocked_count,
         async move {
-            match tdlib::functions::get_blocked_message_senders(
-                tdlib::enums::BlockList::Main,
-                0,
-                100,
-                client_id,
-            )
-            .await
+            let settings_domain = model::SettingsDomain::new(client_id);
+            match settings_domain
+                .get_blocked_message_senders(tdlib::enums::BlockList::Main, 0, 100)
+                .await
             {
-                Ok(tdlib::enums::MessageSenders::MessageSenders(senders)) => {
+                Ok(senders) => {
                     list_group.remove(&loading_row);
                     blocked_count.set(senders.total_count);
                     update_blocked_count_subtitle(&main_row, senders.total_count);
@@ -1066,12 +1063,9 @@ fn open_blocked_users_subpage(
                                     #[strong]
                                     remaining_rows,
                                     async move {
-                                        match tdlib::functions::set_message_sender_block_list(
-                                            sender_to_unblock,
-                                            None,
-                                            client_id,
-                                        )
-                                        .await
+                                        match settings_domain
+                                            .set_message_sender_block_list(sender_to_unblock, None)
+                                            .await
                                         {
                                             Ok(()) => {
                                                 list_group.remove(&row);
@@ -1138,10 +1132,11 @@ async fn resolve_sender_info(
     sender: &tdlib::enums::MessageSender,
     client_id: i32,
 ) -> (String, String) {
+    let settings_domain = model::SettingsDomain::new(client_id);
     match sender {
         tdlib::enums::MessageSender::User(data) => {
-            match tdlib::functions::get_user(data.user_id, client_id).await {
-                Ok(tdlib::enums::User::User(user)) => {
+            match settings_domain.get_user(data.user_id).await {
+                Ok(user) => {
                     let title = if matches!(user.r#type, tdlib::enums::UserType::Deleted) {
                         gettext("Deleted Account")
                     } else {
@@ -1187,8 +1182,8 @@ async fn resolve_sender_info(
                 return (chat.title(), gettext("Chat"));
             }
 
-            match tdlib::functions::get_chat(data.chat_id, client_id).await {
-                Ok(tdlib::enums::Chat::Chat(chat)) => (chat.title, gettext("Chat")),
+            match settings_domain.get_chat(data.chat_id).await {
+                Ok(chat) => (chat.title, gettext("Chat")),
                 Err(_) => (format!("Chat {}", data.chat_id), String::new()),
             }
         }
@@ -1315,8 +1310,11 @@ fn build_auto_delete_account_group(dialog: &PreferencesDialog) -> adw::Preferenc
             #[strong]
             auto_delete,
             async move {
-                match tdlib::functions::get_default_message_auto_delete_time(client_id).await {
-                    Ok(tdlib::enums::MessageAutoDeleteTime::MessageAutoDeleteTime(data)) => {
+                match model::SettingsDomain::new(client_id)
+                    .get_default_message_auto_delete_time()
+                    .await
+                {
+                    Ok(data) => {
                         auto_delete.apply_loaded_value(data.time, utils::human_friendly_duration);
                     }
                     Err(err) => {
@@ -1330,8 +1328,8 @@ fn build_auto_delete_account_group(dialog: &PreferencesDialog) -> adw::Preferenc
             #[strong]
             account_ttl,
             async move {
-                match tdlib::functions::get_account_ttl(client_id).await {
-                    Ok(tdlib::enums::AccountTtl::AccountTtl(ttl)) => {
+                match model::SettingsDomain::new(client_id).get_account_ttl().await {
+                    Ok(ttl) => {
                         account_ttl.apply_loaded_value(ttl.days, |days| {
                             ngettext_f(
                                 "{num} day",
@@ -1378,7 +1376,8 @@ fn build_auto_delete_account_group(dialog: &PreferencesDialog) -> adw::Preferenc
                 auto_delete,
                 async move {
                     let msg_ttl = tdlib::types::MessageAutoDeleteTime { time };
-                    match tdlib::functions::set_default_message_auto_delete_time(msg_ttl, client_id)
+                    match model::SettingsDomain::new(client_id)
+                        .set_default_message_auto_delete_time(msg_ttl)
                         .await
                     {
                         Ok(()) => auto_delete.commit(idx),
@@ -1424,7 +1423,10 @@ fn build_auto_delete_account_group(dialog: &PreferencesDialog) -> adw::Preferenc
                 account_ttl,
                 async move {
                     let ttl = tdlib::types::AccountTtl { days };
-                    match tdlib::functions::set_account_ttl(ttl, client_id).await {
+                    match model::SettingsDomain::new(client_id)
+                        .set_account_ttl(ttl)
+                        .await
+                    {
                         Ok(()) => account_ttl.commit(idx),
                         Err(err) => {
                             dialog.show_error_toast(

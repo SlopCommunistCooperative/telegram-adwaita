@@ -180,7 +180,7 @@ impl MembersTab {
     ) {
         let expected_gen = generation.get();
         let session = chat.session_();
-        let client_id = session.client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&session);
 
         self.spinner.set_visible(true);
         self.spinner.start();
@@ -194,8 +194,7 @@ impl MembersTab {
             #[weak]
             session,
             async move {
-                let res =
-                    tdlib::functions::get_basic_group_full_info(basic_group_id, client_id).await;
+                let res = chat_info.get_basic_group_full_info(basic_group_id).await;
                 if gen_rc.get() != expected_gen {
                     return;
                 }
@@ -204,7 +203,7 @@ impl MembersTab {
                 tab.spinner.set_visible(false);
 
                 match res {
-                    Ok(tdlib::enums::BasicGroupFullInfo::BasicGroupFullInfo(info)) => {
+                    Ok(info) => {
                         tab.populate_basic_group_members(&session, info.members, &gen_rc);
                     }
                     Err(err) => {
@@ -236,7 +235,7 @@ impl MembersTab {
 
         let expected_gen = generation.get();
         let session = chat.session_();
-        let client_id = session.client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&session);
 
         self.spinner.set_visible(true);
         self.spinner.start();
@@ -253,32 +252,32 @@ impl MembersTab {
             async move {
                 // Load admins first so Owner & Admins appear cleanly at the top,
                 // followed by recent members.
-                let admins_res = tdlib::functions::get_supergroup_members(
-                    supergroup_id,
-                    Some(tdlib::enums::SupergroupMembersFilter::Administrators),
-                    0,
-                    MEMBERS_PAGE_SIZE,
-                    client_id,
-                )
-                .await;
+                let admins_res = chat_info
+                    .get_supergroup_members(
+                        supergroup_id,
+                        tdlib::enums::SupergroupMembersFilter::Administrators,
+                        0,
+                        MEMBERS_PAGE_SIZE,
+                    )
+                    .await;
 
                 if gen_rc.get() != expected_gen {
                     return;
                 }
 
-                if let Ok(tdlib::enums::ChatMembers::ChatMembers(mut admins)) = admins_res {
+                if let Ok(mut admins) = admins_res {
                     sort_chat_members(&mut admins.members);
                     tab.append_members(&session, admins.members, &gen_rc, expected_gen);
                 }
 
-                let recent_res = tdlib::functions::get_supergroup_members(
-                    supergroup_id,
-                    Some(tdlib::enums::SupergroupMembersFilter::Recent),
-                    0,
-                    MEMBERS_PAGE_SIZE,
-                    client_id,
-                )
-                .await;
+                let recent_res = chat_info
+                    .get_supergroup_members(
+                        supergroup_id,
+                        tdlib::enums::SupergroupMembersFilter::Recent,
+                        0,
+                        MEMBERS_PAGE_SIZE,
+                    )
+                    .await;
 
                 if gen_rc.get() != expected_gen {
                     return;
@@ -289,7 +288,7 @@ impl MembersTab {
                 tab.load_more_btn.set_sensitive(true);
 
                 match recent_res {
-                    Ok(tdlib::enums::ChatMembers::ChatMembers(recent)) => {
+                    Ok(recent) => {
                         let count = recent.members.len() as i32;
                         tab.append_members(&session, recent.members, &gen_rc, expected_gen);
 
@@ -344,7 +343,7 @@ impl MembersTab {
 
         let expected_gen = generation.get();
         let session = chat.session_();
-        let client_id = session.client_().id();
+        let chat_info = model::ChatInfoDomain::from_session(&session);
 
         self.spinner.set_visible(true);
         self.spinner.start();
@@ -359,14 +358,14 @@ impl MembersTab {
             #[weak]
             session,
             async move {
-                let res = tdlib::functions::get_supergroup_members(
-                    supergroup_id,
-                    Some(tdlib::enums::SupergroupMembersFilter::Recent),
-                    offset,
-                    MEMBERS_PAGE_SIZE,
-                    client_id,
-                )
-                .await;
+                let res = chat_info
+                    .get_supergroup_members(
+                        supergroup_id,
+                        tdlib::enums::SupergroupMembersFilter::Recent,
+                        offset,
+                        MEMBERS_PAGE_SIZE,
+                    )
+                    .await;
 
                 if gen_rc.get() != expected_gen {
                     return;
@@ -377,7 +376,7 @@ impl MembersTab {
                 tab.load_more_btn.set_sensitive(true);
 
                 match res {
-                    Ok(tdlib::enums::ChatMembers::ChatMembers(page)) => {
+                    Ok(page) => {
                         let count = page.members.len() as i32;
                         tab.append_members(&session, page.members, &gen_rc, expected_gen);
 
@@ -468,7 +467,7 @@ fn build_member_row(
         row.add_suffix(&badge);
     }
 
-    let client_id = session.client_().id();
+    let chat_info = model::ChatInfoDomain::from_session(session);
     let gen_rc = gen_rc.clone();
 
     match member.member_id {
@@ -482,9 +481,7 @@ fn build_member_row(
                 #[weak]
                 session,
                 async move {
-                    if let Ok(tdlib::enums::User::User(td_user)) =
-                        tdlib::functions::get_user(user_id, client_id).await
-                    {
+                    if let Ok(td_user) = chat_info.get_user(user_id).await {
                         if gen_rc.get() != expected_gen {
                             return;
                         }
@@ -522,9 +519,7 @@ fn build_member_row(
                 #[weak]
                 row,
                 async move {
-                    if let Ok(tdlib::enums::Chat::Chat(td_chat)) =
-                        tdlib::functions::get_chat(chat_id, client_id).await
-                    {
+                    if let Ok(td_chat) = chat_info.get_chat(chat_id).await {
                         if gen_rc.get() != expected_gen {
                             return;
                         }
