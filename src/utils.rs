@@ -348,21 +348,21 @@ pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {
         let minutes = seconds / 60;
         if minutes > 0 {
             seconds %= 60;
-            gettext!("{} h {} min {} s", hours, minutes, seconds)
+            crate::gettext_fmt!("{} h {} min {} s", hours, minutes, seconds)
         } else {
-            gettext!("{} h {} s", hours, seconds)
+            crate::gettext_fmt!("{} h {} s", hours, seconds)
         }
     } else {
         let minutes = seconds / 60;
         if minutes > 0 {
             seconds %= 60;
             if seconds > 0 {
-                gettext!("{} min {} s", minutes, seconds)
+                crate::gettext_fmt!("{} min {} s", minutes, seconds)
             } else {
-                gettext!("{} min", minutes)
+                crate::gettext_fmt!("{} min", minutes)
             }
         } else {
-            gettext!("{} s", seconds)
+            crate::gettext_fmt!("{} s", seconds)
         }
     }
 }

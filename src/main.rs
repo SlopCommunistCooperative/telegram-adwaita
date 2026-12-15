@@ -57,7 +57,10 @@ fn main() -> glib::ExitCode {
             ui::init();
 
             // Prepare i18n
-            gettextrs::setlocale(LocaleCategory::LcAll, "");
+            // SAFETY: Called once during single-threaded startup before spawning worker threads.
+            unsafe {
+                gettextrs::setlocale(LocaleCategory::LcAll, "");
+            }
             gettextrs::bindtextdomain(config::GETTEXT_PACKAGE, config::LOCALEDIR)
                 .expect("Unable to bind the text domain");
             gettextrs::textdomain(config::GETTEXT_PACKAGE)
@@ -344,7 +347,7 @@ mod tests {
         let gift: tdlib::types::Gift =
             serde_json::from_value(json).expect("Gift without `background` must deserialize");
         assert_eq!(gift.id, 1234567890);
-        assert!(gift.background.is_none());
+        assert_eq!(gift.background, Default::default());
     }
 
     #[test]
@@ -364,6 +367,6 @@ mod tests {
         let gift: tdlib::types::Gift = serde_json::from_value(json)
             .expect("Gift with null background and omitted defaultable fields must deserialize");
         assert_eq!(gift.id, 42);
-        assert!(gift.background.is_none());
+        assert_eq!(gift.background, Default::default());
     }
 }

@@ -190,7 +190,7 @@ impl MessageLocation {
                                     obj.imp().last_updated_label.set_label(&if minutes <= 1 {
                                         gettext("updated just now")
                                     } else if minutes < 60 {
-                                        gettext!("updated {} minutes ago", minutes)
+                                        crate::gettext_fmt!("updated {} minutes ago", minutes)
                                     } else if minutes == 60 {
                                         gettext("updated an hour ago")
                                     } else {

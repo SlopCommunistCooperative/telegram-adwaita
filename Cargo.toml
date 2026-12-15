@@ -5,7 +5,15 @@ authors = ["Marco Melorio <marco.melorio@protonmail.com>", "Marcus Behrendt <mar
 edition = "2021"
 
 [features]
-default = ["webapps"]
+default = ["download-tdlib", "webapps"]
+# Fetch a prebuilt TDLib binary at build time (default 1.8.61; overridable via TDLIB_RS_DOWNLOAD_*).
+download-tdlib = ["tdlib/download-tdlib"]
+# Locate TDLib through pkg-config (offline, supports 1.8.61–1.8.71 TL schemas).
+pkg-config = ["tdlib/pkg-config"]
+# Link a locally built TDLib in LOCAL_TDLIB_PATH (supports 1.8.61–1.8.71 TL schemas).
+local-tdlib = ["tdlib/local-tdlib"]
+# Link TDLib statically (with download-tdlib or local-tdlib).
+static-tdlib = ["tdlib/static"]
 # Telegram Mini Apps (WebKitGTK 6.0 / `webkit6`). Without it the launch helpers only show a toast.
 webapps = ["dep:webkit6"]
 
@@ -16,19 +24,27 @@ async-channel = "2"
 ellipse = "0.2"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures = { version = "0.3", default-features = false }
-gettext-rs = { version = "0.7", features = ["gettext-system"] }
-gtk = { version = "0.11", package = "gtk4", features = ["gnome_47", "blueprint"] }
+gettext-rs = { version = "0.8", features = ["gettext-system"] }
+gst = { version = "0.25", package = "gstreamer" }
+gst-plugin-gtk4 = { version = "0.15", features = ["gtk_v4_16", "dmabuf", "wayland", "x11egl"] }
+gtk = { version = "0.11", package = "gtk4", features = ["gnome_48", "blueprint"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 indexmap = "2"
+libc = "0.2"
+libvpx-native-sys = "5"
 locale_config = "0.3"
 log = "0.4"
-pretty_env_logger = "0.5"
-qrcode-generator = { version = "4", default-features = false }
+matroska-demuxer = "0.8"
+pretty_env_logger = "0.6"
+qrcode-generator = { version = "6", default-features = false, features = ["qr"] }
 regex = "1"
+rusqlite = "0.43"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tdlib = { package = "tdlib-rs", version = "1.4", features = ["download-tdlib"] }
-temp-dir = "0.1"
-thiserror = "1"
+shumate = { version = "0.8", package = "libshumate" }
+tdlib = { package = "tdlib-rs", version = "1.5", default-features = false }
+temp-dir = "0.2"
+thiserror = "2"
 tlottie = { git = "https://github.com/dkaraush/tlottie.git", rev = "b6488610e87b568b58786af51c06d6c81acc57e1" }
 webkit6 = { version = "0.6", optional = true }
 
@@ -48,3 +64,4 @@ codegen-units = 1
 [patch.crates-io]
 tdlib-rs = { path = "third_party/tdlib-rs" }
 tdlib-rs-gen = { path = "third_party/tdlib-rs-gen" }
+tdlib-rs-parser = { path = "third_party/tdlib-rs-parser" }

@@ -22,3 +22,19 @@ pub fn ngettext_f(msgid: &str, msgid_plural: &str, n: u32, args: &[(&str, &str)]
     let s = ngettext(msgid, msgid_plural, n);
     utils::freplace(s, args)
 }
+
+/// Replaces `{}` placeholders sequentially in a translated `gettext` string.
+pub(crate) fn gettext_positional(msgid: &str, args: &[String]) -> String {
+    let mut s = gettext(msgid);
+    for arg in args {
+        s = s.replacen("{}", arg, 1);
+    }
+    s
+}
+
+#[macro_export]
+macro_rules! gettext_fmt {
+    ($msgid:expr $(, $arg:expr)* $(,)?) => {
+        $crate::i18n::gettext_positional($msgid, &[$(::std::string::ToString::to_string(&$arg)),*])
+    };
+}

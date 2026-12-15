@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "tdlib-rs-gen"
-version = "1.4.0"
+version = "1.5.0"
 authors = [
     "Federico Bruzzone <federico.bruzzone.i@gmail.com>",
     "Andrea Longoni",
@@ -43,4 +43,4 @@ name = "tdlib_rs_gen"
 path = "src/lib.rs"
 
 [dependencies.tdlib-rs-parser]
-version = "1.4.0"
+version = "1.5.0"

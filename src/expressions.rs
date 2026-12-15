@@ -91,7 +91,7 @@ fn restriction_label_expression<T: StaticType, V: ToValue>(value: &V) -> gtk::Ex
                             let date =
                             glib::DateTime::from_unix_utc(status.restricted_until_date.into()).unwrap();
 
-                            gettext!(
+                            crate::gettext_fmt!(
                                 "The admins of this group have restricted you from writing here until {}",
                                 date.format(&if glib::DateTime::now_local()
                                     .unwrap()

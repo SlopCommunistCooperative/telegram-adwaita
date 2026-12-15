@@ -85,7 +85,7 @@ fn format_summary_subtitle(proxies: &[tdlib::types::AddedProxy]) -> String {
     if let Some(active) = proxies.iter().find(|p| p.is_enabled) {
         let type_label = proxy_type_label(&active.proxy.r#type);
         if count > 1 {
-            gettext!(
+            crate::gettext_fmt!(
                 "Active: {}:{} ({}) · {} saved",
                 active.proxy.server,
                 active.proxy.port,
@@ -93,7 +93,7 @@ fn format_summary_subtitle(proxies: &[tdlib::types::AddedProxy]) -> String {
                 count
             )
         } else {
-            gettext!(
+            crate::gettext_fmt!(
                 "Active: {}:{} ({})",
                 active.proxy.server,
                 active.proxy.port,
@@ -103,7 +103,7 @@ fn format_summary_subtitle(proxies: &[tdlib::types::AddedProxy]) -> String {
     } else if count == 0 {
         gettext("Disabled")
     } else {
-        gettext!("Disabled · {} saved", count)
+        crate::gettext_fmt!("Disabled · {} saved", count)
     }
 }
 
@@ -556,7 +556,7 @@ fn spawn_ping_row(
             let status = match res {
                 Ok(tdlib::enums::Seconds::Seconds(s)) if s.seconds >= 0.0 => {
                     let ms = (s.seconds * 1000.0).round().max(1.0) as i64;
-                    gettext!("{} ms", ms)
+                    crate::gettext_fmt!("{} ms", ms)
                 }
                 Ok(_) | Err(_) => gettext("Unavailable"),
             };
@@ -572,7 +572,7 @@ fn confirm_remove_proxy(view: &ProxySettingsView, added: &tdlib::types::AddedPro
 
     let alert = adw::AlertDialog::builder()
         .heading(gettext("Delete Proxy?"))
-        .body(gettext!(
+        .body(crate::gettext_fmt!(
             "Remove {}:{} from saved proxies?",
             added.proxy.server,
             added.proxy.port
@@ -863,7 +863,7 @@ fn open_proxy_form_subpage(
                                 match tdlib::functions::ping_proxy(Some(proxy), client_id).await {
                                     Ok(tdlib::enums::Seconds::Seconds(s)) if s.seconds >= 0.0 => {
                                         let ms = (s.seconds * 1000.0).round().max(1.0) as i64;
-                                        gettext!("Connected · {} ms", ms)
+                                        crate::gettext_fmt!("Connected · {} ms", ms)
                                     }
                                     Ok(_) | Err(_) => gettext("Connected"),
                                 };
@@ -872,9 +872,9 @@ fn open_proxy_form_subpage(
                         }
                         Err(err) => {
                             let err_text = if err.message.is_empty() {
-                                gettext!("Failed (error {})", err.code)
+                                crate::gettext_fmt!("Failed (error {})", err.code)
                             } else {
-                                gettext!("Failed: {}", err.message)
+                                crate::gettext_fmt!("Failed: {}", err.message)
                             };
                             test_status_row.set_subtitle(&err_text);
                             dialog.show_error_toast(&gettext("Proxy test failed"), &err);
