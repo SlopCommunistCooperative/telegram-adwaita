@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::os::raw::c_int;
 use std::os::raw::c_uint;
+use std::path::Path;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::mpsc;
@@ -10,8 +11,10 @@ use std::time::Instant;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
+use gst::prelude::*;
 use gtk::gdk;
 use gtk::glib;
+use matroska_demuxer::DemuxError;
 use matroska_demuxer::Frame;
 use matroska_demuxer::MatroskaFile;
 use matroska_demuxer::TrackType;
@@ -177,10 +180,12 @@ unsafe fn convert_image(image: &vpx_sys::vpx_image) -> Result<Option<DecodedFram
         )
     };
 
+    let full_range = image.range == vpx_sys::vpx_color_range::VPX_CR_FULL_RANGE;
+
     Ok(Some(DecodedFrame {
         width: i32::try_from(width).map_err(|e| e.to_string())?,
         height: i32::try_from(height).map_err(|e| e.to_string())?,
-        rgba: layout.to_rgba(y_plane, u_plane, v_plane),
+        rgba: layout.to_rgba_with_range(y_plane, u_plane, v_plane, full_range),
     }))
 }
 
@@ -226,8 +231,20 @@ impl I420Layout {
         ))
     }
 
-    /// Converts planes of the lengths of [`Self::plane_lengths`] to RGBA.
+    /// Converts planes of the lengths of [`Self::plane_lengths`] to RGBA using
+    /// standard BT.601 coefficients (studio/TV range by default for VP8/VP9 WebM).
+    #[cfg(test)]
     fn to_rgba(&self, y_plane: &[u8], u_plane: &[u8], v_plane: &[u8]) -> Vec<u8> {
+        self.to_rgba_with_range(y_plane, u_plane, v_plane, false)
+    }
+
+    fn to_rgba_with_range(
+        &self,
+        y_plane: &[u8],
+        u_plane: &[u8],
+        v_plane: &[u8],
+        full_range: bool,
+    ) -> Vec<u8> {
         let width = self.width;
         let (chroma_width, _) = self.chroma_size();
         let mut rgba = vec![0_u8; width * self.height * 4];
@@ -242,11 +259,20 @@ impl I420Layout {
                 let u = u_row[col / 2] as i32 - 128;
                 let v = v_row[col / 2] as i32 - 128;
 
-                let (r, g, b) = (
-                    y + ((11_882 * v) >> 16),
-                    y - ((6_081 * u) >> 16) - ((12_396 * v) >> 16),
-                    y + ((30_807 * u) >> 16),
-                );
+                let (r, g, b) = if full_range {
+                    (
+                        y + ((91_881 * v + 32_768) >> 16),
+                        y - ((22_554 * u + 46_793 * v + 32_768) >> 16),
+                        y + ((116_130 * u + 32_768) >> 16),
+                    )
+                } else {
+                    let c = y - 16;
+                    (
+                        (76_284 * c + 104_595 * v + 32_768) >> 16,
+                        (76_284 * c - 25_625 * u - 53_281 * v + 32_768) >> 16,
+                        (76_284 * c + 132_252 * u + 32_768) >> 16,
+                    )
+                };
 
                 pixel[0] = r.clamp(0, 255) as u8;
                 pixel[1] = g.clamp(0, 255) as u8;
@@ -311,6 +337,10 @@ fn run_worker(
 
         let mut mkv = match MatroskaFile::open(file) {
             Ok(mkv) => mkv,
+            Err(DemuxError::ElementNotFound(_)) => {
+                run_gstreamer_worker(&path, looped, &commands, &sender);
+                return;
+            }
             Err(e) => {
                 send_failed(format!("Failed to demux a WebM animation: {e:?}"));
                 return;
@@ -445,6 +475,266 @@ fn run_worker(
             }
         }
 
+        if !looped {
+            break;
+        }
+    }
+
+    sender.send_blocking(WorkerMessage::Done).ok();
+}
+
+/// Fallback WebM decoder via GStreamer for files missing optional Matroska metadata
+/// such as `MuxingApp` / `WritingApp` that `matroska-demuxer` rejects.
+fn run_gstreamer_worker(
+    path: &Path,
+    looped: bool,
+    commands: &mpsc::Receiver<WorkerCommand>,
+    sender: &async_channel::Sender<WorkerMessage>,
+) {
+    let send_failed = |error: String| {
+        sender.send_blocking(WorkerMessage::Failed(error)).ok();
+    };
+
+    if let Err(e) = gst::init() {
+        send_failed(format!("Failed to initialize GStreamer for WebM: {e}"));
+        return;
+    }
+
+    let Some(path_str) = path.to_str() else {
+        send_failed("WebM animation path is not valid UTF-8".to_owned());
+        return;
+    };
+
+    struct GstFrame {
+        pts_ms: u64,
+        width: i32,
+        height: i32,
+        rgba: Vec<u8>,
+    }
+
+    let stop_pipeline = |pipeline: &gst::Pipeline, frame_rx: mpsc::Receiver<GstFrame>| {
+        // Drop receiver first so any blocked fakesink handoff unblocks before state transition.
+        drop(frame_rx);
+        let _ = pipeline.set_state(gst::State::Null);
+    };
+
+    let build_pipeline = || -> Result<(gst::Pipeline, mpsc::Receiver<GstFrame>), String> {
+        let pipeline = gst::Pipeline::new();
+        let filesrc = gst::ElementFactory::make("filesrc")
+            .property("location", path_str)
+            .build()
+            .map_err(|e| format!("filesrc: {e}"))?;
+        let decodebin = gst::ElementFactory::make("decodebin")
+            .build()
+            .map_err(|e| format!("decodebin: {e}"))?;
+        let convert = gst::ElementFactory::make("videoconvert")
+            .build()
+            .map_err(|e| format!("videoconvert: {e}"))?;
+        let caps = gst::Caps::builder("video/x-raw")
+            .field("format", "RGBA")
+            .build();
+        let capsfilter = gst::ElementFactory::make("capsfilter")
+            .property("caps", &caps)
+            .build()
+            .map_err(|e| format!("capsfilter: {e}"))?;
+        let fakesink = gst::ElementFactory::make("fakesink")
+            .property("signal-handoffs", true)
+            .property("sync", false)
+            .property("qos", false)
+            .build()
+            .map_err(|e| format!("fakesink: {e}"))?;
+
+        pipeline
+            .add_many([&filesrc, &decodebin, &convert, &capsfilter, &fakesink])
+            .map_err(|e| format!("pipeline add_many: {e}"))?;
+        gst::Element::link_many([&filesrc, &decodebin])
+            .map_err(|e| format!("link filesrc->decodebin: {e}"))?;
+        gst::Element::link_many([&convert, &capsfilter, &fakesink])
+            .map_err(|e| format!("link convert->fakesink: {e}"))?;
+
+        let convert_weak = convert.downgrade();
+        decodebin.connect_pad_added(move |_, src_pad| {
+            let Some(convert) = convert_weak.upgrade() else {
+                return;
+            };
+            let is_video = src_pad
+                .current_caps()
+                .and_then(|c| c.structure(0).map(|s| s.name().starts_with("video/")))
+                .unwrap_or(true);
+            if !is_video {
+                return;
+            }
+            if let Some(sink_pad) = convert.static_pad("sink") {
+                if !sink_pad.is_linked() {
+                    let _ = src_pad.link(&sink_pad);
+                }
+            }
+        });
+
+        let (frame_tx, frame_rx) = mpsc::sync_channel::<GstFrame>(2);
+        fakesink.connect("handoff", false, move |values| {
+            let Ok(buffer) = values[1].get::<gst::Buffer>() else {
+                return None;
+            };
+            let Ok(pad) = values[2].get::<gst::Pad>() else {
+                return None;
+            };
+            let (width, height) = pad.current_caps().and_then(|caps| {
+                let s = caps.structure(0)?;
+                Some((s.get::<i32>("width").ok()?, s.get::<i32>("height").ok()?))
+            })?;
+            if width <= 0 || height <= 0 {
+                return None;
+            }
+            let Ok(map) = buffer.map_readable() else {
+                return None;
+            };
+            let w = width as usize;
+            let h = height as usize;
+            let row_bytes = w * 4;
+            let raw = map.as_slice();
+            let rgba = if raw.len() == row_bytes * h {
+                raw.to_vec()
+            } else if raw.len() >= row_bytes * h {
+                let stride = raw.len() / h;
+                let mut packed = Vec::with_capacity(row_bytes * h);
+                for row in 0..h {
+                    packed.extend_from_slice(&raw[row * stride..][..row_bytes]);
+                }
+                packed
+            } else {
+                return None;
+            };
+            let pts_ms = buffer.pts().map(|t| t.mseconds()).unwrap_or(0);
+            let _ = frame_tx.send(GstFrame {
+                pts_ms,
+                width,
+                height,
+                rgba,
+            });
+            None
+        });
+
+        Ok((pipeline, frame_rx))
+    };
+
+    loop {
+        let (pipeline, frame_rx) = match build_pipeline() {
+            Ok(pair) => pair,
+            Err(e) => {
+                send_failed(format!("Failed to build GStreamer WebM pipeline: {e}"));
+                return;
+            }
+        };
+
+        let Some(bus) = pipeline.bus() else {
+            send_failed("Failed to acquire GStreamer bus for WebM".to_owned());
+            return;
+        };
+
+        if pipeline.set_state(gst::State::Playing).is_err() {
+            let _ = pipeline.set_state(gst::State::Null);
+            send_failed("Failed to start GStreamer WebM pipeline".to_owned());
+            return;
+        }
+
+        let mut previous_timestamp: Option<u64> = None;
+        let mut previous_presented: Option<Instant> = None;
+
+        'playback: loop {
+            match commands.try_recv() {
+                Ok(WorkerCommand::Pause) => loop {
+                    match commands.recv() {
+                        Ok(WorkerCommand::Resume) => {
+                            previous_timestamp = None;
+                            previous_presented = None;
+                            break;
+                        }
+                        Ok(WorkerCommand::Stop) | Err(_) => {
+                            stop_pipeline(&pipeline, frame_rx);
+                            return;
+                        }
+                        Ok(WorkerCommand::Pause) => {}
+                    }
+                },
+                Ok(WorkerCommand::Stop) | Err(mpsc::TryRecvError::Disconnected) => {
+                    stop_pipeline(&pipeline, frame_rx);
+                    return;
+                }
+                _ => {}
+            }
+
+            match frame_rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(frame) => {
+                    if let (Some(prev_ts), Some(prev_pres)) =
+                        (previous_timestamp, previous_presented)
+                    {
+                        let due =
+                            prev_pres + Duration::from_millis(frame.pts_ms.saturating_sub(prev_ts));
+                        let now = Instant::now();
+                        if due > now {
+                            match commands.recv_timeout(due - now) {
+                                Ok(WorkerCommand::Stop)
+                                | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                    stop_pipeline(&pipeline, frame_rx);
+                                    return;
+                                }
+                                Ok(WorkerCommand::Pause) => loop {
+                                    match commands.recv() {
+                                        Ok(WorkerCommand::Resume) => break,
+                                        Ok(WorkerCommand::Stop) | Err(_) => {
+                                            stop_pipeline(&pipeline, frame_rx);
+                                            return;
+                                        }
+                                        Ok(WorkerCommand::Pause) => {}
+                                    }
+                                },
+                                Ok(WorkerCommand::Resume)
+                                | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            }
+                        }
+                    }
+                    previous_timestamp = Some(frame.pts_ms);
+                    previous_presented = Some(Instant::now());
+
+                    if sender
+                        .send_blocking(WorkerMessage::Frame {
+                            width: frame.width,
+                            height: frame.height,
+                            rgba: frame.rgba,
+                        })
+                        .is_err()
+                    {
+                        stop_pipeline(&pipeline, frame_rx);
+                        return;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break 'playback,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    while let Some(msg) =
+                        bus.pop_filtered(&[gst::MessageType::Eos, gst::MessageType::Error])
+                    {
+                        match msg.view() {
+                            gst::MessageView::Eos(_) => {
+                                break 'playback;
+                            }
+                            gst::MessageView::Error(err) => {
+                                let detail = format!(
+                                    "Failed to decode WebM via GStreamer: {}",
+                                    err.error()
+                                );
+                                stop_pipeline(&pipeline, frame_rx);
+                                send_failed(detail);
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        stop_pipeline(&pipeline, frame_rx);
         if !looped {
             break;
         }
@@ -715,6 +1005,24 @@ mod tests {
             assert_eq!(rgba.len(), width * height * 4);
             assert!(rgba.iter().all(|&b| b == 255), "{width}x{height}");
         }
+    }
+
+    #[test]
+    fn converts_yuv_colors_vividly() {
+        let layout = I420Layout {
+            width: 2,
+            height: 2,
+            y_stride: 2,
+            u_stride: 1,
+            v_stride: 1,
+        };
+        // Studio-range BT.601 pure red (Y=82, U=90, V=240) must produce vivid red, not grayscale.
+        let red = layout.to_rgba(&[82; 4], &[90], &[240]);
+        assert!(red[0] > 230 && red[1] < 20 && red[2] < 20, "{red:?}");
+
+        // Studio-range BT.601 pure blue (Y=41, U=240, V=110) must produce vivid blue.
+        let blue = layout.to_rgba(&[41; 4], &[240], &[110]);
+        assert!(blue[0] < 20 && blue[1] < 20 && blue[2] > 230, "{blue:?}");
     }
 
     #[test]

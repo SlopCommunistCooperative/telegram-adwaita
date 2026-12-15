@@ -532,6 +532,10 @@ messagebubble.contact {
   min-width: 240px;
 }
 
+.video-note-clip {
+  border-radius: 9999px;
+}
+
 messagevideonote messageindicators {
   background-color: alpha(black, 0.45);
   color: white;

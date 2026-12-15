@@ -51,10 +51,12 @@ mod clip_imp {
                 let rect = graphene::Rect::new(0.0, 0.0, w, h);
                 let rounded = gsk::RoundedRect::from_rect(rect, radius);
                 snapshot.push_rounded_clip(&rounded);
-                self.parent_snapshot(snapshot);
+                if let Some(child) = widget.child() {
+                    widget.snapshot_child(&child, snapshot);
+                }
                 snapshot.pop();
-            } else {
-                self.parent_snapshot(snapshot);
+            } else if let Some(child) = widget.child() {
+                widget.snapshot_child(&child, snapshot);
             }
         }
     }
@@ -148,6 +150,7 @@ mod imp {
             {
                 message.disconnect(handler_id);
             }
+            utils::unparent_children(&*self.obj());
         }
     }
 
@@ -284,10 +287,16 @@ impl MessageVideoNote {
             .height_request(VIDEO_NOTE_SIZE)
             .content_fit(gtk::ContentFit::Cover)
             .can_shrink(true)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["video-note-clip"])
             .build();
 
         let clip_bin = CircleClipBin::new();
         clip_bin.set_size_request(VIDEO_NOTE_SIZE, VIDEO_NOTE_SIZE);
+        clip_bin.set_halign(gtk::Align::Center);
+        clip_bin.set_valign(gtk::Align::Center);
+        clip_bin.set_overflow(gtk::Overflow::Hidden);
+        clip_bin.add_css_class("video-note-clip");
         clip_bin.set_child(Some(&picture));
 
         let click = gtk::GestureClick::new();
