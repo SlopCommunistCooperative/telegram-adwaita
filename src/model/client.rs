@@ -165,7 +165,7 @@ impl Client {
         let (data_dir, client_id, client_secret) = self
             .client_manager()
             .map(|manager| {
-                let config = manager.config();
+                let config = manager.effective_config();
                 (config.data_dir, config.client_id, config.client_secret)
             })
             .unwrap_or_else(|| {

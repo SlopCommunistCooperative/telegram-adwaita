@@ -24,8 +24,8 @@ use crate::model;
 use crate::types::ClientId;
 use crate::utils;
 
-#[derive(Clone, Debug, glib::Boxed)]
-#[boxed_type(name = "ClientManagerConfig")]
+#[derive(Clone, Debug, PartialEq, Eq, glib::Boxed)]
+#[boxed_type(name = "ClientManagerConfig", nullable)]
 pub(crate) struct ClientManagerConfig {
     pub(crate) data_dir: PathBuf,
     pub(crate) use_test_dc: bool,
@@ -51,8 +51,8 @@ mod imp {
     #[properties(wrapper_type = super::ClientManager)]
     pub(crate) struct ClientManager {
         pub(super) clients: RefCell<IndexMap<i32, model::Client>>,
-        #[property(get, set, construct_only)]
-        pub(super) config: RefCell<ClientManagerConfig>,
+        #[property(get, set, nullable, construct_only)]
+        pub(super) config: RefCell<Option<ClientManagerConfig>>,
     }
 
     #[glib::object_subclass]
@@ -97,7 +97,7 @@ mod imp {
             self.parent_constructed();
 
             let obj = &*self.obj();
-            let config = obj.config();
+            let config = obj.effective_config();
 
             // ####################################################################################
             // # Start the tdlib thread.                                                          #
@@ -147,7 +147,9 @@ glib::wrapper! {
 
 impl Default for ClientManager {
     fn default() -> Self {
-        glib::Object::new()
+        glib::Object::builder()
+            .property("config", ClientManagerConfig::default())
+            .build()
     }
 }
 
@@ -163,8 +165,12 @@ impl ClientManager {
         glib::Object::builder().property("config", config).build()
     }
 
+    pub(crate) fn effective_config(&self) -> ClientManagerConfig {
+        self.config().unwrap_or_default()
+    }
+
     pub(crate) fn data_dir(&self) -> PathBuf {
-        self.config().data_dir
+        self.effective_config().data_dir
     }
 
     /// Function that returns all currently logged in users.
@@ -451,5 +457,37 @@ fn generate_database_dir_base_name(data_dir: &Path) -> String {
             .unwrap()
     } else {
         database_dir_base_name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_manager_config_nullable_gvalue_roundtrip() {
+        let null_value = glib::Value::from_type(ClientManagerConfig::static_type());
+        assert_eq!(null_value.get::<Option<ClientManagerConfig>>().unwrap(), None);
+
+        let none_value = Option::<ClientManagerConfig>::None.to_value();
+        assert_eq!(none_value.get::<Option<ClientManagerConfig>>().unwrap(), None);
+
+        let cfg = ClientManagerConfig {
+            data_dir: PathBuf::from("/tmp/tg-test-data"),
+            use_test_dc: true,
+            client_id: 42,
+            client_secret: "secret".to_string(),
+        };
+        let some_value = Some(cfg.clone()).to_value();
+        assert_eq!(
+            some_value.get::<Option<ClientManagerConfig>>().unwrap(),
+            Some(cfg.clone())
+        );
+
+        let direct_value = cfg.to_value();
+        assert_eq!(
+            direct_value.get::<Option<ClientManagerConfig>>().unwrap(),
+            Some(cfg)
+        );
     }
 }
