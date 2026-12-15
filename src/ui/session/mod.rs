@@ -317,6 +317,21 @@ impl Session {
         preferences.present(Some(self));
     }
 
+    #[cfg(feature = "showcase")]
+    pub(crate) fn content(&self) -> ui::Content {
+        self.imp().content.get()
+    }
+
+    #[cfg(feature = "showcase")]
+    pub(crate) fn show_preferences_dialog(&self, page: Option<&str>) -> ui::PreferencesDialog {
+        let preferences = ui::PreferencesDialog::new(self);
+        if let Some(page) = page {
+            preferences.set_visible_page_name(page);
+        }
+        preferences.present(Some(self));
+        preferences
+    }
+
     pub(crate) fn open_saved_messages(&self) {
         if let Some(me) = self.model().and_then(|m| m.me()) {
             let my_id = me.id();

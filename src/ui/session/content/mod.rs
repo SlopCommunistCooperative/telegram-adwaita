@@ -181,6 +181,11 @@ impl Content {
         self.imp().chat.upgrade()
     }
 
+    #[cfg(feature = "showcase")]
+    pub(crate) fn chat_history(&self) -> ChatHistory {
+        self.imp().chat_history.get()
+    }
+
     fn set_chat(&self, chat: Option<&model::Chat>) {
         if self.chat().as_ref() == chat {
             return;

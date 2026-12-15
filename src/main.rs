@@ -34,6 +34,17 @@ use self::application::Application;
 use self::utils::ApplicationOptions;
 
 fn main() -> glib::ExitCode {
+    let is_capture_showcase = std::env::args()
+        .any(|arg| arg == "--capture-showcase" || arg.starts_with("--capture-showcase="));
+    if is_capture_showcase {
+        // Isolate GSettings and locale BEFORE GLib/GTK/Adwaita initialize so showcase renders
+        // never read developer dconf preferences or mix non-English date formats into English UI.
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+        std::env::set_var("LC_ALL", "C.UTF-8");
+        std::env::set_var("LANG", "C.UTF-8");
+        std::env::set_var("LANGUAGE", "C");
+    }
+
     ensure_uninstalled_gsettings_schema_dir();
     ui::emoji_font::register_bundled_emoji_font();
 
@@ -66,6 +77,7 @@ fn main() -> glib::ExitCode {
                 config::RESOURCES_FILE,
                 &[
                     "../data/resources/resources.gresource",
+                    "../../data/resources/resources.gresource",
                     "resources.gresource",
                     "../../_build/data/resources/resources.gresource",
                 ],
@@ -76,6 +88,7 @@ fn main() -> glib::ExitCode {
                 config::UI_RESOURCES_FILE,
                 &[
                     "ui/ui-resources.gresource",
+                    "../ui/ui-resources.gresource",
                     "ui-resources.gresource",
                     "../../_build/src/ui/ui-resources.gresource",
                 ],
@@ -221,7 +234,7 @@ fn ensure_uninstalled_gsettings_schema_dir() {
 
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
-            for rel in ["../data", "../../_build/data"] {
+            for rel in ["../data", "../../data", "../../_build/data"] {
                 let candidate = exe_dir.join(rel);
                 if candidate.join("gschemas.compiled").exists() {
                     std::env::set_var("GSETTINGS_SCHEMA_DIR", candidate);

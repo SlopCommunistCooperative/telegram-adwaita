@@ -350,9 +350,19 @@ impl MessagePoll {
                 }
 
                 if is_chosen {
-                    button.add_css_class("suggested-action");
+                    button.add_css_class("chosen");
                 } else {
-                    button.remove_css_class("suggested-action");
+                    button.remove_css_class("chosen");
+                }
+                if is_correct {
+                    button.add_css_class("correct");
+                } else {
+                    button.remove_css_class("correct");
+                }
+                if is_wrong {
+                    button.add_css_class("wrong");
+                } else {
+                    button.remove_css_class("wrong");
                 }
 
                 let interactive = !poll.is_closed && !(is_quiz && any_chosen);
@@ -451,7 +461,7 @@ impl MessagePoll {
             row_box.append(&progress_bar);
 
             let button = gtk::Button::builder().child(&row_box).build();
-            button.add_css_class("flat");
+            button.add_css_class("poll-option");
             button.connect_clicked(clone!(
                 #[weak(rename_to = obj)]
                 self,

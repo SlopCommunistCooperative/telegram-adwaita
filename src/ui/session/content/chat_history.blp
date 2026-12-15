@@ -8,7 +8,9 @@ template $PaplChatHistory : Adw.Bin {
       orientation: vertical;
 
       Adw.HeaderBar {
-        [title]
+        show-title: false;
+
+        [start]
         Button chat_header_button {
           action-name: "chat-history.view-info";
           tooltip-text: _("View Chat Info");

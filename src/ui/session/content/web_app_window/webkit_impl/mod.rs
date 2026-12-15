@@ -110,6 +110,18 @@ async fn accept_bot(
     true
 }
 
+#[cfg(feature = "showcase")]
+pub(crate) fn create_showcase_window(request: WebAppRequest, url: String) -> WebAppWindow {
+    let host = MiniAppHost::from_request(&request);
+    let resolved = ResolvedWebApp {
+        url,
+        launch_id: Some(777),
+        send_data_button: None,
+        mode: tdlib::enums::WebAppOpenMode::FullSize,
+    };
+    WebAppWindow::new(request, host, resolved)
+}
+
 pub(super) fn launch_impl(parent: &gtk::Widget, request: WebAppRequest, source: LaunchSource) {
     let parent = parent.downgrade();
     let host = MiniAppHost::from_request(&request);

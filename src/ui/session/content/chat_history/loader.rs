@@ -13,7 +13,17 @@ use crate::utils;
 impl super::ChatHistory {
     pub(crate) fn jump_to_message(&self, message_id: i64) {
         let imp = self.imp();
+
+        // Cancel any active bottom auto-scroll so it never fights the jump.
+        if let Some(tick) = imp.bottom_settle_tick.take() {
+            tick.remove();
+        }
+        imp.bottom_settle_frames.set(0);
+        imp.is_auto_scrolling.set(false);
+        self.set_sticky(false);
+
         if self.try_scroll_to_message_id(message_id) {
+            self.schedule_jump_settle(message_id, 4);
             return;
         }
 
@@ -29,53 +39,42 @@ impl super::ChatHistory {
             model,
             async move {
                 obj.imp().is_loading_messages.set(true);
-                let mut found = false;
-                for _ in 0..2 {
-                    let result = model.load_older_messages(50).await;
+
+                // Go straight to `load_around_message` instead of prepending pages of older
+                // history, retrying briefly if scroll pagination currently holds the lock.
+                let mut loaded = false;
+                for attempt in 0..4 {
                     if obj.imp().history_generation.get() != gen {
                         return;
                     }
-                    match result {
+                    match model.load_around_message(message_id).await {
                         Ok(true) => {
-                            if obj.try_scroll_to_message_id(message_id) {
-                                found = true;
-                                break;
-                            }
-                        }
-                        Ok(false) => {
-                            obj.imp().has_more_older.set(false);
+                            loaded = true;
                             break;
                         }
-                        _ => break,
-                    }
-                }
-
-                if !found && obj.imp().history_generation.get() == gen {
-                    obj.set_sticky(false);
-                    match model.load_around_message(message_id).await {
-                        Ok(true) if obj.imp().history_generation.get() == gen => {
-                            obj.imp().has_more_older.set(true);
-                            obj.try_scroll_to_message_id(message_id);
-                            glib::idle_add_local_once(clone!(
-                                #[weak]
-                                obj,
-                                move || {
-                                    if obj.imp().history_generation.get() == gen {
-                                        obj.try_scroll_to_message_id(message_id);
-                                    }
-                                }
-                            ));
+                        Ok(false) => break,
+                        Err(model::ChatHistoryError::AlreadyLoading) if attempt < 3 => {
+                            glib::timeout_future(Duration::from_millis(90)).await;
                         }
-                        Ok(_) => {}
                         Err(e) => {
                             log::warn!("Couldn't load around message {message_id}: {e}");
+                            break;
                         }
                     }
                 }
 
-                if obj.imp().history_generation.get() == gen {
-                    obj.imp().is_loading_messages.set(false);
+                if obj.imp().history_generation.get() != gen {
+                    return;
                 }
+
+                if loaded {
+                    obj.imp().has_more_older.set(true);
+                    obj.set_sticky(false);
+                    obj.try_scroll_to_message_id(message_id);
+                    obj.schedule_jump_settle(message_id, 6);
+                }
+
+                obj.imp().is_loading_messages.set(false);
             }
         ));
     }
@@ -99,6 +98,93 @@ impl super::ChatHistory {
         imp.list_view
             .scroll_to(reversed_pos, gtk::ListScrollFlags::NONE, None);
         true
+    }
+
+    /// Re-applies `scroll_to` across several GTK frame-clock ticks so `GtkListView` settles
+    /// accurately on variable-height rows (photos/albums) and pulses `.jump-highlight`.
+    fn schedule_jump_settle(&self, message_id: i64, frames: u8) {
+        let imp = self.imp();
+        if let Some(old) = imp.jump_settle_tick.take() {
+            old.remove();
+        }
+        let gen = imp.history_generation.get();
+        let remaining = std::rc::Rc::new(std::cell::Cell::new(frames));
+        let tick_id = imp.list_view.add_tick_callback(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |_, _| {
+                if obj.imp().history_generation.get() != gen {
+                    obj.imp().jump_settle_tick.replace(None);
+                    return glib::ControlFlow::Break;
+                }
+                obj.try_scroll_to_message_id(message_id);
+                let left = remaining.get();
+                if left <= 1 {
+                    obj.imp().jump_settle_tick.replace(None);
+                    obj.highlight_jumped_message(message_id);
+                    glib::ControlFlow::Break
+                } else {
+                    remaining.set(left - 1);
+                    glib::ControlFlow::Continue
+                }
+            }
+        ));
+        imp.jump_settle_tick.replace(Some(tick_id));
+    }
+
+    fn highlight_jumped_message(&self, message_id: i64) {
+        let imp = self.imp();
+        if let Some(old_timer) = imp.jump_highlight_timer.take() {
+            old_timer.remove();
+        }
+
+        let mut target_container: Option<gtk::Box> = None;
+        for weak in imp.list_items.borrow().iter() {
+            let Some(li) = weak.upgrade() else {
+                continue;
+            };
+            let Some(container) = li.child().and_downcast::<gtk::Box>() else {
+                continue;
+            };
+            if container.has_css_class("jump-highlight") {
+                container.remove_css_class("jump-highlight");
+            }
+            let matches = li
+                .item()
+                .and_downcast::<model::ChatHistoryItem>()
+                .is_some_and(|item| match item.type_() {
+                    model::ChatHistoryItemType::Message(m) => m.id() == message_id,
+                    model::ChatHistoryItemType::Album(msgs) => {
+                        msgs.iter().any(|m| m.id() == message_id)
+                    }
+                    model::ChatHistoryItemType::DayDivider(_) => false,
+                });
+            if matches {
+                container.add_css_class("jump-highlight");
+                target_container = Some(container);
+            }
+        }
+
+        if let Some(container) = target_container {
+            let timer = glib::timeout_add_local_once(
+                Duration::from_millis(1400),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    #[weak]
+                    container,
+                    move || {
+                        obj.imp().jump_highlight_timer.take();
+                        if container.has_css_class("jump-highlight") {
+                            container.remove_css_class("jump-highlight");
+                        }
+                    }
+                ),
+            );
+            imp.jump_highlight_timer.replace(Some(timer));
+        }
     }
 
     pub(super) fn load_history_for_chat(&self, chat: &model::Chat, topic_id: Option<i32>) {

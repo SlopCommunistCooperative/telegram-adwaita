@@ -188,11 +188,10 @@ glib::wrapper! {
 
 #[gtk::template_callbacks]
 impl Row {
-    pub(crate) fn new(message: &glib::Object) -> Self {
+    pub(crate) fn new_empty() -> Self {
         let layout_manager = gtk::BoxLayout::builder().spacing(SPACING).build();
         glib::Object::builder()
             .property("layout-manager", layout_manager)
-            .property("message", message)
             .build()
     }
 

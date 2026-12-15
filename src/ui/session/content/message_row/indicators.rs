@@ -198,6 +198,16 @@ impl MessageIndicators {
     }
 
     pub(crate) fn set_message(&self, message: &glib::Object) {
+        self.set_message_inner(message, true);
+    }
+
+    /// Binds this indicators widget without eagerly triggering `MessageLabel`'s
+    /// indicator resize when `MessageBubble::set_label` will update the label immediately after.
+    pub(crate) fn set_message_for_bubble(&self, message: &glib::Object) {
+        self.set_message_inner(message, false);
+    }
+
+    fn set_message_inner(&self, message: &glib::Object, notify_parent: bool) {
         if self.message().as_ref() == Some(message) {
             return;
         }
@@ -208,23 +218,45 @@ impl MessageIndicators {
 
         let message = message.downcast_ref::<model::Message>();
 
-        imp.message_signal_group.get().unwrap().set_target(message);
-        imp.interaction_info_signal_group
-            .get()
-            .unwrap()
-            .set_target(message.map(|message| message.interaction_info()).as_ref());
-        imp.chat_signal_group
-            .get()
-            .unwrap()
-            .set_target(message.map(|message| message.chat_()).as_ref());
+        if let Some(group) = imp.message_signal_group.get() {
+            group.set_target(message);
+        }
+        if let Some(group) = imp.interaction_info_signal_group.get() {
+            group.set_target(message.map(|message| message.interaction_info()).as_ref());
+        }
+        // Only outgoing messages need `last-read-outbox-message-id` updates; skip attaching
+        // a per-row Chat SignalGroup for incoming and channel messages (90%+ of rows in feeds).
+        if let Some(group) = imp.chat_signal_group.get() {
+            let target_chat = message
+                .filter(|m| m.is_outgoing())
+                .map(|m| m.chat_());
+            group.set_target(target_chat.as_ref());
+        }
 
         self.update_reply_count();
         self.update_deleted();
         self.update_sending_state();
         self.update_message_info();
-        self.notify_parent_label();
+        if notify_parent {
+            self.notify_parent_label();
+        }
+    }
 
-        self.notify("message");
+    /// Cache key describing the visual layout shape of these indicators so
+    /// `MessageLabel` can reuse measured `(width, height)` in O(1) during scroll.
+    pub(crate) fn size_cache_key(&self) -> (String, bool, bool, usize) {
+        let imp = self.imp();
+        let reply_digits = if imp.reply_count_box.is_visible() {
+            imp.reply_count_label.label().len()
+        } else {
+            0
+        };
+        (
+            imp.message_info_label.label().to_string(),
+            imp.sending_state_icon.is_visible(),
+            imp.deleted_icon.is_visible(),
+            reply_digits,
+        )
     }
 
     /// Detaches signal groups and clears `WeakRef`s when pooled or disposed.
@@ -239,12 +271,7 @@ impl MessageIndicators {
         if let Some(group) = imp.chat_signal_group.get() {
             group.set_target(None::<&glib::Object>);
         }
-        if imp.message.upgrade().is_some() {
-            imp.message.set(None);
-            self.notify("message");
-        } else {
-            imp.message.set(None);
-        }
+        imp.message.set(None);
     }
 
     fn notify_parent_label(&self) {
@@ -265,8 +292,10 @@ impl MessageIndicators {
             .is_some();
 
         if is_channel_message {
-            imp.reply_count_label.set_label("");
-            imp.reply_count_box.set_visible(false);
+            if imp.reply_count_box.is_visible() {
+                imp.reply_count_label.set_label("");
+                imp.reply_count_box.set_visible(false);
+            }
         } else {
             let reply_count = message
                 .as_ref()
@@ -275,9 +304,14 @@ impl MessageIndicators {
                 .unwrap_or(0);
 
             if reply_count > 0 {
-                imp.reply_count_label.set_label(&reply_count.to_string());
-                imp.reply_count_box.set_visible(true);
-            } else {
+                let text = reply_count.to_string();
+                if imp.reply_count_label.label().as_str() != text {
+                    imp.reply_count_label.set_label(&text);
+                }
+                if !imp.reply_count_box.is_visible() {
+                    imp.reply_count_box.set_visible(true);
+                }
+            } else if imp.reply_count_box.is_visible() {
                 imp.reply_count_label.set_label("");
                 imp.reply_count_box.set_visible(false);
             }
@@ -308,9 +342,13 @@ impl MessageIndicators {
         let imp = self.imp();
 
         if let Some(icon_name) = icon_name {
-            imp.sending_state_icon.set_icon_name(Some(icon_name));
-            imp.sending_state_icon.set_visible(true);
-        } else {
+            if imp.sending_state_icon.icon_name().as_deref() != Some(icon_name) {
+                imp.sending_state_icon.set_icon_name(Some(icon_name));
+            }
+            if !imp.sending_state_icon.is_visible() {
+                imp.sending_state_icon.set_visible(true);
+            }
+        } else if imp.sending_state_icon.is_visible() {
             imp.sending_state_icon.set_icon_name(None);
             imp.sending_state_icon.set_visible(false);
         }
@@ -325,11 +363,15 @@ impl MessageIndicators {
 
         let icon = &self.imp().deleted_icon;
         if deleted_at == 0 {
-            icon.set_visible(false);
-            icon.set_tooltip_text(None);
+            if icon.is_visible() {
+                icon.set_visible(false);
+                icon.set_tooltip_text(None);
+            }
             return;
         }
-        icon.set_visible(true);
+        if !icon.is_visible() {
+            icon.set_visible(true);
+        }
         let tooltip = glib::DateTime::from_unix_utc(deleted_at)
             .ok()
             .and_then(|t| t.to_local().ok())
@@ -347,10 +389,9 @@ impl MessageIndicators {
             let datetime = message.formatted_time();
 
             if message.is_edited()
-                && !matches!(
-                    message.content().0,
-                    tdlib::enums::MessageContent::MessageLocation(_)
-                )
+                && message.with_content(|c| {
+                    !matches!(c, tdlib::enums::MessageContent::MessageLocation(_))
+                })
             {
                 format!("{} {}", gettext("edited"), datetime)
             } else {
@@ -365,6 +406,9 @@ impl MessageIndicators {
             return;
         };
 
-        self.imp().message_info_label.set_label(&label);
+        let info_label = &self.imp().message_info_label;
+        if info_label.label().as_str() != label {
+            info_label.set_label(&label);
+        }
     }
 }

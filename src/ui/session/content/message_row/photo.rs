@@ -171,107 +171,137 @@ impl MessagePhoto {
     }
 
     fn update_photo(&self, message: &model::Message) {
-        if let tdlib::enums::MessageContent::MessagePhoto(mut data) = message.content().0 {
-            let imp = self.imp();
-
-            // Choose the right photo size based on the screen scale factor.
-            let photo_size = if self.scale_factor() > 2 {
-                data.photo.sizes.pop()
+        let scale_factor = self.scale_factor();
+        let extracted = message.with_content(|content| {
+            let tdlib::enums::MessageContent::MessagePhoto(data) = content else {
+                return None;
+            };
+            let photo_size = if scale_factor > 2 {
+                data.photo.sizes.last()
             } else {
-                let type_ = if self.scale_factor() > 1 { "y" } else { "x" };
-
-                match data.photo.sizes.iter().position(|s| s.r#type == type_) {
-                    Some(pos) => Some(data.photo.sizes.swap_remove(pos)),
-                    None => data.photo.sizes.pop(),
-                }
-            };
-
-            let Some(photo_size) = photo_size else {
-                return;
-            };
-
+                let type_ = if scale_factor > 1 { "y" } else { "x" };
+                data.photo
+                    .sizes
+                    .iter()
+                    .find(|s| s.r#type == type_)
+                    .or_else(|| data.photo.sizes.last())
+            }?;
             let aspect_ratio = if photo_size.height > 0 {
                 photo_size.width as f64 / photo_size.height as f64
             } else {
                 1.0
             };
-            imp.picture.set_aspect_ratio(aspect_ratio);
-
-            let file_id = photo_size.photo.id;
-            let max_size = self.target_max_size();
-
-            if file_id != 0
-                && imp.displayed_file_id.get() == file_id
-                && imp.displayed_max_size.get() == max_size
+            let local_path = if photo_size.photo.local.is_downloading_completed
+                && !photo_size.photo.local.path.is_empty()
             {
-                return;
-            }
-
-            // Fast path: O(1) hit in memory-bounded TextureCache
-            if let Some(texture) = texture_cache::get_cached_file(file_id, max_size) {
-                imp.displayed_file_id.set(file_id);
-                imp.displayed_max_size.set(max_size);
-                imp.scope.bump_generation();
-                imp.picture.set_paintable(Some(&texture));
-                return;
-            }
-
-            imp.displayed_file_id.set(file_id);
-            imp.displayed_max_size.set(max_size);
-            let gen = imp.scope.bump_generation();
-
-            // Show cached texture (any size) or cached minithumbnail synchronously without blocking
-            // the main thread on JPEG decode during fast scroll.
-            if let Some(any_tex) = texture_cache::get_cached_file_any_size(file_id) {
-                imp.picture.set_paintable(Some(&any_tex));
-            } else if let Some(minithumb) = data
+                Some(photo_size.photo.local.path.clone())
+            } else {
+                None
+            };
+            let minithumb = data
                 .photo
                 .minithumbnail
                 .as_ref()
-                .and_then(|m| texture_cache::get_cached_minithumbnail(&m.data))
-            {
-                imp.picture.set_paintable(Some(&minithumb));
-            } else {
-                imp.picture.set_paintable(gdk::Paintable::NONE);
-                if let Some(mini) = data.photo.minithumbnail {
-                    if !mini.data.is_empty() {
-                        utils::spawn(clone!(
-                            #[weak(rename_to = obj)]
-                            self,
-                            async move {
-                                if let Some(tex) =
-                                    texture_cache::load_minithumbnail_async(mini.data).await
-                                {
-                                    let imp = obj.imp();
-                                    if imp.scope.is_current(gen)
-                                        && imp.picture.paintable().is_none()
+                .filter(|m| !m.data.is_empty())
+                .map(|m| m.data.clone());
+            Some((photo_size.photo.id, aspect_ratio, local_path, minithumb))
+        });
+
+        let Some((file_id, aspect_ratio, local_path, minithumb_data)) = extracted else {
+            return;
+        };
+
+        let imp = self.imp();
+        imp.picture.set_aspect_ratio(aspect_ratio);
+
+        let max_size = self.target_max_size();
+
+        if file_id != 0
+            && imp.displayed_file_id.get() == file_id
+            && imp.displayed_max_size.get() == max_size
+        {
+            return;
+        }
+
+        // Fast path: O(1) hit in memory-bounded TextureCache (instant on scroll, zero blanking)
+        if let Some(texture) = texture_cache::get_cached_file(file_id, max_size) {
+            imp.displayed_file_id.set(file_id);
+            imp.displayed_max_size.set(max_size);
+            imp.scope.bump_generation();
+            imp.picture.set_paintable(Some(&texture));
+            return;
+        }
+
+        imp.displayed_file_id.set(file_id);
+        imp.displayed_max_size.set(max_size);
+        let gen = imp.scope.bump_generation();
+
+        // Show cached texture (any size) or cached minithumbnail synchronously without blocking.
+        let mut need_mini_decode = false;
+        if let Some(any_tex) = texture_cache::get_cached_file_any_size(file_id) {
+            imp.picture.set_paintable(Some(&any_tex));
+        } else if let Some(minithumb) = minithumb_data
+            .as_deref()
+            .and_then(texture_cache::get_cached_minithumbnail)
+        {
+            imp.picture.set_paintable(Some(&minithumb));
+        } else {
+            imp.picture.set_paintable(gdk::Paintable::NONE);
+            need_mini_decode = minithumb_data.is_some();
+        }
+
+        // Defer disk JPEG decoding / TDLib downloads briefly (45ms) so rows flying past
+        // during fast flick-scrolling cancel on `unbind` without churning CPU/GPU/IO.
+        let session = message.chat_().session_();
+        imp.scope.schedule_once(
+            "load",
+            std::time::Duration::from_millis(45),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[weak]
+                session,
+                move || {
+                    if !obj.imp().scope.is_current(gen) {
+                        return;
+                    }
+                    if need_mini_decode {
+                        if let Some(mini_data) = minithumb_data {
+                            utils::spawn(clone!(
+                                #[weak]
+                                obj,
+                                async move {
+                                    if let Some(tex) =
+                                        texture_cache::load_minithumbnail_async(mini_data).await
                                     {
-                                        imp.picture.set_paintable(Some(&tex));
+                                        let imp = obj.imp();
+                                        if imp.scope.is_current(gen)
+                                            && imp.picture.paintable().is_none()
+                                        {
+                                            imp.picture.set_paintable(Some(&tex));
+                                        }
                                     }
                                 }
+                            ));
+                        }
+                    }
+
+                    if let Some(path) = local_path {
+                        obj.load_photo(file_id, path, max_size, gen);
+                    } else {
+                        utils::spawn(clone!(
+                            #[weak]
+                            obj,
+                            #[weak]
+                            session,
+                            async move {
+                                obj.download_photo(file_id, max_size, gen, &session).await;
                             }
                         ));
                     }
                 }
-            }
-
-            if photo_size.photo.local.is_downloading_completed
-                && !photo_size.photo.local.path.is_empty()
-            {
-                self.load_photo(file_id, photo_size.photo.local.path, max_size, gen);
-            } else {
-                let session = message.chat_().session_();
-                utils::spawn(clone!(
-                    #[weak(rename_to = obj)]
-                    self,
-                    #[weak]
-                    session,
-                    async move {
-                        obj.download_photo(file_id, max_size, gen, &session).await;
-                    }
-                ));
-            }
-        }
+            ),
+        );
     }
 
     async fn download_photo(

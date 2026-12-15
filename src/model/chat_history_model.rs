@@ -209,6 +209,13 @@ impl ChatHistoryModel {
 
         imp.is_loading.set(true);
 
+        // Prime TDLib's local database with the target message first when it is not cached yet;
+        // otherwise `get_chat_history(from_message_id = target, offset = -25)` can return 0–1 rows
+        // for old pinned messages that have not been loaded in this session.
+        if chat.message(target_message_id).is_none() {
+            let _ = chat.fetch_message(target_message_id).await;
+        }
+
         let result = match topic_id {
             Some(tid) => {
                 tdlib::functions::get_forum_topic_history(

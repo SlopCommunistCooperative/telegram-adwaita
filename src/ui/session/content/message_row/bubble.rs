@@ -11,6 +11,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
+use crate::strings;
 use crate::ui;
 use crate::utils;
 
@@ -34,7 +35,6 @@ mod imp {
     #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/bubble.ui")]
     pub(crate) struct MessageBubble {
         pub(super) sender_color_class: RefCell<Option<String>>,
-        pub(super) sender_binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) reply_widget: RefCell<Option<ui::MessageReply>>,
         pub(super) current_message: glib::WeakRef<model::Message>,
         pub(super) reactions_handler: RefCell<Option<glib::SignalHandlerId>>,
@@ -151,7 +151,7 @@ impl MessageBubble {
     pub(crate) fn update_from_message(&self, message: &model::Message, force_hide_sender: bool) {
         let imp = self.imp();
 
-        imp.indicators.set_message(message.upcast_ref());
+        imp.indicators.set_message_for_bubble(message.upcast_ref());
 
         let is_channel = if let model::ChatType::Supergroup(data) = message.chat_().chat_type() {
             data.is_channel()
@@ -168,21 +168,33 @@ impl MessageBubble {
             self.remove_css_class("outgoing");
         }
 
-        if let Some(binding) = imp.sender_binding.take() {
-            binding.unwatch();
-        }
-
-        let show_sender = if force_hide_sender {
+        let show_sender: Option<(Option<i64>, String)> = if force_hide_sender {
             None
         } else if message.chat_().is_own_chat() {
             if message.is_outgoing() {
                 None
             } else {
-                message.forward_info().map(|info| info.origin().id())
+                message.forward_info().map(|info| {
+                    let name = match info.origin() {
+                        model::MessageForwardOrigin::User(u) => strings::user_display_name(&u, true),
+                        model::MessageForwardOrigin::Chat { chat, .. }
+                        | model::MessageForwardOrigin::Channel { chat, .. } => {
+                            chat.title().to_string()
+                        }
+                        model::MessageForwardOrigin::HiddenUser { sender_name }
+                        | model::MessageForwardOrigin::MessageImport { sender_name } => {
+                            sender_name.clone()
+                        }
+                    };
+                    (info.origin().id(), name)
+                })
             }
         } else if message.is_outgoing() {
             if matches!(message.sender(), model::MessageSender::Chat(_)) {
-                Some(Some(message.sender().id()))
+                Some((
+                    Some(message.sender().id()),
+                    strings::message_sender(&message.sender(), true),
+                ))
             } else {
                 None
             }
@@ -190,7 +202,10 @@ impl MessageBubble {
             message.chat_().chat_type(),
             model::ChatType::BasicGroup(_) | model::ChatType::Supergroup(_)
         ) {
-            Some(Some(message.sender().id()))
+            Some((
+                Some(message.sender().id()),
+                strings::message_sender(&message.sender(), true),
+            ))
         } else {
             None
         };
@@ -209,8 +224,12 @@ impl MessageBubble {
                 }
             };
             reply.bind_message(Some(message));
-            reply.set_visible(true);
-            imp.message_reply_bin.set_visible(true);
+            if !reply.is_visible() {
+                reply.set_visible(true);
+            }
+            if !imp.message_reply_bin.is_visible() {
+                imp.message_reply_bin.set_visible(true);
+            }
 
             if !self.has_css_class("with-reply") {
                 self.add_css_class("with-reply");
@@ -218,32 +237,42 @@ impl MessageBubble {
         } else {
             if let Some(reply) = imp.reply_widget.borrow().as_ref() {
                 reply.bind_message(None);
-                reply.set_visible(false);
+                if reply.is_visible() {
+                    reply.set_visible(false);
+                }
             }
-            imp.message_reply_bin.set_visible(false);
+            if imp.message_reply_bin.is_visible() {
+                imp.message_reply_bin.set_visible(false);
+            }
 
             if self.has_css_class("with-reply") {
                 self.remove_css_class("with-reply");
             }
         }
 
-        // Show sender label, if needed
-        if let Some(maybe_id) = show_sender {
-            let sender_name_expression = message.sender_display_name_expression();
-            let sender_binding =
-                sender_name_expression.bind(&*imp.sender_label, "label", glib::Object::NONE);
-            imp.sender_binding.replace(Some(sender_binding));
-
+        // Show sender label directly without allocating an ExpressionWatch per row
+        if let Some((maybe_id, sender_name)) = show_sender {
+            if imp.sender_label.label().as_str() != sender_name {
+                imp.sender_label.set_label(&sender_name);
+            }
             self.update_sender_color(maybe_id);
-
-            imp.sender_label.set_visible(true);
+            if !imp.sender_label.is_visible() {
+                imp.sender_label.set_visible(true);
+            }
+            if !self.has_css_class("with-sender") {
+                self.add_css_class("with-sender");
+            }
         } else {
             if let Some(old_class) = imp.sender_color_class.take() {
                 imp.sender_label.remove_css_class(&old_class);
             }
-
-            imp.sender_label.set_label("");
-            imp.sender_label.set_visible(false);
+            if imp.sender_label.is_visible() {
+                imp.sender_label.set_label("");
+                imp.sender_label.set_visible(false);
+            }
+            if self.has_css_class("with-sender") {
+                self.remove_css_class("with-sender");
+            }
         }
 
         // Lazy reactions bar: do NOT allocate FlowBox/widgets on messages with 0 reactions.
@@ -296,9 +325,13 @@ impl MessageBubble {
         let Some(message) = message else {
             // Keep rendered buttons cached across unbind so rebinding the same message is a no-op.
             if let Some(container) = imp.keyboard.borrow().as_ref() {
-                container.set_visible(false);
+                if container.is_visible() {
+                    container.set_visible(false);
+                }
             }
-            self.remove_css_class("with-keyboard");
+            if self.has_css_class("with-keyboard") {
+                self.remove_css_class("with-keyboard");
+            }
             return;
         };
 
@@ -339,8 +372,12 @@ impl MessageBubble {
                     inline_keyboard::populate(&container, message);
                     imp.rendered_keyboard.replace(Some(key));
                 }
-                container.set_visible(true);
-                self.add_css_class("with-keyboard");
+                if !container.is_visible() {
+                    container.set_visible(true);
+                }
+                if !self.has_css_class("with-keyboard") {
+                    self.add_css_class("with-keyboard");
+                }
             }
             None => {
                 if imp.rendered_keyboard.take().is_some() {
@@ -349,9 +386,13 @@ impl MessageBubble {
                     }
                 }
                 if let Some(container) = imp.keyboard.borrow().as_ref() {
-                    container.set_visible(false);
+                    if container.is_visible() {
+                        container.set_visible(false);
+                    }
                 }
-                self.remove_css_class("with-keyboard");
+                if self.has_css_class("with-keyboard") {
+                    self.remove_css_class("with-keyboard");
+                }
             }
         }
     }
@@ -388,20 +429,24 @@ impl MessageBubble {
     ) {
         let imp = self.imp();
 
-        imp.indicators.set_message(sponsored_message.upcast_ref());
+        imp.indicators.set_message_for_bubble(sponsored_message.upcast_ref());
 
-        self.remove_css_class("outgoing");
-
-        if let Some(binding) = imp.sender_binding.take() {
-            binding.unwatch();
+        if self.has_css_class("outgoing") {
+            self.remove_css_class("outgoing");
         }
 
         if let Some(reply) = imp.reply_widget.borrow().as_ref() {
             reply.bind_message(None);
-            reply.set_visible(false);
+            if reply.is_visible() {
+                reply.set_visible(false);
+            }
         }
-        imp.message_reply_bin.set_visible(false);
-        self.remove_css_class("with-reply");
+        if imp.message_reply_bin.is_visible() {
+            imp.message_reply_bin.set_visible(false);
+        }
+        if self.has_css_class("with-reply") {
+            self.remove_css_class("with-reply");
+        }
 
         imp.sender_label
             .set_label(&sponsored_message.sponsor_label());
@@ -410,7 +455,12 @@ impl MessageBubble {
 
         self.update_sender_color(Some(label_hash));
 
-        imp.sender_label.set_visible(true);
+        if !imp.sender_label.is_visible() {
+            imp.sender_label.set_visible(true);
+        }
+        if !self.has_css_class("with-sender") {
+            self.add_css_class("with-sender");
+        }
 
         if let (Some(old_msg), Some(hid)) = (
             imp.current_message.upgrade(),
@@ -430,9 +480,6 @@ impl MessageBubble {
     /// Disconnects per-message signal handlers and clears `WeakRef`s when unbound.
     pub(crate) fn unbind(&self) {
         let imp = self.imp();
-        if let Some(binding) = imp.sender_binding.take() {
-            binding.unwatch();
-        }
         if let (Some(old_msg), Some(hid)) = (
             imp.current_message.upgrade(),
             imp.reactions_handler.take(),
@@ -480,6 +527,9 @@ impl MessageBubble {
         }
 
         self.update_indicators_position(is_empty);
+        if !is_empty {
+            imp.message_label.refresh_indicators_size();
+        }
     }
 
     pub(crate) fn add_message_label_class(&self, class: &str) {

@@ -152,7 +152,7 @@ mod imp {
                 && crate::application::autoplay_animations()
             {
                 if self.tgs_player.borrow().is_some() {
-                    self.obj().start_tgs_playback(false);
+                    self.obj().schedule_tgs_start();
                 } else {
                     self.obj().schedule_media_load();
                 }
@@ -776,13 +776,48 @@ impl Sticker {
         }
     }
 
+    fn schedule_tgs_start(&self) {
+        let imp = self.imp();
+        if imp.static_only.get()
+            || !self.is_mapped()
+            || !crate::application::autoplay_animations()
+            || imp.map_timer.borrow().is_some()
+        {
+            return;
+        }
+        let gen = imp.load_generation.get();
+        let source_id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(70),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move || {
+                    obj.imp().map_timer.take();
+                    if obj.imp().load_generation.get() == gen
+                        && obj.is_mapped()
+                        && crate::application::autoplay_animations()
+                    {
+                        obj.start_tgs_playback(false);
+                    }
+                }
+            ),
+        );
+        imp.map_timer.replace(Some(source_id));
+    }
+
     fn pause_tgs(&self) {
+        if let Some(id) = self.imp().map_timer.take() {
+            id.remove();
+        }
         if let Some(ref player) = *self.imp().tgs_player.borrow() {
             player.pause();
         }
     }
 
     fn clear_tgs(&self) {
+        if let Some(id) = self.imp().map_timer.take() {
+            id.remove();
+        }
         if let Some(player) = self.imp().tgs_player.take() {
             player.pause();
         }

@@ -207,6 +207,7 @@ pub(crate) fn load_thumbnail_preview<F>(
     }
 
     let full_loaded = Rc::new(std::cell::Cell::new(false));
+    let mut deferred_mini: Option<String> = None;
     let cached_mini = minithumbnail
         .as_ref()
         .and_then(|m| texture_cache::get_cached_minithumbnail(&m.data));
@@ -216,62 +217,86 @@ pub(crate) fn load_thumbnail_preview<F>(
         on_texture(None, false);
         if let Some(mini) = minithumbnail {
             if !mini.data.is_empty() {
-                let data = mini.data;
-                let scope_mini = scope.clone();
-                let on_texture_mini = Rc::clone(&on_texture);
-                let full_loaded_mini = Rc::clone(&full_loaded);
-                utils::spawn(async move {
-                    if let Some(tex) = texture_cache::load_minithumbnail_async(data).await {
-                        if scope_mini.is_thumb_current(thumb_gen) && !full_loaded_mini.get() {
-                            on_texture_mini(Some(tex), false);
-                        }
-                    }
-                });
+                deferred_mini = Some(mini.data);
             }
         }
     }
 
-    let Some(thumb) = thumbnail else {
-        return;
-    };
-    if !is_image_thumbnail_format(&thumb.format) || thumb.file.id == 0 {
+    let valid_thumb = thumbnail
+        .filter(|t| is_image_thumbnail_format(&t.format) && t.file.id != 0);
+    if deferred_mini.is_none() && valid_thumb.is_none() {
         return;
     }
 
-    let thumb_file_id = thumb.file.id;
     let scope_clone = scope.clone();
-
-    if thumb.file.local.is_downloading_completed && !thumb.file.local.path.is_empty() {
-        let path = thumb.file.local.path;
-        utils::spawn(async move {
-            if let Some(tex) = texture_cache::load_file_texture(thumb_file_id, path, max_size).await
-            {
-                if scope_clone.is_thumb_current(thumb_gen) {
-                    full_loaded.set(true);
-                    on_texture(Some(tex), true);
-                }
-            }
-        });
-    } else {
-        utils::spawn(clone!(
+    scope.schedule_once(
+        "thumb",
+        Duration::from_millis(45),
+        clone!(
             #[weak]
             session,
-            async move {
-                if let Ok(file) = session.download_file(thumb_file_id).await {
-                    if !scope_clone.is_thumb_current(thumb_gen) {
-                        return;
-                    }
-                    if let Some(tex) =
-                        texture_cache::load_file_texture(thumb_file_id, file.local.path, max_size)
-                            .await
-                    {
-                        if scope_clone.is_thumb_current(thumb_gen) {
-                            full_loaded.set(true);
-                            on_texture(Some(tex), true);
+            move || {
+                if !scope_clone.is_thumb_current(thumb_gen) {
+                    return;
+                }
+
+                if let Some(data) = deferred_mini {
+                    let scope_mini = scope_clone.clone();
+                    let on_texture_mini = Rc::clone(&on_texture);
+                    let full_loaded_mini = Rc::clone(&full_loaded);
+                    utils::spawn(async move {
+                        if let Some(tex) = texture_cache::load_minithumbnail_async(data).await {
+                            if scope_mini.is_thumb_current(thumb_gen) && !full_loaded_mini.get() {
+                                on_texture_mini(Some(tex), false);
+                            }
                         }
-                    }
+                    });
+                }
+
+                let Some(thumb) = valid_thumb else {
+                    return;
+                };
+                let thumb_file_id = thumb.file.id;
+                let scope_thumb = scope_clone.clone();
+
+                if thumb.file.local.is_downloading_completed && !thumb.file.local.path.is_empty() {
+                    let path = thumb.file.local.path;
+                    utils::spawn(async move {
+                        if let Some(tex) =
+                            texture_cache::load_file_texture(thumb_file_id, path, max_size).await
+                        {
+                            if scope_thumb.is_thumb_current(thumb_gen) {
+                                full_loaded.set(true);
+                                on_texture(Some(tex), true);
+                            }
+                        }
+                    });
+                } else {
+                    utils::spawn(clone!(
+                        #[weak]
+                        session,
+                        async move {
+                            if let Ok(file) = session.download_file(thumb_file_id).await {
+                                if !scope_thumb.is_thumb_current(thumb_gen) {
+                                    return;
+                                }
+                                if let Some(tex) = texture_cache::load_file_texture(
+                                    thumb_file_id,
+                                    file.local.path,
+                                    max_size,
+                                )
+                                .await
+                                {
+                                    if scope_thumb.is_thumb_current(thumb_gen) {
+                                        full_loaded.set(true);
+                                        on_texture(Some(tex), true);
+                                    }
+                                }
+                            }
+                        }
+                    ));
                 }
             }
-        ));
-    }
+        ),
+    );
 }

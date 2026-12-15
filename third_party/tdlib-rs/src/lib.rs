@@ -17,6 +17,8 @@ mod tdjson;
 
 #[cfg(not(feature = "build-script"))]
 pub use generated::{enums, functions, types};
+#[cfg(not(feature = "build-script"))]
+pub use tdjson::{set_transport, Transport};
 
 #[cfg(not(feature = "build-script"))]
 use enums::Update;

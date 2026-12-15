@@ -217,4 +217,28 @@ impl ChatActionBar {
         });
     }
 
+    /// Shows or hides the real recording toolbar page for `--capture-showcase`
+    /// without opening a PipeWire microphone stream.
+    #[cfg(feature = "showcase")]
+    pub(crate) fn set_showcase_recording_preview(
+        &self,
+        active: bool,
+        elapsed_secs: i64,
+        pulse_phase: f64,
+        level: f64,
+    ) {
+        let imp = self.imp();
+        if active {
+            imp.recording_pulse_phase.set(pulse_phase);
+            imp.recording_level.set(level.clamp(0.0, 1.0));
+            imp.recording_timer_label
+                .set_label(&media_playback::format_mm_ss(elapsed_secs));
+            imp.cancel_recording_button.set_sensitive(true);
+            imp.send_recording_button.set_sensitive(true);
+            imp.action_bar_stack.set_visible_child_name("recording");
+            imp.recording_dot.queue_draw();
+        } else {
+            self.update_stack_page();
+        }
+    }
 }

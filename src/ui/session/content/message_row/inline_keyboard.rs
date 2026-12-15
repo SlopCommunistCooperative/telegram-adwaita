@@ -5,13 +5,11 @@
 //! reply markup changes, so ListView recycling never leaks widgets or signal handlers:
 //! every button closure only holds a weak reference to the message.
 
-use std::cell::Cell;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
-use gtk::gdk;
 use gtk::glib;
 
 use super::super::bot_hooks;
@@ -20,58 +18,6 @@ use super::super::choose_chats_dialog::ChooseChatsFilter;
 use crate::i18n::gettext_f;
 use crate::model;
 use crate::utils;
-
-const CSS: &str = "
-button.inline-keyboard-button {
-    min-height: 26px;
-    padding: 2px 8px;
-    border-radius: 9px;
-    font-size: 0.92em;
-    font-weight: 500;
-    background-color: alpha(currentColor, 0.09);
-}
-button.inline-keyboard-button:hover {
-    background-color: alpha(currentColor, 0.16);
-}
-button.inline-keyboard-button:active {
-    background-color: alpha(currentColor, 0.22);
-}
-button.inline-keyboard-button.kb-primary {
-    color: @accent_color;
-    background-color: alpha(@accent_bg_color, 0.20);
-}
-button.inline-keyboard-button.kb-danger {
-    color: @destructive_color;
-    background-color: alpha(@destructive_bg_color, 0.20);
-}
-button.inline-keyboard-button.kb-success {
-    color: @success_color;
-    background-color: alpha(@success_bg_color, 0.20);
-}
-.inline-keyboard-corner-icon {
-    opacity: 0.55;
-}
-";
-
-thread_local! {
-    static CSS_INSTALLED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Installs the keyboard CSS once per process.
-fn ensure_css() {
-    if CSS_INSTALLED.with(|installed| installed.replace(true)) {
-        return;
-    }
-    if let Some(display) = gdk::Display::default() {
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
-}
 
 /// Returns the non-empty rows of a keyboard, preserving their order.
 pub(crate) fn visible_rows<T>(rows: &[Vec<T>]) -> Vec<&[T]> {
@@ -130,8 +76,6 @@ pub(crate) fn populate(container: &gtk::Box, message: &model::Message) {
     let Some(tdlib::enums::ReplyMarkup::InlineKeyboard(markup)) = message.reply_markup() else {
         return;
     };
-
-    ensure_css();
 
     for row in visible_rows(&markup.rows) {
         let row_box = gtk::Box::builder()

@@ -837,6 +837,11 @@ impl ClientStateSession {
                     chat.handle_update(update);
                 }
             }
+            MessageIsPinned(ref data) => {
+                if let Some(chat) = self.try_chat(data.chat_id) {
+                    chat.handle_update(update);
+                }
+            }
             MessageMentionRead(ref data) => self.chat(data.chat_id).handle_update(update),
             MessageSendSucceeded(ref data) => self.chat(data.message.chat_id).handle_update(update),
             NewMessage(ref data) => {

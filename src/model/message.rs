@@ -603,30 +603,4 @@ impl Message {
                 .upcast(),
         }
     }
-
-    pub(crate) fn sender_display_name_expression(&self) -> gtk::Expression {
-        if self.chat_().is_own_chat() {
-            self.forward_info()
-                .map(|forward_info| forward_info.origin())
-                .map(|forward_origin| match forward_origin {
-                    model::MessageForwardOrigin::User(user) => {
-                        let user_expression = gtk::ObjectExpression::new(&user);
-                        expressions::user_display_name(&user_expression)
-                    }
-                    model::MessageForwardOrigin::Chat { chat, .. }
-                    | model::MessageForwardOrigin::Channel { chat, .. } => {
-                        gtk::ConstantExpression::new(chat)
-                            .chain_property::<model::Chat>("title")
-                            .upcast()
-                    }
-                    model::MessageForwardOrigin::HiddenUser { sender_name }
-                    | model::MessageForwardOrigin::MessageImport { sender_name } => {
-                        gtk::ConstantExpression::new(sender_name).upcast()
-                    }
-                })
-                .unwrap_or_else(|| self.sender_name_expression())
-        } else {
-            self.sender_name_expression()
-        }
-    }
 }

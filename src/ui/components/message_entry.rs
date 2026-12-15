@@ -642,6 +642,11 @@ impl MessageEntry {
         }
     }
 
+    #[cfg(feature = "showcase")]
+    pub(crate) fn emoji_button(&self) -> gtk::Image {
+        self.imp().emoji_button.get()
+    }
+
     pub(crate) fn delete_before_cursor(&self) {
         let buffer = self.imp().text_view.buffer();
         if buffer.delete_selection(true, true) {

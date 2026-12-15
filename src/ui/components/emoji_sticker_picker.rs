@@ -211,6 +211,13 @@ impl EmojiStickerPicker {
         glib::Object::new()
     }
 
+    #[cfg(feature = "showcase")]
+    pub(crate) fn select_tab(&self, name: &str) {
+        if let Some(stack) = self.imp().view_stack.borrow().as_ref() {
+            stack.set_visible_child_name(name);
+        }
+    }
+
     pub(crate) fn set_session(&self, session: Option<&model::ClientStateSession>) {
         let imp = self.imp();
         let current = imp.session.upgrade();

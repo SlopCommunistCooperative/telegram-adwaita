@@ -531,6 +531,19 @@ pub(crate) fn message_content(message: &model::Message) -> String {
             message_invite_video_chat_participants(&sender, &invited_users)
         }
         MessageVenue(data) => gettext_f("Location, {venue}", &[("venue", &data.venue.title)]),
+        MessagePoll(data) => gettext_f("Poll: {question}", &[("question", &data.poll.question.text)]),
+        MessageContact(data) => {
+            let name = format!("{} {}", data.contact.first_name, data.contact.last_name);
+            let name = name.trim();
+            if name.is_empty() {
+                gettext("Contact")
+            } else {
+                gettext_f("Contact: {name}", &[("name", name)])
+            }
+        }
+        MessageChecklist(data) => {
+            gettext_f("Checklist: {title}", &[("title", &data.list.title.text)])
+        }
         _ => gettext("Unsupported Message"),
     })
 }

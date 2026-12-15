@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use glib::clone;
@@ -177,13 +178,15 @@ struct TileMediaMeta {
 }
 
 fn extract_tile_meta(message: &model::Message, scale_factor: i32) -> TileMediaMeta {
-    match message.content().0 {
-        tdlib::enums::MessageContent::MessagePhoto(mut data) => {
+    message.with_content(|content| match content {
+        tdlib::enums::MessageContent::MessagePhoto(data) => {
             let target_type = if scale_factor > 1 { "x" } else { "m" };
-            let photo_size = match data.photo.sizes.iter().position(|s| s.r#type == target_type) {
-                Some(pos) => Some(data.photo.sizes.swap_remove(pos)),
-                None => data.photo.sizes.pop(),
-            };
+            let photo_size = data
+                .photo
+                .sizes
+                .iter()
+                .find(|s| s.r#type == target_type)
+                .or_else(|| data.photo.sizes.last());
 
             let (aspect_ratio, file) = match photo_size {
                 Some(ps) => {
@@ -192,7 +195,7 @@ fn extract_tile_meta(message: &model::Message, scale_factor: i32) -> TileMediaMe
                     } else {
                         1.0
                     };
-                    (ratio, Some(ps.photo))
+                    (ratio, Some(ps.photo.clone()))
                 }
                 None => (1.0, None),
             };
@@ -200,7 +203,7 @@ fn extract_tile_meta(message: &model::Message, scale_factor: i32) -> TileMediaMe
             TileMediaMeta {
                 aspect_ratio,
                 file,
-                minithumbnail: data.photo.minithumbnail.map(|m| m.data),
+                minithumbnail: data.photo.minithumbnail.as_ref().map(|m| m.data.clone()),
                 video_duration: None,
             }
         }
@@ -214,6 +217,7 @@ fn extract_tile_meta(message: &model::Message, scale_factor: i32) -> TileMediaMe
             let thumb_file = data
                 .video
                 .thumbnail
+                .as_ref()
                 .filter(|t| {
                     matches!(
                         t.format,
@@ -222,16 +226,17 @@ fn extract_tile_meta(message: &model::Message, scale_factor: i32) -> TileMediaMe
                             | tdlib::enums::ThumbnailFormat::Webp
                     )
                 })
-                .map(|t| t.file)
+                .map(|t| t.file.clone())
                 .or_else(|| {
                     data.cover
-                        .and_then(|photo| photo.sizes.into_iter().last().map(|ps| ps.photo))
+                        .as_ref()
+                        .and_then(|photo| photo.sizes.last().map(|ps| ps.photo.clone()))
                 });
 
             TileMediaMeta {
                 aspect_ratio,
                 file: thumb_file,
-                minithumbnail: data.video.minithumbnail.map(|m| m.data),
+                minithumbnail: data.video.minithumbnail.as_ref().map(|m| m.data.clone()),
                 video_duration: Some(data.video.duration),
             }
         }
@@ -241,7 +246,7 @@ fn extract_tile_meta(message: &model::Message, scale_factor: i32) -> TileMediaMe
             minithumbnail: None,
             video_duration: None,
         },
-    }
+    })
 }
 
 fn extract_shared_caption(messages: &[model::Message]) -> String {
@@ -255,6 +260,16 @@ fn extract_shared_caption(messages: &[model::Message]) -> String {
     parts.join("\n")
 }
 
+#[derive(Debug)]
+struct AlbumTile {
+    overlay: gtk::Overlay,
+    picture: gtk::Picture,
+    duration_label: gtk::Label,
+    play_icon: gtk::Image,
+    bound_message: Rc<RefCell<Option<glib::WeakRef<model::Message>>>>,
+    attached_placement: Cell<Option<TilePlacement>>,
+}
+
 mod imp {
     use super::*;
 
@@ -265,8 +280,10 @@ mod imp {
         pub(super) content_handlers:
             RefCell<Vec<(glib::WeakRef<model::Message>, glib::SignalHandlerId)>>,
         pub(super) load_generation: Cell<u64>,
+        pub(super) load_timer: RefCell<Option<glib::SourceId>>,
         pub(super) message_bubble: RefCell<Option<ui::MessageBubble>>,
         pub(super) grid: RefCell<Option<gtk::Grid>>,
+        pub(super) tile_pool: RefCell<Vec<AlbumTile>>,
     }
 
     #[glib::object_subclass]
@@ -326,6 +343,7 @@ mod imp {
 
         fn dispose(&self) {
             self.obj().unbind();
+            self.tile_pool.borrow_mut().clear();
             if let Some(bubble) = self.message_bubble.take() {
                 bubble.unparent();
             }
@@ -367,6 +385,7 @@ impl MessageAlbum {
             .overflow(gtk::Overflow::Hidden)
             .build();
         grid.add_css_class("card");
+        grid.add_css_class("album-grid");
 
         bubble.set_prefix(Some(grid.upcast_ref::<gtk::Widget>()));
 
@@ -448,17 +467,24 @@ impl MessageAlbum {
     }
 
     /// Disconnects all per-message signal handlers, cancels in-flight async loads,
-    /// and clears collage tiles cleanly for widget recycling.
+    /// and hides pooled collage tiles cleanly for zero-churn widget recycling.
     pub(crate) fn unbind(&self) {
         let imp = self.imp();
         self.disconnect_handlers();
+        if let Some(id) = imp.load_timer.take() {
+            id.remove();
+        }
         imp.load_generation
             .set(imp.load_generation.get().wrapping_add(1));
         imp.item.replace(None);
         imp.messages.borrow_mut().clear();
 
-        if let Some(grid) = imp.grid.borrow().as_ref() {
-            clear_grid_children(grid);
+        for tile in imp.tile_pool.borrow().iter() {
+            tile.bound_message.replace(None);
+            tile.picture.set_paintable(gdk::Paintable::NONE);
+            if tile.overlay.is_visible() {
+                tile.overlay.set_visible(false);
+            }
         }
         if let Some(bubble) = imp.message_bubble.borrow().as_ref() {
             bubble.unbind();
@@ -485,7 +511,9 @@ impl MessageAlbum {
             return;
         };
 
-        clear_grid_children(&grid);
+        if let Some(id) = imp.load_timer.take() {
+            id.remove();
+        }
 
         let gen = imp.load_generation.get().wrapping_add(1);
         imp.load_generation.set(gen);
@@ -501,33 +529,129 @@ impl MessageAlbum {
         let aspects: Vec<f64> = metas.iter().map(|m| m.aspect_ratio).collect();
         let layout = compute_album_layout(visible_messages.len(), &aspects);
 
-        for ((message, meta), placement) in visible_messages
-            .iter()
-            .zip(metas)
-            .zip(layout)
+        // Ensure pool has enough reusable tiles without recreating widgets during scroll.
         {
-            let tile = self.build_tile(message, meta, placement, max_size, gen);
-            grid.attach(
-                &tile,
-                placement.col,
-                placement.row,
-                placement.col_span,
-                placement.row_span,
+            let mut pool = imp.tile_pool.borrow_mut();
+            while pool.len() < layout.len() {
+                pool.push(self.create_pooled_tile());
+            }
+        }
+
+        // Detach any pooled tiles beyond `layout.len()` so Grid only measures active tiles.
+        let mut deferred_loads: Vec<(model::Message, TileMediaMeta, gtk::Picture)> = Vec::new();
+        {
+            let pool = imp.tile_pool.borrow();
+            for (idx, tile) in pool.iter().enumerate() {
+                if idx >= layout.len() {
+                    tile.bound_message.replace(None);
+                    tile.picture.set_paintable(gdk::Paintable::NONE);
+                    if tile.attached_placement.take().is_some() {
+                        grid.remove(&tile.overlay);
+                    }
+                    if tile.overlay.is_visible() {
+                        tile.overlay.set_visible(false);
+                    }
+                }
+            }
+
+            for (((tile, message), meta), placement) in pool
+                .iter()
+                .zip(visible_messages.iter())
+                .zip(metas)
+                .zip(layout)
+            {
+                let weak_msg = glib::WeakRef::new();
+                weak_msg.set(Some(message));
+                tile.bound_message.replace(Some(weak_msg));
+
+                if tile.attached_placement.get() != Some(placement) {
+                    if tile.attached_placement.get().is_some() {
+                        grid.remove(&tile.overlay);
+                    }
+                    tile.overlay
+                        .set_size_request(placement.width_request, placement.height_request);
+                    grid.attach(
+                        &tile.overlay,
+                        placement.col,
+                        placement.row,
+                        placement.col_span,
+                        placement.row_span,
+                    );
+                    tile.attached_placement.set(Some(placement));
+                }
+
+                if let Some(duration) = meta.video_duration {
+                    tile.duration_label.set_label(&format_video_duration(duration));
+                    if !tile.duration_label.is_visible() {
+                        tile.duration_label.set_visible(true);
+                    }
+                    if !tile.play_icon.is_visible() {
+                        tile.play_icon.set_visible(true);
+                    }
+                } else {
+                    if tile.duration_label.is_visible() {
+                        tile.duration_label.set_visible(false);
+                    }
+                    if tile.play_icon.is_visible() {
+                        tile.play_icon.set_visible(false);
+                    }
+                }
+
+                if !tile.overlay.is_visible() {
+                    tile.overlay.set_visible(true);
+                }
+
+                // O(1) synchronous RAM cache hit path; defer disk/network work by 45ms.
+                let hit_full = meta
+                    .file
+                    .as_ref()
+                    .and_then(|f| texture_cache::get_cached_file(f.id, max_size));
+                if let Some(tex) = hit_full {
+                    tile.picture.set_paintable(Some(&tex));
+                } else {
+                    if let Some(any_tex) = meta
+                        .file
+                        .as_ref()
+                        .and_then(|f| texture_cache::get_cached_file_any_size(f.id))
+                    {
+                        tile.picture.set_paintable(Some(&any_tex));
+                    } else if let Some(minithumb) = meta
+                        .minithumbnail
+                        .as_deref()
+                        .and_then(texture_cache::get_cached_minithumbnail)
+                    {
+                        tile.picture.set_paintable(Some(&minithumb));
+                    } else {
+                        tile.picture.set_paintable(gdk::Paintable::NONE);
+                    }
+                    deferred_loads.push((message.clone(), meta, tile.picture.clone()));
+                }
+            }
+        }
+
+        if !deferred_loads.is_empty() {
+            let source_id = glib::timeout_add_local_once(
+                std::time::Duration::from_millis(45),
+                clone!(
+                    #[weak(rename_to = obj)]
+                    self,
+                    move || {
+                        obj.imp().load_timer.take();
+                        if obj.imp().load_generation.get() != gen {
+                            return;
+                        }
+                        for (msg, meta, pic) in deferred_loads {
+                            obj.load_tile_texture(&msg, meta, &pic, max_size, gen);
+                        }
+                    }
+                ),
             );
+            imp.load_timer.replace(Some(source_id));
         }
     }
 
-    fn build_tile(
-        &self,
-        message: &model::Message,
-        meta: TileMediaMeta,
-        placement: TilePlacement,
-        max_size: u32,
-        gen: u64,
-    ) -> gtk::Overlay {
+    fn create_pooled_tile(&self) -> AlbumTile {
         let overlay = gtk::Overlay::builder()
-            .width_request(placement.width_request)
-            .height_request(placement.height_request)
             .hexpand(true)
             .vexpand(true)
             .overflow(gtk::Overflow::Hidden)
@@ -542,51 +666,61 @@ impl MessageAlbum {
             .build();
         overlay.set_child(Some(&picture));
 
-        if let Some(duration) = meta.video_duration {
-            let duration_label = gtk::Label::builder()
-                .label(format_video_duration(duration))
-                .halign(gtk::Align::Start)
-                .valign(gtk::Align::Start)
-                .margin_top(6)
-                .margin_start(6)
-                .build();
-            duration_label.add_css_class("osd-indicator");
-            overlay.add_overlay(&duration_label);
+        let duration_label = gtk::Label::builder()
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_top(6)
+            .margin_start(6)
+            .visible(false)
+            .build();
+        duration_label.add_css_class("osd-indicator");
+        overlay.add_overlay(&duration_label);
 
-            let play_icon = gtk::Image::builder()
-                .icon_name("media-playback-start-symbolic")
-                .pixel_size(18)
-                .halign(gtk::Align::Center)
-                .valign(gtk::Align::Center)
-                .width_request(34)
-                .height_request(34)
-                .build();
-            play_icon.add_css_class("osd-indicator");
-            overlay.add_overlay(&play_icon);
-        }
+        let play_icon = gtk::Image::builder()
+            .icon_name("media-playback-start-symbolic")
+            .pixel_size(18)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .width_request(34)
+            .height_request(34)
+            .visible(false)
+            .build();
+        play_icon.add_css_class("osd-indicator");
+        overlay.add_overlay(&play_icon);
 
-        // Open MediaViewer focused on this exact album message when clicked.
+        let bound_message: Rc<RefCell<Option<glib::WeakRef<model::Message>>>> =
+            Rc::new(RefCell::new(None));
+        let bound_for_click = bound_message.clone();
         let click = gtk::GestureClick::builder().button(1).build();
         click.connect_released(clone!(
             #[weak(rename_to = obj)]
             self,
-            #[weak]
-            message,
             move |gesture, n_press, _, _| {
                 if n_press == 1 {
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
-                    let parent = obj
-                        .root()
-                        .and_then(|r| r.downcast::<gtk::Window>().ok());
-                    ui::MediaViewer::open_message(parent.as_ref(), &message);
+                    let message = bound_for_click
+                        .borrow()
+                        .as_ref()
+                        .and_then(glib::WeakRef::upgrade);
+                    if let Some(message) = message {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        let parent = obj
+                            .root()
+                            .and_then(|r| r.downcast::<gtk::Window>().ok());
+                        ui::MediaViewer::open_message(parent.as_ref(), &message);
+                    }
                 }
             }
         ));
         overlay.add_controller(click);
 
-        self.load_tile_texture(message, meta, &picture, max_size, gen);
-
-        overlay
+        AlbumTile {
+            overlay,
+            picture,
+            duration_label,
+            play_icon,
+            bound_message,
+            attached_placement: Cell::new(None),
+        }
     }
 
     fn load_tile_texture(
@@ -720,12 +854,6 @@ impl MessageAlbum {
                 ));
             }
         }
-    }
-}
-
-fn clear_grid_children(grid: &gtk::Grid) {
-    while let Some(child) = grid.first_child() {
-        grid.remove(&child);
     }
 }
 

@@ -229,12 +229,7 @@ fn build_contact_info_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup
     let username = me.as_ref().map(|u| u.username()).unwrap_or_default();
 
     if !phone.is_empty() {
-        let phone_row = adw::ActionRow::builder()
-            .title(&phone)
-            .subtitle(gettext("Phone"))
-            .activatable(true)
-            .use_markup(false)
-            .build();
+        let phone_row = make_plain_action_row(&phone, &gettext("Phone"));
         phone_row.add_prefix(&make_macos_icon_badge("tg-phone-symbolic", "badge-green"));
         let phone_copy = phone.clone();
         phone_row.connect_activated(clone!(
@@ -253,12 +248,7 @@ fn build_contact_info_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup
     } else {
         format!("@{username}")
     };
-    let username_row = adw::ActionRow::builder()
-        .title(&username_title)
-        .subtitle(gettext("Username"))
-        .activatable(true)
-        .use_markup(false)
-        .build();
+    let username_row = make_plain_action_row(&username_title, &gettext("Username"));
     username_row.add_prefix(&make_macos_icon_badge("tg-at-symbolic", "badge-blue"));
 
     let qr_btn = gtk::Button::builder()
@@ -371,12 +361,7 @@ fn build_categories_group(
 
     let mut searchable = Vec::with_capacity(specs.len());
     for spec in specs {
-        let row = adw::ActionRow::builder()
-            .title(&spec.title)
-            .subtitle(&spec.subtitle)
-            .activatable(true)
-            .use_markup(false)
-            .build();
+        let row = make_plain_action_row(&spec.title, &spec.subtitle);
         row.add_prefix(&make_macos_icon_badge(spec.icon_name, spec.badge_class));
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
 
@@ -403,12 +388,10 @@ fn build_categories_group(
 fn build_quick_actions_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
 
-    let saved_row = adw::ActionRow::builder()
-        .title(gettext("Saved Messages"))
-        .subtitle(gettext("Cloud storage for your notes and media"))
-        .activatable(true)
-        .use_markup(false)
-        .build();
+    let saved_row = make_plain_action_row(
+        &gettext("Saved Messages"),
+        &gettext("Cloud storage for your notes and media"),
+    );
     saved_row.add_prefix(&make_macos_icon_badge(
         "tg-bookmark-filled-symbolic",
         "badge-sky",
@@ -424,12 +407,10 @@ fn build_quick_actions_group(dialog: &PreferencesDialog) -> adw::PreferencesGrou
     ));
     group.add(&saved_row);
 
-    let add_account_row = adw::ActionRow::builder()
-        .title(gettext("Add Another Account"))
-        .subtitle(gettext("Sign in with an additional Telegram account"))
-        .activatable(true)
-        .use_markup(false)
-        .build();
+    let add_account_row = make_plain_action_row(
+        &gettext("Add Another Account"),
+        &gettext("Sign in with an additional Telegram account"),
+    );
     add_account_row.add_prefix(&make_macos_icon_badge("list-add-symbolic", "badge-green"));
     add_account_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     add_account_row.connect_activated(clone!(
@@ -541,6 +522,16 @@ fn render_qr_texture(text: &str, size: usize) -> Option<gdk::MemoryTexture> {
         &glib::Bytes::from_owned(rgba),
         size * 4,
     ))
+}
+
+fn make_plain_action_row(title: &str, subtitle: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    // Set `use_markup(false)` BEFORE title/subtitle so raw `&` never triggers Pango warnings.
+    row.set_use_markup(false);
+    row.set_title(title);
+    row.set_subtitle(subtitle);
+    row.set_activatable(true);
+    row
 }
 
 fn format_phone_display(raw: &str) -> String {

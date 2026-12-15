@@ -129,6 +129,13 @@ impl ChatInfoWindow {
         }
     }
 
+    #[cfg(feature = "showcase")]
+    pub(crate) fn select_tab(&self, name: &str) {
+        if let Some(stack) = self.imp().view_stack.get() {
+            stack.set_visible_child_name(name);
+        }
+    }
+
     fn setup_window(&self) {
         let Some(chat) = self.chat().cloned() else {
             return;

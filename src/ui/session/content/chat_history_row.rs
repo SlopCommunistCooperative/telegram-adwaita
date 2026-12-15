@@ -164,10 +164,7 @@ impl ChatHistoryRow {
         if let Some(row) = self.imp().message_row.borrow().as_ref() {
             row.unbind();
         }
-        if self.imp().item.borrow().is_some() {
-            self.imp().item.replace(None);
-            self.notify("item");
-        }
+        self.imp().item.replace(None);
     }
 
     pub(crate) fn set_item(&self, item: Option<glib::Object>) {
@@ -260,8 +257,10 @@ impl ChatHistoryRow {
                 row.set_visible(true);
             }
         } else {
-            let row = ui::MessageRow::new(&message);
+            // Parent BEFORE `set_message` so HiDPI `scale_factor()` is known on first bind.
+            let row = ui::MessageRow::new_empty();
             container.append(&row);
+            row.set_message(message);
             imp.message_row.replace(Some(row));
         }
     }

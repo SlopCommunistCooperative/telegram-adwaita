@@ -42,6 +42,8 @@ mod imp {
         pub(super) last_scroll_value: Cell<f64>,
         pub(super) bottom_settle_frames: Cell<u8>,
         pub(super) bottom_settle_tick: RefCell<Option<gtk::TickCallbackId>>,
+        pub(super) jump_settle_tick: RefCell<Option<gtk::TickCallbackId>>,
+        pub(super) jump_highlight_timer: RefCell<Option<glib::SourceId>>,
         pub(super) last_send_at_us: Cell<i64>,
         pub(super) sticky: Cell<bool>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
@@ -249,6 +251,12 @@ mod imp {
         fn dispose(&self) {
             if let Some(tick) = self.bottom_settle_tick.take() {
                 tick.remove();
+            }
+            if let Some(tick) = self.jump_settle_tick.take() {
+                tick.remove();
+            }
+            if let Some(timer) = self.jump_highlight_timer.take() {
+                timer.remove();
             }
             if let Some(group) = self.header_chat_signals.get() {
                 group.set_target(None::<&glib::Object>);
@@ -475,7 +483,9 @@ impl ChatHistory {
                 if let Some(row) = list_item_history_row(list_item) {
                     row.set_item(list_item.item());
                 }
-                obj.sync_list_item_selection(list_item);
+                if obj.is_selection_mode() {
+                    obj.sync_list_item_selection(list_item);
+                }
             }
         ));
 
@@ -484,10 +494,17 @@ impl ChatHistory {
                 .downcast_ref::<gtk::ListItem>()
                 .expect("Needs to be a GtkListItem");
             if let Some(container) = list_item.child().and_downcast::<gtk::Box>() {
-                container.remove_css_class("selected-message");
+                if container.has_css_class("selected-message") {
+                    container.remove_css_class("selected-message");
+                }
+                if container.has_css_class("jump-highlight") {
+                    container.remove_css_class("jump-highlight");
+                }
                 if let Some(check) = container.first_child().and_downcast::<gtk::CheckButton>() {
-                    check.set_visible(false);
-                    check.set_active(false);
+                    if check.is_visible() {
+                        check.set_visible(false);
+                        check.set_active(false);
+                    }
                 }
             }
             if let Some(row) = list_item_history_row(list_item) {
@@ -570,6 +587,12 @@ impl ChatHistory {
         if let Some(tick) = imp.bottom_settle_tick.take() {
             tick.remove();
         }
+        if let Some(tick) = imp.jump_settle_tick.take() {
+            tick.remove();
+        }
+        if let Some(timer) = imp.jump_highlight_timer.take() {
+            timer.remove();
+        }
         imp.bottom_settle_frames.set(0);
         imp.last_send_at_us.set(0);
         imp.viewed_message_ids.borrow_mut().clear();
@@ -620,6 +643,23 @@ impl ChatHistory {
         self.update_header_subtitle();
         self.notify("chat");
         imp.chat_action_bar.set_topic_id(None);
+    }
+
+    #[cfg(feature = "showcase")]
+    pub(crate) fn chat_action_bar(&self) -> ui::ChatActionBar {
+        self.imp().chat_action_bar.get()
+    }
+
+    #[cfg(feature = "showcase")]
+    pub(crate) fn select_messages(&self, message_ids: &[i64]) {
+        self.clear_selection();
+        let Some((&first, rest)) = message_ids.split_first() else {
+            return;
+        };
+        self.enter_selection_mode(first);
+        for &id in rest {
+            self.toggle_message_selection(id);
+        }
     }
 }
 

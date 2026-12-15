@@ -228,6 +228,15 @@ impl PlaybackState {
             playback_rate: self.playback_rate,
         }
     }
+
+    #[cfg(feature = "showcase")]
+    pub(crate) fn apply_snapshot(&mut self, snapshot: PlaybackSnapshot) {
+        self.track = snapshot.track;
+        self.is_playing = snapshot.is_playing;
+        self.position_us = snapshot.position_us.max(0);
+        self.duration_us = snapshot.duration_us.max(0);
+        self.playback_rate = snapshot.playback_rate;
+    }
 }
 
 const AUDIO_POSITION_INTERVAL: Duration = Duration::from_millis(100);
@@ -939,6 +948,30 @@ impl MediaPlaybackService {
             inner.external_pause.clone()
         };
         if let Some(cb) = external_pause {
+            cb();
+        }
+        self.notify_listeners();
+    }
+
+    /// Sets a silent deterministic playback snapshot for `--capture-showcase`
+    /// so `MediaPlayerBar` and `MessageVoiceNote` render live progress without
+    /// opening system audio devices.
+    #[cfg(feature = "showcase")]
+    pub(crate) fn set_showcase_snapshot(&self, snapshot: PlaybackSnapshot) {
+        let prev_external = {
+            let mut inner = self.inner.borrow_mut();
+            inner.media_generation = inner.media_generation.wrapping_add(1);
+            let gen = inner.media_generation;
+            inner.loaded_track_active = false;
+            inner.is_ended = false;
+            inner.active_chat = None;
+            inner.state.apply_snapshot(snapshot);
+            if let Some(engine) = inner.engine.as_ref() {
+                engine.send(AudioCommand::Stop { generation: gen });
+            }
+            inner.external_pause.take()
+        };
+        if let Some(cb) = prev_external {
             cb();
         }
         self.notify_listeners();

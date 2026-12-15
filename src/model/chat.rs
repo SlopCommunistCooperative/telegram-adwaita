@@ -137,6 +137,7 @@ mod imp {
                     Signal::builder("deleted-message")
                         .param_types([model::Message::static_type()])
                         .build(),
+                    Signal::builder("pinned-messages-changed").build(),
                 ]
             })
         }
@@ -291,6 +292,9 @@ impl Chat {
             }
             MessageMentionRead(update) => {
                 self.set_unread_mention_count(update.unread_mention_count)
+            }
+            MessageIsPinned(_) => {
+                self.emit_by_name::<()>("pinned-messages-changed", &[]);
             }
             _ => {}
         }
@@ -469,6 +473,17 @@ impl Chat {
             let obj = values[0].get().unwrap();
             let message = values[1].get().unwrap();
             f(obj, message);
+            None
+        })
+    }
+
+    pub(crate) fn connect_pinned_messages_changed<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("pinned-messages-changed", true, move |values| {
+            let obj = values.first().and_then(|v| v.get::<Self>().ok())?;
+            f(&obj);
             None
         })
     }

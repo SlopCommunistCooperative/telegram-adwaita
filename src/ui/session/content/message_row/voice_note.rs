@@ -549,7 +549,15 @@ impl MessageVoiceNote {
         let bar_w = (step * 0.62).clamp(2.0, 4.0);
         let progress = self.imp().progress.get().clamp(0.0, 1.0);
 
-        let accent = adw::StyleManager::default().accent_color().to_rgba();
+        let style_manager = adw::StyleManager::default();
+        let is_dark_outgoing = style_manager.is_dark()
+            && self
+                .imp()
+                .message_bubble
+                .borrow()
+                .as_ref()
+                .is_some_and(|b| b.has_css_class("outgoing"));
+        let accent = style_manager.accent_color().to_rgba();
         let base_color = area.color();
 
         for (i, &amp) in bars.iter().enumerate() {
@@ -559,12 +567,18 @@ impl MessageVoiceNote {
             let bar_pos = (i as f64 + 0.5) / count;
 
             if bar_pos <= progress && progress > 0.0 {
-                cr.set_source_rgba(
-                    accent.red() as f64,
-                    accent.green() as f64,
-                    accent.blue() as f64,
-                    0.95,
-                );
+                if is_dark_outgoing {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+                } else {
+                    cr.set_source_rgba(
+                        accent.red() as f64,
+                        accent.green() as f64,
+                        accent.blue() as f64,
+                        0.95,
+                    );
+                }
+            } else if is_dark_outgoing {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.36);
             } else {
                 cr.set_source_rgba(
                     base_color.red() as f64,

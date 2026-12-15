@@ -816,6 +816,25 @@ impl ChatActionBar {
         self.imp().chat.upgrade()
     }
 
+    #[cfg(feature = "showcase")]
+    pub(crate) fn set_reply_keyboard_revealed(&self, revealed: bool) {
+        let imp = self.imp();
+        imp.keyboard_toggle_button.set_active(revealed);
+        imp.reply_keyboard.set_revealed(revealed);
+    }
+
+    #[cfg(feature = "showcase")]
+    pub(crate) fn open_showcase_emoji_picker(&self) -> Option<ui::EmojiStickerPicker> {
+        let btn = self.imp().message_entry.emoji_button();
+        self.show_emoji_chooser(&btn);
+        self.imp().emoji_chooser.borrow().clone()
+    }
+
+    #[cfg(feature = "showcase")]
+    pub(crate) fn emoji_button_widget(&self) -> gtk::Image {
+        self.imp().message_entry.emoji_button()
+    }
+
     fn set_chat(&self, chat: Option<&model::Chat>) {
         let old_chat = self.chat();
         if old_chat.as_ref() == chat {

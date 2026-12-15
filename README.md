@@ -52,32 +52,42 @@ The goal is **90–120 FPS smooth native scrolling** with full **Telegram Deskto
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/showcase/03-bots-keyboards-inline-dark.png" alt="Bots, Inline & Reply Keyboards"/><br>
-      <sub><b>M4 Bots &amp; Keyboards</b> — Inline keyboards (spinner/2FA/WebApp/Copy), <code>@bot</code> inline results, Reply keyboard</sub>
+      <img src="docs/showcase/01-main-chat-dark.png" alt="Main Chat Window (Dark Adwaita)"/><br>
+      <sub><b>Main Chat (Dark Adwaita)</b> — Folders, forum topics, pinned bar, <code>MediaPlayerBar</code>, 3-photo album &amp; synced voice note</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/showcase/04-mini-app-webkit6-dark.png" alt="Telegram Mini App on WebKitGTK 6.0" height="360"/><br>
+      <img src="docs/showcase/02-main-chat-light.png" alt="Main Chat Window (Light Adwaita)"/><br>
+      <sub><b>Main Chat (Light Adwaita)</b> — Full automatic light/dark adaptation across wallpaper, bubbles, reactions &amp; sidebar</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/showcase/03-bots-keyboards-inline-dark.png" alt="Bots, Inline & Reply Keyboards"/><br>
+      <sub><b>M4 Bots &amp; Keyboards</b> — Inline keyboards, <code>@gif</code> inline media results grid, bot commands &amp; Reply keyboard</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/showcase/04-mini-app-webkit6-dark.png" alt="Telegram Mini App on WebKitGTK 6.0"/><br>
       <sub><b>M4.4 Telegram Mini Apps</b> — Native WebKitGTK 6.0 host with <code>TelegramWebviewProxy</code> JS Bridge &amp; Adwaita theme sync</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/showcase/05-preferences-dialog-dark.png" alt="Preferences Dialog"/><br>
-      <sub><b>M2 Preferences</b> — 8 sections: Account, Notifications, Privacy, Devices/2FA, Storage, Proxy, Folders, Appearance</sub>
+      <sub><b>M2 Settings Hub</b> — Profile hero, QR code &amp; 8 sections: Account, General, Notifications, Privacy, Devices, Storage, Folders, Proxy</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/showcase/06-chat-profile-media-dark.png" alt="Chat Profile & Shared Media" height="360"/><br>
-      <sub><b>M3.5 Chat Profile</b> — Full user/group/channel info &amp; lazy Shared Media tabs (Media, Members, Files, Links, Audio, Voice)</sub>
+      <img src="docs/showcase/06-chat-profile-media-dark.png" alt="Chat Profile & Shared Media"/><br>
+      <sub><b>M3.5 Chat Profile</b> — Group/user/channel info, Verified badge &amp; lazy Shared Media tabs (Members, Media, Files, Links, Audio, Voice)</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/showcase/07-multiselect-voice-recording-dark.png" alt="Multi-Select & Voice Recording"/><br>
-      <sub><b>M3.5 Multi-Select &amp; Voice Recording</b> — Bulk Copy/Forward/Delete &amp; PipeWire/GStreamer Opus recording</sub>
+      <img src="docs/showcase/07-multiselect-voice-recording-dark.png" alt="Multi-Select & Bulk Actions"/><br>
+      <sub><b>M3.5 Multi-Select &amp; Documents</b> — Bulk Copy/Forward/Delete action bar alongside photos, replies &amp; PDF attachments</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/showcase/02-main-chat-light.png" alt="Light Adwaita Theme"/><br>
-      <sub><b>Light Adwaita Theme</b> — Full automatic light/dark adaptation across chat, sidebar, and Mini Apps</sub>
+      <img src="docs/showcase/08-emoji-sticker-picker-dark.png" alt="Emoji, Sticker & GIF Picker + Polls"/><br>
+      <sub><b>M3.5 Emoji / Sticker / GIF Picker &amp; Polls</b> — Bundled Apple Color Emoji, mood filters, stickers &amp; interactive polls</sub>
     </td>
   </tr>
 </table>

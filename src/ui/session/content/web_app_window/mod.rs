@@ -41,6 +41,8 @@ pub(crate) use self::webkit_impl::current_theme_parameters;
 #[cfg(feature = "webapps")]
 #[allow(unused_imports)]
 pub(crate) use self::webkit_impl::WebAppWindow;
+#[cfg(all(feature = "webapps", feature = "showcase"))]
+pub(crate) use self::webkit_impl::create_showcase_window;
 
 /// Hook called when a Mini App requests opening a Telegram link.
 pub(crate) type OpenTelegramLinkHook = Rc<dyn Fn(&str)>;

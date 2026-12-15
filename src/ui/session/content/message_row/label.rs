@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use glib::clone;
@@ -13,6 +14,36 @@ use crate::ui;
 
 const OBJECT_REPLACEMENT_CHARACTER: char = '\u{FFFC}';
 const INDICATORS_SPACING: i32 = 6;
+
+type IndicatorSizeCacheKey = (i32, String, bool, bool, usize);
+
+thread_local! {
+    /// Caches measured `(width, height)` of `MessageIndicators` so `GtkListView::bind`
+    /// avoids synchronous out-of-band `preferred_size()` layout passes on scroll.
+    static INDICATOR_SIZE_CACHE: RefCell<HashMap<IndicatorSizeCacheKey, (i32, i32)>> =
+        RefCell::new(HashMap::new());
+}
+
+fn cached_indicators_size(indicators: &ui::MessageIndicators) -> (i32, i32) {
+    let (info, sending, deleted, reply_digits) = indicators.size_cache_key();
+    let key = (indicators.scale_factor(), info, sending, deleted, reply_digits);
+    if let Some(hit) = INDICATOR_SIZE_CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return hit;
+    }
+
+    let (_, nat) = indicators.preferred_size();
+    let size = (nat.width(), nat.height());
+    if size.0 > 0 && size.1 > 0 {
+        INDICATOR_SIZE_CACHE.with(|c| {
+            let mut map = c.borrow_mut();
+            if map.len() >= 512 {
+                map.clear();
+            }
+            map.insert(key, size);
+        });
+    }
+    size
+}
 
 mod imp {
     use super::*;
@@ -159,8 +190,7 @@ impl MessageLabel {
             return;
         };
 
-        let (_, indicators_size) = indicators.preferred_size();
-        let new_size = (indicators_size.width(), indicators_size.height());
+        let new_size = cached_indicators_size(&indicators);
         if imp.indicators_size.replace(Some(new_size)) != Some(new_size) {
             self.update_label_attributes(new_size.0, new_size.1);
         }
@@ -231,8 +261,7 @@ impl MessageLabel {
                 imp.label.set_label(&text);
             }
 
-            let (_, indicators_size) = indicators.preferred_size();
-            let size = (indicators_size.width(), indicators_size.height());
+            let size = cached_indicators_size(indicators);
             imp.indicators_size.set(Some(size));
             self.update_label_attributes(size.0, size.1);
         } else {

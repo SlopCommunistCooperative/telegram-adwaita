@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
 use async_channel::{bounded, Sender};
@@ -12,8 +12,10 @@ use image::io::Reader as ImageReader;
 
 use crate::utils;
 
-/// Default memory budget for decoded textures (96 MiB).
-const DEFAULT_MAX_BYTES: usize = 96 * 1024 * 1024;
+/// Default memory budget for decoded textures (160 MiB — avoids LRU thrashing in media-rich chats).
+const DEFAULT_MAX_BYTES: usize = 160 * 1024 * 1024;
+/// Maximum concurrent background image decodes so fast scrolling never starves the GTK/compositor threads.
+const MAX_CONCURRENT_IMAGE_DECODES: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TextureKey {
@@ -211,8 +213,72 @@ impl Default for TextureCacheState {
     }
 }
 
+struct DecodeLimiter {
+    active: usize,
+    max: usize,
+    waiters: VecDeque<Sender<()>>,
+}
+
+impl DecodeLimiter {
+    fn new(max: usize) -> Self {
+        Self {
+            active: 0,
+            max,
+            waiters: VecDeque::new(),
+        }
+    }
+
+    fn try_acquire(&mut self) -> bool {
+        if self.active < self.max {
+            self.active += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn enqueue_waiter(&mut self) -> async_channel::Receiver<()> {
+        let (tx, rx) = bounded(1);
+        self.waiters.push_back(tx);
+        rx
+    }
+
+    fn release(&mut self) {
+        while let Some(tx) = self.waiters.pop_front() {
+            if tx.try_send(()).is_ok() {
+                return;
+            }
+        }
+        self.active = self.active.saturating_sub(1);
+    }
+}
+
+struct DecodePermit;
+
+impl Drop for DecodePermit {
+    fn drop(&mut self) {
+        DECODE_LIMITER.with(|limiter| limiter.borrow_mut().release());
+    }
+}
+
+async fn acquire_decode_permit() -> DecodePermit {
+    let maybe_rx = DECODE_LIMITER.with(|limiter| {
+        let mut guard = limiter.borrow_mut();
+        if guard.try_acquire() {
+            None
+        } else {
+            Some(guard.enqueue_waiter())
+        }
+    });
+    if let Some(rx) = maybe_rx {
+        let _ = rx.recv().await;
+    }
+    DecodePermit
+}
+
 thread_local! {
     static TEXTURE_CACHE: RefCell<TextureCacheState> = RefCell::new(TextureCacheState::default());
+    static DECODE_LIMITER: RefCell<DecodeLimiter> = RefCell::new(DecodeLimiter::new(MAX_CONCURRENT_IMAGE_DECODES));
 }
 
 fn estimate_texture_bytes(texture: &gdk::Texture) -> usize {
@@ -274,6 +340,7 @@ pub(crate) async fn load_file_texture(
     }
 
     if file_id == 0 {
+        let _permit = acquire_decode_permit().await;
         return match gio::spawn_blocking(move || utils::decode_image_from_path_scaled(&path, max_size)).await {
             Ok(Ok(tex)) => Some(tex.upcast()),
             Ok(Err(e)) => {
@@ -306,9 +373,11 @@ pub(crate) async fn load_file_texture(
         // or drops results for other concurrent callers waiting on the same key.
         let key_for_task = key.clone();
         utils::spawn(async move {
+            let _permit = acquire_decode_permit().await;
             let decoded =
                 gio::spawn_blocking(move || utils::decode_image_from_path_scaled(&path, max_size))
                     .await;
+            drop(_permit);
             let texture = match decoded {
                 Ok(Ok(mem_tex)) => Some(mem_tex.upcast::<gdk::Texture>()),
                 Ok(Err(e)) => {
@@ -406,8 +475,10 @@ pub(crate) async fn load_minithumbnail_async(base64_data: String) -> Option<gdk:
 
         let key_for_task = key.clone();
         utils::spawn(async move {
+            let _permit = acquire_decode_permit().await;
             let decoded =
                 gio::spawn_blocking(move || decode_minithumbnail_memory_texture(&base64_data)).await;
+            drop(_permit);
             let texture = match decoded {
                 Ok(Some(mem_tex)) => Some(mem_tex.upcast::<gdk::Texture>()),
                 Ok(None) => None,
@@ -525,5 +596,28 @@ mod tests {
         assert_eq!(lru.get(&TextureKey::File { file_id: 2, max_size: 64 }), None);
         assert_eq!(lru.get(&TextureKey::File { file_id: 1, max_size: 64 }), None);
         assert_eq!(lru.get(&TextureKey::File { file_id: 4, max_size: 128 }), Some(&40));
+    }
+
+    #[test]
+    fn decode_limiter_caps_concurrency_and_wakes_waiters_fifo() {
+        let mut limiter = DecodeLimiter::new(2);
+        assert!(limiter.try_acquire());
+        assert!(limiter.try_acquire());
+        assert!(!limiter.try_acquire());
+
+        let rx1 = limiter.enqueue_waiter();
+        let rx2 = limiter.enqueue_waiter();
+        assert!(rx1.try_recv().is_err());
+
+        limiter.release();
+        assert!(rx1.try_recv().is_ok());
+        assert!(rx2.try_recv().is_err());
+
+        limiter.release();
+        assert!(rx2.try_recv().is_ok());
+
+        limiter.release();
+        limiter.release();
+        assert_eq!(limiter.active, 0);
     }
 }

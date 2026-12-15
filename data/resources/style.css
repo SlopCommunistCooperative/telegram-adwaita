@@ -23,7 +23,7 @@
 
 chatfoldericon .unread-mask {
   border-radius: 9999px;
-  background-color: @window_bg_color;
+  background-color: @sidebar_bg_color;
   padding: 1px;
 }
 
@@ -58,8 +58,8 @@ chatfoldericon .unread-label {
 }
 
 chatfoldericon .unread-label.unread-label-muted {
-  background-color: alpha(currentColor, 0.25);
-  color: @window_fg_color;
+  background-color: alpha(@window_fg_color, 0.14);
+  color: alpha(@window_fg_color, 0.78);
 }
 
 button.chat-header-button {
@@ -104,7 +104,7 @@ chatfolderbar .navigation-tabbar row chatfolderrow {
 
 .online-indicator-mask {
   border-radius: 9999px;
-  background-color: @window_bg_color;
+  background-color: @sidebar_bg_color;
   padding: 7px;
 }
 
@@ -141,7 +141,8 @@ chatlist row .unread-count-unmuted {
 }
 
 chatlist row .unread-count-muted {
-  background-color: @light_5;
+  background-color: alpha(@window_fg_color, 0.14);
+  color: alpha(@window_fg_color, 0.78);
 }
 
 sidebarsearch listview.results-list > row {
@@ -202,7 +203,8 @@ gridview > child:focus:not(:focus-visible) {
 
 button.scroll-to-bottom {
   background-color: @window_bg_color;
-  box-shadow: 0 2px 6px 0 alpha(black, 0.24);
+  border: 1px solid alpha(black, 0.1);
+  box-shadow: 0 2px 6px 0 alpha(black, 0.18);
   min-width: 40px;
   min-height: 40px;
   margin: 12px 6px 4px 6px;
@@ -219,10 +221,12 @@ messagebubble {
   background: white;
   border-radius: 15px;
   border: 1px solid alpha(black, 0.08);
+  box-shadow: 0 1px 3px alpha(black, 0.08);
 }
 
 messagebubble.outgoing {
-  background-color: #ddecff;
+  background-color: #e3f0ff;
+  border-color: alpha(@accent_bg_color, 0.24);
 }
 
 messagebubble:not(.outgoing):dir(ltr),
@@ -235,7 +239,14 @@ messagebubble:not(.outgoing):dir(rtl) {
   margin-left: 38px;
 }
 
-messagebubble.outgoing link,
+messagebubble.outgoing link {
+  color: @accent_color;
+}
+
+messagebubble.outgoing messagereply {
+  color: @accent_color;
+}
+
 messagebubble.outgoing messagereply label.message {
   color: @window_fg_color;
 }
@@ -339,8 +350,7 @@ messagebubble.document .file > overlay > statusindicator {
 }
 
 messagebubble.document.outgoing .file > overlay > statusindicator {
-  /* depends on bubble color */
-  color: #79c271;
+  color: @accent_color;
 }
 
 statusindicator > loadingindicator {
@@ -370,21 +380,36 @@ messagebubble.document .file.with-thumbnail > overlay > picture {
   opacity: 1;
 }
 
+messagebubble.media {
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
 messagebubble.media mediapicture {
   min-width: 150px;
   min-height: 100px;
-  /* Negate margins to achieve 1px padding with the message bubble */
+  /* Negate bubble padding to achieve 1px inset with the message bubble */
   margin: -5px -8px;
-  /* Message bubble border-radius (15px) - padding (1px)  */
+  /* Message bubble border-radius (15px) - padding (1px) */
   border-radius: 14px;
 }
 
+messagebubble.media .album-grid {
+  margin: -5px -8px;
+  border-radius: 14px;
+  background: transparent;
+  box-shadow: none;
+}
+
+messagebubble.media.with-sender mediapicture,
+messagebubble.media.with-sender .album-grid,
 messagebubble.media.with-reply mediapicture,
+messagebubble.media.with-reply .album-grid,
 messagebubble.location.with-reply map,
 messagebubble.venue.with-reply map {
-  border-top-right-radius: 0;
-  border-top-left-radius: 0;
-  margin-top: 3px;
+  border-top-right-radius: 6px;
+  border-top-left-radius: 6px;
+  margin-top: 5px;
 }
 
 messagebubble.document .file.with-thumbnail > overlay > picture {
@@ -399,10 +424,19 @@ messagebubble.document .file.with-thumbnail:active > overlay > picture {
   opacity: 0.85;
 }
 
-messagebubble.media.with-label mediapicture {
-  border-bottom-right-radius: 0;
-  border-bottom-left-radius: 0;
-  margin-bottom: 6px;
+messagebubble.media.with-label mediapicture,
+messagebubble.media.with-label .album-grid {
+  border-bottom-right-radius: 4px;
+  border-bottom-left-radius: 4px;
+  margin-bottom: 8px;
+}
+
+messagebubble.media.with-label messagelabel {
+  margin-top: 2px;
+}
+
+messagebubble.media:not(.with-label) messagereactionsbar {
+  margin-top: 10px;
 }
 
 messageindicators image {
@@ -413,7 +447,7 @@ messagebubble.media:not(.with-label) messageindicators,
 messagebubble.location messageindicators,
 messagesticker messageindicators,
 .osd-indicator {
-  background-color: alpha(black, 0.4);
+  background-color: alpha(black, 0.5);
   color: white;
   opacity: 1; /* Reset opacity from message bubble */
   border-radius: 9999px;
@@ -431,9 +465,10 @@ messagebubble messagereply {
 }
 
 messagesticker messagereply {
-  background: alpha(currentColor, 0.08);
-  border-radius: 6px;
-  padding: 3px 6px;
+  background: alpha(white, 0.86);
+  border: 1px solid alpha(black, 0.08);
+  border-radius: 8px;
+  padding: 4px 8px;
 }
 
 messagereply {
@@ -454,12 +489,14 @@ messagesticker {
 }
 
 .event-row {
-  background-color: alpha(black, 0.2);
+  background-color: alpha(white, 0.88);
   font-size: smaller;
-  font-weight: bold;
-  color: white;
+  font-weight: 600;
+  color: alpha(@window_fg_color, 0.82);
+  border: 1px solid alpha(black, 0.08);
+  box-shadow: 0 1px 2px alpha(black, 0.05);
   border-radius: 9999px;
-  padding: 3px 6px;
+  padding: 3px 10px;
 }
 
 .sender-text-red {
@@ -569,21 +606,23 @@ messagereactionsbar {
 messagereactionsbar button.reaction-chip {
   min-height: 24px;
   min-width: 24px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 9999px;
   background-color: alpha(currentColor, 0.08);
-  border: 1px solid transparent;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  border: 1px solid alpha(currentColor, 0.06);
 }
 
 messagereactionsbar button.reaction-chip:hover {
-  background-color: alpha(currentColor, 0.14);
+  background-color: alpha(currentColor, 0.12);
 }
 
 messagereactionsbar button.reaction-chip.chosen {
-  background-color: alpha(@accent_bg_color, 0.18);
-  border-color: alpha(@accent_bg_color, 0.45);
+  background-color: alpha(@accent_bg_color, 0.22);
   color: @accent_color;
+}
+
+messagereactionsbar button.reaction-chip.chosen:hover {
+  background-color: alpha(@accent_bg_color, 0.30);
 }
 
 messagereactionsbar button.reaction-chip .reaction-count {
@@ -831,6 +870,107 @@ messagebubble.contact {
   min-width: 240px;
 }
 
+/* Poll option buttons: readable in both light and dark modes (never white-on-white) */
+button.poll-option {
+  border-radius: 10px;
+  padding: 4px 8px;
+  background-color: alpha(currentColor, 0.045);
+  border: 1px solid alpha(currentColor, 0.08);
+  color: @window_fg_color;
+}
+
+button.poll-option:hover {
+  background-color: alpha(currentColor, 0.09);
+}
+
+button.poll-option.chosen {
+  background-color: alpha(@accent_bg_color, 0.14);
+  border-color: alpha(@accent_bg_color, 0.34);
+  color: @window_fg_color;
+}
+
+button.poll-option.chosen:hover {
+  background-color: alpha(@accent_bg_color, 0.20);
+}
+
+button.poll-option.chosen image {
+  color: @accent_color;
+}
+
+button.poll-option.correct {
+  background-color: alpha(@success_bg_color, 0.16);
+  border-color: alpha(@success_bg_color, 0.38);
+}
+
+button.poll-option.correct image {
+  color: @success_color;
+}
+
+button.poll-option.wrong {
+  background-color: alpha(@destructive_bg_color, 0.15);
+  border-color: alpha(@destructive_bg_color, 0.36);
+}
+
+button.poll-option.wrong image {
+  color: @destructive_color;
+}
+
+messagebubble.outgoing button.poll-option {
+  background-color: alpha(@accent_bg_color, 0.09);
+  border-color: alpha(@accent_bg_color, 0.18);
+}
+
+messagebubble.outgoing button.poll-option.chosen {
+  background-color: alpha(@accent_bg_color, 0.20);
+  border-color: alpha(@accent_bg_color, 0.42);
+}
+
+/* Inline bot keyboards inside message bubbles */
+button.inline-keyboard-button {
+  min-height: 28px;
+  padding: 3px 10px;
+  border-radius: 9px;
+  font-size: 0.92em;
+  font-weight: 500;
+  color: @window_fg_color;
+  background-color: alpha(currentColor, 0.07);
+  border: 1px solid alpha(currentColor, 0.09);
+}
+
+button.inline-keyboard-button:hover {
+  background-color: alpha(currentColor, 0.13);
+}
+
+button.inline-keyboard-button:active {
+  background-color: alpha(currentColor, 0.19);
+}
+
+button.inline-keyboard-button.kb-primary {
+  color: @accent_color;
+  background-color: alpha(@accent_bg_color, 0.15);
+  border-color: alpha(@accent_bg_color, 0.28);
+}
+
+button.inline-keyboard-button.kb-primary:hover {
+  background-color: alpha(@accent_bg_color, 0.23);
+}
+
+button.inline-keyboard-button.kb-danger {
+  color: @destructive_color;
+  background-color: alpha(@destructive_bg_color, 0.15);
+  border-color: alpha(@destructive_bg_color, 0.28);
+}
+
+button.inline-keyboard-button.kb-success {
+  color: @success_color;
+  background-color: alpha(@success_bg_color, 0.15);
+  border-color: alpha(@success_bg_color, 0.28);
+}
+
+.inline-keyboard-corner-icon {
+  opacity: 0.58;
+}
+
 .video-note-clip {
   border-radius: 9999px;
 }
@@ -854,12 +994,34 @@ window.media-viewer {
 }
 
 .selected-message {
-  background-color: alpha(@accent_bg_color, 0.18);
+  background-color: alpha(@accent_bg_color, 0.22);
+  box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.28);
   border-radius: 9px;
 }
 
 .chat-history-item-container.selected-message:hover {
   background-color: alpha(@accent_bg_color, 0.24);
+}
+
+.chat-history-item-container.jump-highlight {
+  background-color: alpha(@accent_bg_color, 0.22);
+  transition: background-color 350ms ease;
+}
+
+/* Pinned message bar multi-pin indicator bars */
+.pinned-indicator-segment {
+  min-width: 2px;
+  border-radius: 9999px;
+  background-color: alpha(@accent_color, 0.28);
+}
+
+.pinned-indicator-segment.active {
+  background-color: @accent_color;
+}
+
+.pinned-bar-button {
+  padding: 2px 6px;
+  border-radius: 8px;
 }
 
 .selection-action-bar {
@@ -883,7 +1045,13 @@ window.media-viewer {
   }
 
   button.scroll-to-bottom {
-    box-shadow: 0 1px 3px 0 alpha(black, 0.6);
+    border-color: alpha(white, 0.1);
+    box-shadow: 0 2px 6px 0 alpha(black, 0.5);
+  }
+
+  chatfoldericon .unread-label.unread-label-muted {
+    background-color: alpha(white, 0.22);
+    color: alpha(white, 0.9);
   }
 
   /* Monochrome template stickers/custom emoji: white by default in Telegram */
@@ -917,11 +1085,80 @@ window.media-viewer {
   messagebubble:not(.outgoing) {
     background: #262626;
     border-color: alpha(white, 0.08);
+    box-shadow: none;
   }
 
   messagebubble.outgoing {
     background-color: #2c52ac;
-    border-color: alpha(white, 0.1);
+    border-color: alpha(white, 0.12);
+    box-shadow: none;
+    color: white;
+  }
+
+  messagebubble.outgoing .dim-label {
+    opacity: 0.76;
+  }
+
+  messagebubble.outgoing link {
+    color: white;
+    text-decoration-line: underline;
+  }
+
+  messagebubble.outgoing messagereply {
+    color: white;
+  }
+
+  messagebubble.outgoing messagereply label.message {
+    color: alpha(white, 0.92);
+  }
+
+  messagebubble.voice-note.outgoing button.suggested-action {
+    background-color: white;
+    color: #2c52ac;
+  }
+
+  messagebubble.voice-note.outgoing button.suggested-action:hover {
+    background-color: alpha(white, 0.9);
+  }
+
+  messagebubble.outgoing button.poll-option {
+    background-color: alpha(white, 0.1);
+    border-color: alpha(white, 0.16);
+    color: white;
+  }
+
+  messagebubble.outgoing button.poll-option.chosen {
+    background-color: alpha(white, 0.2);
+    border-color: alpha(white, 0.38);
+    color: white;
+  }
+
+  messagebubble.outgoing button.poll-option.chosen image {
+    color: white;
+  }
+
+  messagebubble.outgoing progressbar > trough {
+    background-color: alpha(white, 0.22);
+  }
+
+  messagebubble.outgoing progressbar > trough > progress {
+    background-color: white;
+  }
+
+  messagebubble.outgoing button.inline-keyboard-button {
+    background-color: alpha(white, 0.14);
+    border-color: alpha(white, 0.18);
+    color: white;
+  }
+
+  messagebubble.outgoing button.inline-keyboard-button:hover {
+    background-color: alpha(white, 0.22);
+  }
+
+  messagebubble.outgoing button.inline-keyboard-button.kb-primary {
+    background-color: alpha(white, 0.26);
+    border-color: alpha(white, 0.36);
+    color: white;
   }
 
   messagebubble.outgoing.location circularprogressbar {
@@ -933,11 +1170,20 @@ window.media-viewer {
   }
 
   .event-row {
-    background-color: alpha(#404040, 0.8);
+    background-color: alpha(#28282c, 0.84);
+    color: alpha(white, 0.92);
+    border-color: alpha(white, 0.08);
+    box-shadow: 0 1px 2px alpha(black, 0.24);
+  }
+
+  messagesticker messagereply {
+    background: alpha(#262626, 0.86);
+    border-color: alpha(white, 0.1);
   }
 
   chatlist row .unread-count-muted {
-    background-color: @dark_2;
+    background-color: alpha(white, 0.22);
+    color: alpha(white, 0.9);
   }
 
   .sender-text-red {
