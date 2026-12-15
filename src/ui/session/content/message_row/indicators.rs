@@ -25,6 +25,8 @@ mod imp {
         #[template_child]
         pub(super) reply_count_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub(super) deleted_icon: TemplateChild<gtk::Image>,
+        #[template_child]
         pub(super) message_info_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) sending_state_icon: TemplateChild<gtk::Image>,
@@ -38,6 +40,7 @@ mod imp {
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
+            klass.bind_template_callbacks();
             klass.set_css_name("messageindicators");
         }
 
@@ -95,6 +98,31 @@ mod imp {
     }
 
     impl WidgetImpl for MessageIndicators {}
+
+    #[gtk::template_callbacks]
+    impl MessageIndicators {
+        #[template_callback]
+        fn on_info_released(
+            &self,
+            n_press: i32,
+            _x: f64,
+            _y: f64,
+            gesture: &gtk::GestureClick,
+        ) {
+            if n_press != 1 {
+                return;
+            }
+            let obj = self.obj();
+            if obj
+                .message()
+                .and_downcast::<model::Message>()
+                .is_some_and(|m| m.is_edited())
+            {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                let _ = obj.activate_action("message-row.edit-history", None);
+            }
+        }
+    }
 }
 
 glib::wrapper! {
@@ -115,6 +143,17 @@ impl MessageIndicators {
                 self,
                 move |_, _| {
                     obj.update_message_info();
+                    obj.notify_parent_label();
+                }
+            ),
+        );
+        message_signal_group.connect_notify_local(
+            Some("deleted-at"),
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |_, _| {
+                    obj.update_deleted();
                     obj.notify_parent_label();
                 }
             ),
@@ -179,6 +218,7 @@ impl MessageIndicators {
             .set_target(message.map(|message| message.chat_()).as_ref());
 
         self.update_reply_count();
+        self.update_deleted();
         self.update_sending_state();
         self.update_message_info();
         self.notify_parent_label();
@@ -253,6 +293,26 @@ impl MessageIndicators {
             imp.sending_state_icon.set_icon_name(None);
             imp.sending_state_icon.set_visible(false);
         }
+    }
+
+    fn update_deleted(&self) {
+        let deleted_at = self
+            .message()
+            .and_downcast::<model::Message>()
+            .map(|message| message.deleted_at())
+            .unwrap_or_default();
+
+        let icon = &self.imp().deleted_icon;
+        icon.set_visible(deleted_at != 0);
+        let tooltip = glib::DateTime::from_unix_utc(deleted_at)
+            .ok()
+            .filter(|_| deleted_at != 0)
+            .and_then(|t| t.to_local().ok())
+            .and_then(|t| t.format(&gettext("%x %l:%M %p")).ok())
+            .map(|time| {
+                crate::utils::freplace(gettext("Deleted on {time}"), &[("time", &time)])
+            });
+        icon.set_tooltip_text(tooltip.as_deref());
     }
 
     fn update_message_info(&self) {

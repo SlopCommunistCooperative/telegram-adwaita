@@ -5,11 +5,13 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 use glib::clone;
-use glib::prelude::*;
 use glib::subclass::prelude::*;
 use glib::Properties;
+use gtk::gio;
+use gtk::gio::prelude::*;
 use gtk::glib;
 
+use crate::config;
 use crate::file_verifier;
 use crate::model;
 use crate::types::ChatId;
@@ -31,6 +33,8 @@ mod imp {
         pub(super) opened_chat_ids: RefCell<HashSet<ChatId>>,
         pub(super) downloading_files:
             RefCell<HashMap<i32, Vec<async_channel::Sender<tdlib::types::File>>>>,
+        pub(super) message_archive: OnceCell<model::MessageArchive>,
+        pub(super) archive_settings: OnceCell<gio::Settings>,
 
         #[property(get, set, construct_only)]
         pub(super) client: glib::WeakRef<model::Client>,
@@ -138,6 +142,51 @@ impl ClientStateSession {
 
     pub(crate) fn me_(&self) -> model::User {
         self.me().unwrap()
+    }
+
+    /// Returns the local SQLite message archive for this session, initializing it
+    /// lazily next to the TDLib database directory and syncing with GSettings.
+    pub(crate) fn message_archive(&self) -> model::MessageArchive {
+        self.imp()
+            .message_archive
+            .get_or_init(|| {
+                let archive = if let Some(client) = self.client() {
+                    let db_dir = client.database_info().0.directory_base_name;
+                    let path = utils::data_dir()
+                        .join(db_dir)
+                        .join("message-archive.sqlite");
+                    model::MessageArchive::open(path)
+                } else {
+                    model::MessageArchive::in_memory()
+                };
+
+                if let Some(schema) = gio::SettingsSchemaSource::default()
+                    .and_then(|src| src.lookup(config::APP_ID, true))
+                {
+                    if schema.has_key("keep-deleted-messages") {
+                        let settings = gio::Settings::new(config::APP_ID);
+                        archive.set_enabled(settings.boolean("keep-deleted-messages"));
+
+                        let retention_days = if schema.has_key("message-archive-retention-days") {
+                            settings.int("message-archive-retention-days")
+                        } else {
+                            90
+                        };
+                        if retention_days > 0 {
+                            archive.prune(retention_days as u32);
+                        }
+
+                        let archive_for_cb = archive.clone();
+                        settings.connect_changed(Some("keep-deleted-messages"), move |s, _| {
+                            archive_for_cb.set_enabled(s.boolean("keep-deleted-messages"));
+                        });
+                        let _ = self.imp().archive_settings.set(settings);
+                    }
+                }
+
+                archive
+            })
+            .clone()
     }
 
     /// Returns the `model::Chat` of the specified id, if present.

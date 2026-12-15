@@ -3,6 +3,7 @@ pub(crate) mod audio;
 mod base;
 mod bubble;
 mod document;
+mod edit_history;
 mod indicators;
 pub(crate) mod inline_keyboard;
 pub(crate) mod interactive;
@@ -113,6 +114,12 @@ mod imp {
                 widget.pin_message()
             });
             klass.install_action("message-row.edit", None, move |widget, _, _| widget.edit());
+            klass.install_action("message-row.edit-history", None, move |widget, _, _| {
+                widget.show_edit_history()
+            });
+            klass.install_action("message-row.forget-deleted", None, move |widget, _, _| {
+                widget.forget_deleted()
+            });
             klass.install_action("message-row.revoke-delete", None, move |widget, _, _| {
                 widget.show_delete_dialog(true)
             });
@@ -250,6 +257,35 @@ impl Row {
     fn edit(&self) {
         if let Some(message) = self.primary_message() {
             let _ = self.activate_action("chat-history.edit", Some(&message.id().to_variant()));
+        }
+    }
+
+    fn show_edit_history(&self) {
+        let Some(message) = self.primary_message() else {
+            return;
+        };
+        let chat = message.chat_();
+        let Some(session) = chat.session() else {
+            return;
+        };
+        let archive = session.message_archive();
+        let chat_id = chat.id();
+        let message_id = message.id();
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            async move {
+                let versions = archive.versions(chat_id, message_id).await;
+                edit_history::dialog(&versions).present(Some(&obj));
+            }
+        ));
+    }
+
+    fn forget_deleted(&self) {
+        if let Some(message) = self.primary_message() {
+            if message.is_deleted() {
+                message.chat_().forget_deleted_messages(vec![message.id()]);
+            }
         }
     }
 
@@ -567,27 +603,47 @@ impl Row {
                 .as_ref()
                 .and_then(find_message_bubble)
                 .is_some();
-            self.action_set_enabled("message-row.react", has_bubble);
-            self.action_set_enabled("message-row.forward", message.can_be_forwarded_cached());
+            let is_deleted = message.is_deleted();
+            if is_deleted {
+                self.add_css_class("deleted-message");
+            } else {
+                self.remove_css_class("deleted-message");
+            }
+            self.action_set_enabled("message-row.react", has_bubble && !is_deleted);
+            self.action_set_enabled(
+                "message-row.forward",
+                !is_deleted && message.can_be_forwarded_cached(),
+            );
             self.action_set_enabled("message-row.select", true);
             self.action_set_enabled("message-row.copy-text", self.copyable_plain_text().is_some());
-            self.action_set_enabled("message-row.copy-link", message.can_get_link_cached());
-            self.action_set_enabled("message-row.pin", message.can_be_pinned_cached());
+            self.action_set_enabled(
+                "message-row.copy-link",
+                !is_deleted && message.can_get_link_cached(),
+            );
+            self.action_set_enabled(
+                "message-row.pin",
+                !is_deleted && message.can_be_pinned_cached(),
+            );
+            self.action_set_enabled("message-row.edit-history", message.is_edited());
+            self.action_set_enabled("message-row.forget-deleted", is_deleted);
             self.action_set_enabled(
                 "message-row.delete",
-                message.can_be_deleted_only_for_self_cached(),
+                !is_deleted && message.can_be_deleted_only_for_self_cached(),
             );
             self.action_set_enabled(
                 "message-row.revoke-delete",
-                message.can_be_deleted_for_all_users_cached(),
+                !is_deleted && message.can_be_deleted_for_all_users_cached(),
             );
         } else {
+            self.remove_css_class("deleted-message");
             self.action_set_enabled("message-row.react", false);
             self.action_set_enabled("message-row.forward", false);
             self.action_set_enabled("message-row.select", false);
             self.action_set_enabled("message-row.copy-text", false);
             self.action_set_enabled("message-row.copy-link", false);
             self.action_set_enabled("message-row.pin", false);
+            self.action_set_enabled("message-row.edit-history", false);
+            self.action_set_enabled("message-row.forget-deleted", false);
             self.action_set_enabled("message-row.delete", false);
             self.action_set_enabled("message-row.revoke-delete", false);
         }

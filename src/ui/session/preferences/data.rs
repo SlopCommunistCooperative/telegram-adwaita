@@ -104,6 +104,7 @@ pub(super) fn build_page(dialog: &PreferencesDialog) -> adw::PreferencesPage {
         .build();
 
     page.add(&build_storage_group(dialog));
+    page.add(&build_message_archive_group(dialog));
     page.add(&build_auto_download_group(dialog));
     page.add(&build_archive_group(dialog));
     page.add(&build_downloads_group(dialog));
@@ -1437,6 +1438,155 @@ fn build_downloads_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
     folder_row.add_suffix(&choose_btn);
     folder_row.add_suffix(&reset_btn);
     group.add(&folder_row);
+
+    group
+}
+
+const ARCHIVE_RETENTION_OPTIONS_DAYS: &[(i32, &str)] = &[
+    (7, "7 Days"),
+    (30, "1 Month"),
+    (90, "3 Months"),
+    (365, "1 Year"),
+    (0, "Forever"),
+];
+
+fn format_message_archive_stats(stats: crate::model::ArchiveStatistics) -> String {
+    let size = glib::format_size(stats.size);
+    crate::gettext_fmt!(
+        "{} messages · {} deleted · {} edits · {}",
+        stats.messages,
+        stats.deleted_messages,
+        stats.edits,
+        size
+    )
+}
+
+fn build_message_archive_group(dialog: &PreferencesDialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title(gettext("Local Message Archive"))
+        .description(gettext(
+            "Optionally keep a local SQLite copy of seen messages to preserve remotely deleted messages and edit history (secret and disappearing messages are never archived).",
+        ))
+        .build();
+
+    let settings = dialog.settings();
+
+    let keep_row = adw::SwitchRow::builder()
+        .title(glib::markup_escape_text(&gettext(
+            "Keep Deleted Messages & Edit History",
+        )))
+        .build();
+    settings
+        .bind("keep-deleted-messages", &keep_row, "active")
+        .build();
+    group.add(&keep_row);
+
+    let retention_labels: Vec<String> = ARCHIVE_RETENTION_OPTIONS_DAYS
+        .iter()
+        .map(|&(_, label)| gettext(label))
+        .collect();
+    let retention_refs: Vec<&str> = retention_labels.iter().map(String::as_str).collect();
+    let retention_row = adw::ComboRow::builder()
+        .title(gettext("Keep Archived Messages For"))
+        .model(&gtk::StringList::new(&retention_refs))
+        .build();
+    let current_days = settings.int("message-archive-retention-days");
+    let initial_idx = ARCHIVE_RETENTION_OPTIONS_DAYS
+        .iter()
+        .position(|&(d, _)| d == current_days)
+        .unwrap_or(2);
+    retention_row.set_selected(initial_idx as u32);
+    retention_row.connect_selected_notify(glib::clone!(
+        #[weak]
+        dialog,
+        #[strong]
+        settings,
+        move |row| {
+            if let Some(&(days, _)) = ARCHIVE_RETENTION_OPTIONS_DAYS.get(row.selected() as usize) {
+                if let Err(err) = settings.set_int("message-archive-retention-days", days) {
+                    log::warn!("Failed to persist message-archive-retention-days: {err}");
+                } else if days > 0 {
+                    if let Some(session) = dialog.session().model() {
+                        session.message_archive().prune(days as u32);
+                    }
+                }
+            }
+        }
+    ));
+    group.add(&retention_row);
+
+    let stats_row = adw::ActionRow::builder()
+        .title(gettext("Archive Database"))
+        .subtitle(gettext("Calculating…"))
+        .build();
+    let clear_btn = gtk::Button::builder()
+        .label(gettext("Clear"))
+        .valign(gtk::Align::Center)
+        .css_classes(["destructive-action"])
+        .build();
+    stats_row.add_suffix(&clear_btn);
+    group.add(&stats_row);
+
+    if let Some(session) = dialog.session().model() {
+        let archive = session.message_archive();
+        utils::spawn(glib::clone!(
+            #[weak]
+            stats_row,
+            async move {
+                let stats = archive.statistics().await;
+                stats_row.set_subtitle(&format_message_archive_stats(stats));
+            }
+        ));
+    } else {
+        stats_row.set_subtitle(&gettext("Unavailable"));
+        clear_btn.set_sensitive(false);
+    }
+
+    clear_btn.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        #[weak]
+        stats_row,
+        move |btn| {
+            let Some(session) = dialog.session().model() else {
+                return;
+            };
+            let archive = session.message_archive();
+            let alert = adw::AlertDialog::builder()
+                .heading(gettext("Clear Local Message Archive?"))
+                .body(gettext(
+                    "All locally archived deleted messages and edit histories for this account will be permanently removed.",
+                ))
+                .build();
+            alert.add_responses(&[
+                ("cancel", &gettext("Cancel")),
+                ("clear", &gettext("Clear Archive")),
+            ]);
+            alert.set_default_response(Some("cancel"));
+            alert.set_close_response("cancel");
+            alert.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
+
+            utils::spawn(glib::clone!(
+                #[weak]
+                dialog,
+                #[weak]
+                stats_row,
+                #[weak]
+                btn,
+                async move {
+                    if alert.choose_future(Some(&dialog)).await != "clear" {
+                        return;
+                    }
+                    btn.set_sensitive(false);
+                    archive.clear().await;
+                    let stats = archive.statistics().await;
+                    stats_row.set_subtitle(&format_message_archive_stats(stats));
+                    btn.set_sensitive(true);
+                    dialog.show_toast(&gettext("Local message archive cleared"));
+                }
+            ));
+        }
+    ));
 
     group
 }

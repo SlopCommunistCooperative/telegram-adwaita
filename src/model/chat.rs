@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use glib::subclass::Signal;
@@ -80,6 +81,8 @@ mod imp {
     #[properties(wrapper_type = super::Chat)]
     pub(crate) struct Chat {
         pub(super) messages: RefCell<HashMap<i64, model::Message>>,
+        /// Message IDs explicitly deleted by the local user (removed rather than archived).
+        pub(super) own_deletions: RefCell<HashSet<MessageId>>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -247,25 +250,21 @@ impl Chat {
             }
             DeleteMessages(data) => {
                 if !data.from_cache {
-                    let mut messages = imp.messages.borrow_mut();
-                    let deleted_messages: Vec<model::Message> = data
-                        .message_ids
-                        .into_iter()
-                        .filter_map(|id| messages.remove(&id))
-                        .collect();
-
-                    drop(messages);
-                    for message in deleted_messages {
-                        self.emit_by_name::<()>("deleted-message", &[&message]);
-                    }
+                    self.handle_deleted_messages(data.message_ids, data.is_permanent);
                 }
             }
             MessageContent(ref data) => {
+                if let Some(archive) = self.archive() {
+                    archive.update_content(self.id(), data.message_id, data.new_content.clone());
+                }
                 if let Some(message) = self.message(data.message_id) {
                     message.handle_update(update);
                 }
             }
             MessageEdited(ref data) => {
+                if let Some(archive) = self.archive() {
+                    archive.set_edit_date(self.id(), data.message_id, data.edit_date);
+                }
                 if let Some(message) = self.message(data.message_id) {
                     message.handle_update(update);
                 }
@@ -279,17 +278,25 @@ impl Chat {
                 let mut messages = imp.messages.borrow_mut();
                 let old_message = messages.remove(&data.old_message_id);
 
-                let message_id = data.message.id;
-                let message = model::Message::new(self, data.message);
+                let td_message = data.message;
+                let message_id = td_message.id;
+                let is_archived = self.maybe_archive_td_message(&td_message);
+                let message = model::Message::new(self, td_message);
+                message.set_archived(is_archived);
                 messages.insert(message_id, message.clone());
 
                 drop(messages);
-                self.emit_by_name::<()>("deleted-message", &[&old_message]);
+                if let Some(old_message) = old_message {
+                    self.emit_by_name::<()>("deleted-message", &[&old_message]);
+                }
                 self.emit_by_name::<()>("new-message", &[&message]);
             }
             NewMessage(data) => {
-                let message_id = data.message.id;
-                let message = model::Message::new(self, data.message);
+                let td_message = data.message;
+                let message_id = td_message.id;
+                let is_archived = self.maybe_archive_td_message(&td_message);
+                let message = model::Message::new(self, td_message);
+                message.set_archived(is_archived);
                 imp.messages
                     .borrow_mut()
                     .insert(message_id, message.clone());
@@ -499,22 +506,202 @@ impl Chat {
 
         let tdlib::enums::Messages::Messages(data) = result?;
 
-        let mut messages = self.imp().messages.borrow_mut();
-        let loaded_messages: Vec<model::Message> = data
-            .messages
-            .into_iter()
-            .flatten()
-            .map(|m| {
-                crate::file_verifier::verify_message_content(client_id, &m.content);
-                model::Message::new(self, m)
-            })
-            .collect();
+        let loaded_messages: Vec<model::Message> = {
+            let mut messages = self.imp().messages.borrow_mut();
+            let loaded: Vec<model::Message> = data
+                .messages
+                .into_iter()
+                .flatten()
+                .map(|m| {
+                    crate::file_verifier::verify_message_content(client_id, &m.content);
+                    let is_archived = self.maybe_archive_td_message(&m);
+                    let msg = model::Message::new(self, m);
+                    msg.set_archived(is_archived);
+                    msg
+                })
+                .collect();
 
-        for message in &loaded_messages {
-            messages.insert(message.id(), message.clone());
+            for message in &loaded {
+                messages.insert(message.id(), message.clone());
+            }
+            loaded
+        };
+
+        Ok(self.with_deleted_messages(loaded_messages, from_id, 0).await)
+    }
+
+    /// Returns the local message archive if enabled and this chat is archivable
+    /// (secret chats are never archived).
+    pub(crate) fn archive(&self) -> Option<model::MessageArchive> {
+        if matches!(self.chat_type(), ChatType::Secret(_)) {
+            return None;
+        }
+        let archive = self.session()?.message_archive();
+        archive.is_enabled().then_some(archive)
+    }
+
+    fn maybe_archive_td_message(&self, td_message: &tdlib::types::Message) -> bool {
+        let is_secret = matches!(self.chat_type(), ChatType::Secret(_));
+        if !model::message_archive_is_archivable(td_message, is_secret) {
+            return false;
+        }
+        if let Some(archive) = self.archive() {
+            archive.save_message(td_message.clone());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deletes messages in this chat on behalf of the local user. Already-deleted
+    /// archived messages are forgotten locally; live messages are deleted via TDLib
+    /// and tracked in `own_deletions` so they are removed rather than kept as deleted.
+    pub(crate) async fn delete_messages(
+        &self,
+        ids: Vec<i64>,
+        revoke: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        let (archived, ids): (Vec<i64>, Vec<i64>) = ids
+            .into_iter()
+            .partition(|id| self.message(*id).is_some_and(|m| m.is_deleted()));
+        if !archived.is_empty() {
+            self.forget_deleted_messages(archived);
+        }
+        if ids.is_empty() {
+            return Ok(());
         }
 
-        Ok(loaded_messages)
+        let client_id = self.session_().client_().id();
+        self.imp().own_deletions.borrow_mut().extend(&ids);
+        let result =
+            tdlib::functions::delete_messages(self.id(), ids.clone(), revoke, client_id).await;
+        if result.is_err() {
+            let mut own = self.imp().own_deletions.borrow_mut();
+            for id in &ids {
+                own.remove(id);
+            }
+        }
+        result
+    }
+
+    /// Removes archived deleted messages from the local SQLite store and chat history.
+    pub(crate) fn forget_deleted_messages(&self, ids: Vec<MessageId>) {
+        if let Some(session) = self.session() {
+            session.message_archive().forget(self.id(), ids.clone());
+        }
+        let removed: Vec<model::Message> = {
+            let mut messages = self.imp().messages.borrow_mut();
+            ids.iter().filter_map(|id| messages.remove(id)).collect()
+        };
+        for message in removed {
+            self.emit_by_name::<()>("deleted-message", &[&message]);
+        }
+    }
+
+    fn handle_deleted_messages(&self, ids: Vec<MessageId>, is_permanent: bool) {
+        let (own, others): (Vec<MessageId>, Vec<MessageId>) = {
+            let mut own_deletions = self.imp().own_deletions.borrow_mut();
+            ids.into_iter().partition(|id| own_deletions.remove(id))
+        };
+
+        let archive = self.archive().filter(|_| is_permanent);
+        if let Some(archive) = &archive {
+            archive.mark_deleted(self.id(), others.clone());
+        }
+        if let Some(session) = self.session() {
+            if !own.is_empty() {
+                session.message_archive().forget(self.id(), own.clone());
+            }
+        }
+
+        let now = glib::DateTime::now_utc()
+            .map(|t| t.to_unix())
+            .unwrap_or_default();
+        let mut removed = Vec::new();
+        {
+            let mut messages = self.imp().messages.borrow_mut();
+            for id in own {
+                if let Some(message) = messages.remove(&id) {
+                    removed.push(message);
+                }
+            }
+            for id in others {
+                let keep = archive.is_some()
+                    && messages.get(&id).is_some_and(|m| m.is_archived());
+                if keep {
+                    if let Some(message) = messages.get(&id) {
+                        message.set_deleted_at(now);
+                    }
+                } else if let Some(message) = messages.remove(&id) {
+                    removed.push(message);
+                }
+            }
+        }
+
+        for message in removed {
+            self.emit_by_name::<()>("deleted-message", &[&message]);
+        }
+    }
+
+    async fn with_deleted_messages(
+        &self,
+        mut messages: Vec<model::Message>,
+        from_id: MessageId,
+        offset: i32,
+    ) -> Vec<model::Message> {
+        let Some(archive) = self.archive() else {
+            return messages;
+        };
+
+        let oldest = messages.iter().map(|m| m.id()).min();
+        let newest = messages.iter().map(|m| m.id()).max();
+        let reaches_newest =
+            newest.is_some() && newest == self.last_message().map(|m| m.id());
+
+        let upper = if reaches_newest || (offset >= 0 && from_id == 0) {
+            MessageId::MAX
+        } else if offset >= 0 {
+            from_id - 1
+        } else {
+            match newest {
+                Some(newest) => newest,
+                None => return messages,
+            }
+        };
+        let lower = oldest.unwrap_or(MessageId::MIN);
+
+        let deleted = archive.deleted_messages(self.id(), lower, upper).await;
+        if deleted.is_empty() || self.session().is_none() {
+            return messages;
+        }
+
+        let known: HashSet<MessageId> = messages.iter().map(|m| m.id()).collect();
+        for deleted in deleted {
+            if known.contains(&deleted.message.id) {
+                continue;
+            }
+            messages.push(self.insert_deleted_message(deleted));
+        }
+        messages.sort_by_key(|m| std::cmp::Reverse(m.id()));
+        messages
+    }
+
+    fn insert_deleted_message(&self, deleted: model::DeletedMessage) -> model::Message {
+        let message_id = deleted.message.id;
+        if let Some(message) = self.message(message_id) {
+            message.set_archived(true);
+            message.set_deleted_at(deleted.deleted_at);
+            return message;
+        }
+
+        let message = model::Message::new(self, deleted.message);
+        message.set_archived(true);
+        message.set_deleted_at(deleted.deleted_at);
+        self.imp()
+            .messages
+            .borrow_mut()
+            .insert(message_id, message.clone());
+        message
     }
 
     pub(crate) async fn get_forum_topic_history(
@@ -536,22 +723,28 @@ impl Chat {
 
         let tdlib::enums::Messages::Messages(data) = result?;
 
-        let mut messages = self.imp().messages.borrow_mut();
-        let loaded_messages: Vec<model::Message> = data
-            .messages
-            .into_iter()
-            .flatten()
-            .map(|m| {
-                crate::file_verifier::verify_message_content(client_id, &m.content);
-                model::Message::new(self, m)
-            })
-            .collect();
+        let loaded_messages: Vec<model::Message> = {
+            let mut messages = self.imp().messages.borrow_mut();
+            let loaded: Vec<model::Message> = data
+                .messages
+                .into_iter()
+                .flatten()
+                .map(|m| {
+                    crate::file_verifier::verify_message_content(client_id, &m.content);
+                    let is_archived = self.maybe_archive_td_message(&m);
+                    let msg = model::Message::new(self, m);
+                    msg.set_archived(is_archived);
+                    msg
+                })
+                .collect();
 
-        for message in &loaded_messages {
-            messages.insert(message.id(), message.clone());
-        }
+            for message in &loaded {
+                messages.insert(message.id(), message.clone());
+            }
+            loaded
+        };
 
-        Ok(loaded_messages)
+        Ok(self.with_deleted_messages(loaded_messages, from_id, 0).await)
     }
 
     pub(crate) async fn mark_as_read(&self) -> Result<(), tdlib::types::Error> {

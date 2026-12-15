@@ -95,6 +95,11 @@ mod imp {
         pub(super) content: RefCell<model::BoxedMessageContent>,
         #[property(get)]
         pub(super) is_edited: Cell<bool>,
+        /// Unix timestamp when this message was deleted remotely (0 if not deleted)
+        #[property(get)]
+        pub(super) deleted_at: Cell<i64>,
+        /// Whether this message was archived in the local SQLite store
+        pub(super) is_archived: Cell<bool>,
         /// Cached Pango markup for the message text / caption (invalidated on `Update::MessageContent`)
         pub(super) cached_markup: RefCell<Option<String>>,
         /// Cached localized timestamp strings indexed by time-format mode (`0=system`, `1=24h`, `2=12h`)
@@ -427,13 +432,27 @@ impl Message {
 
     pub(crate) async fn delete(&self, revoke: bool) -> Result<(), tdlib::types::Error> {
         let chat = self.chat_();
-        tdlib::functions::delete_messages(
-            chat.id(),
-            vec![self.id()],
-            revoke,
-            chat.session_().client_().id(),
-        )
-        .await
+        chat.delete_messages(vec![self.id()], revoke).await
+    }
+
+    pub(crate) fn is_deleted(&self) -> bool {
+        self.deleted_at() != 0
+    }
+
+    pub(crate) fn set_deleted_at(&self, deleted_at: i64) {
+        if self.deleted_at() == deleted_at {
+            return;
+        }
+        self.imp().deleted_at.set(deleted_at);
+        self.notify_deleted_at();
+    }
+
+    pub(crate) fn is_archived(&self) -> bool {
+        self.imp().is_archived.get()
+    }
+
+    pub(crate) fn set_archived(&self, archived: bool) {
+        self.imp().is_archived.set(archived);
     }
 
     fn set_content(&self, content: model::BoxedMessageContent) {

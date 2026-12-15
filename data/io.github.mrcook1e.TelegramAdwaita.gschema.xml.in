@@ -107,5 +107,15 @@
       <summary>Telegram Language Pack ID</summary>
       <description>Preferred Telegram localization language pack identifier (empty uses system locale)</description>
     </key>
+    <key name="keep-deleted-messages" type="b">
+      <default>false</default>
+      <summary>Keep Deleted Messages and Edit History</summary>
+      <description>Store a local SQLite copy of seen messages to keep remotely deleted messages and edit history</description>
+    </key>
+    <key name="message-archive-retention-days" type="i">
+      <default>90</default>
+      <summary>Message Archive Retention (Days)</summary>
+      <description>Number of days to keep archived messages locally (0 means forever)</description>
+    </key>
   </schema>
 </schemalist>

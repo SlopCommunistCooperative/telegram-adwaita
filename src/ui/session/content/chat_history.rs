@@ -951,7 +951,11 @@ impl ChatHistory {
             BulkDeleteMode::SelfOnly | BulkDeleteMode::Unavailable => false,
         };
 
-        match tdlib::functions::delete_messages(chat_id, message_ids, revoke, client_id).await {
+        let Some(chat) = self.chat() else {
+            return None;
+        };
+        let _ = client_id;
+        match chat.delete_messages(message_ids, revoke).await {
             Ok(()) => {
                 self.clear_selection();
                 Some(ngettext_f(

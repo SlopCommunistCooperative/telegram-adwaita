@@ -570,3 +570,7 @@ window.media-viewer {
   padding: 8px 12px;
 }
 
+.deleted-message {
+  opacity: 0.72;
+}
+

@@ -51,6 +51,18 @@ menu model {
     }
 
     item {
+      label: _("Edit _History");
+      action: "message-row.edit-history";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Remove Archived Message");
+      action: "message-row.forget-deleted";
+      hidden-when: "action-disabled";
+    }
+
+    item {
       label: _("Delete for Ever_yone");
       action: "message-row.revoke-delete";
       hidden-when: "action-disabled";
