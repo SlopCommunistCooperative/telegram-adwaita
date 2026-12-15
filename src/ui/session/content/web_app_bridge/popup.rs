@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PopupButtonKind {
     Default,
     Ok,
@@ -70,12 +71,10 @@ pub(crate) fn parse_popup(data: &Value) -> Option<PopupParams> {
     })
 }
 
-// ─── Storage events ──────────────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     // Popups

@@ -5,6 +5,7 @@ use crate::web_app_storage::StorageError;
 use crate::web_app_storage::StorageKind;
 use crate::web_app_storage::WebAppStorage;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StorageOp {
     Save,
     Get,

@@ -2,6 +2,7 @@ use serde_json::json;
 use serde_json::Map;
 use serde_json::Value;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rgb(pub(crate) u8, pub(crate) u8, pub(crate) u8);
 
 impl Rgb {
@@ -364,10 +365,6 @@ impl ButtonState {
         self.is_shown() && self.active && !self.progress
     }
 }
-
-// ─── Popups ──────────────────────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 
 #[cfg(test)]
 mod tests {

@@ -11,7 +11,7 @@ const TELEGRAM_WEB_HOSTS: &[&str] = &["t.me", "telegram.me", "telegram.dog", "te
 /// Schemes that may be handed to the desktop's default URI handler.
 const SAFE_EXTERNAL_SCHEMES: &[&str] = &["http", "https", "mailto", "tel", "sms", "ftp", "ftps"];
 
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+pub(super) fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let n = prefix.len();
     if s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(prefix) {
         Some(&s[n..])
@@ -21,7 +21,7 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// Returns the part following `tg:` / `tg://` when `url` uses the `tg` scheme.
-fn strip_tg_scheme(url: &str) -> Option<&str> {
+pub(super) fn strip_tg_scheme(url: &str) -> Option<&str> {
     let rest = strip_prefix_ci(url.trim(), "tg:")?;
     let rest = rest.strip_prefix("//").unwrap_or(rest);
     if rest.is_empty() {

@@ -1,4 +1,5 @@
 use serde_json::json;
+use serde_json::Map;
 use serde_json::Value;
 
 /// Name of the WebKit script message handler JS posts to.
@@ -94,8 +95,6 @@ pub(crate) fn receive_event_script(event_type: &str, data: &Value) -> String {
 }
 
 // ─── Colors & theme ──────────────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 
 /// reply never hang. Returns `(event_type, payload)`.
 pub(crate) fn unsupported_feature_response(event_type: &str) -> Option<(&'static str, Value)> {

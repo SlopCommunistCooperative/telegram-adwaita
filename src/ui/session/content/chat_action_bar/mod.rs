@@ -44,7 +44,7 @@ impl fmt::Debug for InlineQueryCallback {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum ChatActionBarState {
+pub(super) enum ChatActionBarState {
     #[default]
     Composing,
     Replying(i64),
@@ -52,7 +52,7 @@ enum ChatActionBarState {
 }
 
 impl ChatActionBarState {
-    fn replying(&self) -> i64 {
+    pub(super) fn replying(&self) -> i64 {
         match self {
             Self::Replying(message_id) => *message_id,
             _ => 0,

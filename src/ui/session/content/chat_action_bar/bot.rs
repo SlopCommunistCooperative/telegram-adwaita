@@ -7,10 +7,13 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
+use super::super::bot_hooks;
+use super::super::reply_keyboard;
 use super::bot_commands;
-use super::bot_hooks;
 use super::ChatActionBar;
+use super::ChatActionBarState;
 use super::InlineQueryCallback;
+use crate::i18n::gettext_f;
 use crate::model;
 use crate::utils;
 
@@ -573,5 +576,4 @@ impl ChatActionBar {
             }
         ));
     }
-}
 }

@@ -94,7 +94,7 @@ pub(crate) use self::supergroup::Supergroup;
 pub(crate) use self::user::User;
 
 #[derive(Clone, Debug, glib::Boxed)]
-#[boxed_type(name = "BoxedChatListType")]
+#[boxed_type(name = "BoxedChatListType", nullable)]
 pub(crate) struct BoxedChatListType(pub(crate) tdlib::enums::ChatList);
 impl Default for BoxedChatListType {
     fn default() -> Self {

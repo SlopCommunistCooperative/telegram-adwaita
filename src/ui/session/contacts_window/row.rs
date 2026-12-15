@@ -15,7 +15,7 @@ mod imp {
     #[properties(wrapper_type = super::Row)]
     #[template(resource = "/app/drey/paper-plane/ui/session/contacts_window/row.ui")]
     pub(crate) struct Row {
-        #[property(get, set = Self::set_user)]
+        #[property(get, set = Self::set_user, nullable)]
         pub(super) user: glib::WeakRef<model::User>,
         #[template_child]
         pub(super) avatar: TemplateChild<ui::Avatar>,

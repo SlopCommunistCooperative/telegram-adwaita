@@ -183,7 +183,7 @@ impl ChatHistoryRow {
                         }
                     }
                     model::ChatHistoryItemType::DayDivider(_) => {
-                        let date = history_item
+                        let date = item
                             .formatted_day_divider(current_local_year())
                             .unwrap_or_default();
 

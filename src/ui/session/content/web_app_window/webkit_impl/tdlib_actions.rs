@@ -6,6 +6,7 @@ use gtk::gio;
 use gtk::glib;
 use serde_json::json;
 use serde_json::Value;
+use webkit6::prelude::*;
 
 use super::WebAppWindow;
 use crate::i18n::gettext_f;
