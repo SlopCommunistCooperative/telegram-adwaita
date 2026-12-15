@@ -27,6 +27,7 @@
 | **M3** | ✅ Готово | Полноценный контент, медиа, стикеры и emoji | Видео, голосовые + видеокружки, аудиокарточки, полноэкранный просмотрщик медиа, реакции + пикер, пины, поиск (`Ctrl+F`), пересылка/ссылки, форумы/топики, опросы/чек-листы/контакты/кости, спойлеры/цитаты/код, WebP/WebM стикеры, кэш Custom Emoji, единый Emoji/Sticker/GIF пикер, отправка любых файлов |
 | **M3.5** | ✅ Готово | Доводка M3 и ядро TDLib (по Unigram) | `openChat`/`closeChat` + фоновая батч-верификация файлов (`file_verifier`), медиа-альбомы (`media_album_id` + `MessageAlbum`), анимированные TGS-стикеры и Custom Emoji (`tlottie` + `flate2`), глобальный `MediaPlaybackService` + `MediaPlayerBar` + запись голосовых (`gst-launch-1.0`/PipeWire), мультивыбор сообщений + массовая пересылка/удаление, полный `ChatInfoWindow` с ленивыми вкладками (59/59 unit-тестов) |
 | **M4** | ✅ Готово | Боты, Deep Links, клавиатуры и Mini Apps | **M4.1** Единый `LinkHandler` (`getInternalLinkType` + `MessageLabel`), **M4.2** Команды `/start`, Inline- и Reply-клавиатуры + `ChooseChatsDialog`, **M4.3** `@bot` inline-запросы (`InlineResultsBar`), **M4.4** Telegram Mini Apps на **WebKitGTK 6.0 (`webkit6`)** с `WebAppWindow` + JS Bridge + `WebAppStorage` (149/149 unit-тестов) |
+| **M4.5** | ✅ Готово | Оптимизация рантайма, гигиена сборки и мини-рефакторинг | Убраны хвосты PaperPlane и `PaplSnow`, dev-бинарник сжат с 495 МБ до ~97 МБ (`showcase` под feature-флагом), GResource → `/io/github/mrcook1e/TelegramAdwaita/`, 5 последних `.ui` → `.blp`, `SignalListItemFactory` + `unbind()` в сайдбаре/поиске/контактах, кэш разметки/дат и пулы `MessageRow`/`PlayerStream`, распил монолитов и выделение `src/services/` (174/174 unit-тестов) |
 | **M5** | 🔜 Далее | Stars, Premium, Подарки и Истории | **M5.1** Общий `PaymentFormDialog`, Stars, `MessagePaidMedia`, платные реакции/ЛС, розыгрыши → **M5.2** Premium (перевод, `recognizeSpeech`, `EmojiStatus`, бусты, суммаризация) → **M5.3** Gifts & Collectibles → **M5.4** Stories (лента, `StoryViewer` + `StoryArea`, публикация/альбомы/Live) |
 | **M6** | 📋 План | Звонки и видеочаты (VoIP / WebRTC) | Чёткое разделение как в Unigram (`Services/Calls/*`): Rust TDLib-сигналинг (`Call` / `GroupCall`) + медиа-движок `ntgcalls`/`tgcalls` (Cargo feature `calls`) + PipeWire + `xdg-desktop-portal` (`ashpd`) |
 | **M7** | 🧊 Отложено | Визуальный редизайн (macOS / Adwaita) | Плавающие pill-шапка и композер (`extend-content-to-top/bottom-edge`), скруглённые строки, перевод оставшихся `.ui` в `.blp`, полировка тем |
@@ -152,6 +153,20 @@
 
 ---
 
+## M4.5 — Оптимизация и мини-рефакторинг перед M5 (✅ Завершено)
+
+**Что сделано:**
+1. **Сборка и гигиена репозитория:** сжата dev-отладочная информация в [Cargo.toml](Cargo.toml) (`debug = "line-tables-only"`, `debug = 0` для зависимостей; бинарник `_build/src/telegram-adwaita` уменьшен с 495 МБ до ~97 МБ), `showcase` вынесен под Cargo feature `showcase`, починен `RPATH` в [build.rs](build.rs), унифицирован `--target-dir` для `clippy` в [src/meson.build](src/meson.build). Удалены устаревшие файлы Paper Plane (`PaperPlane.doap`, `gtk-reversed-list.patch`, `paper-plane.pot`, неиспользуемый `chat_info_window.blp`, заглушка `PaplSnow`), обновлён [po/POTFILES.in](po/POTFILES.in), префикс GResource переведён на `/io/github/mrcook1e/TelegramAdwaita/`.
+2. **Рантайм и рендеринг (GTK4 / GSK / Медиа):**
+   - В [data/resources/style.css](data/resources/style.css) убраны лишние `transition` со строк истории и `filter`/`box-shadow` в high-contrast, исправлен селектор `chatlist row .unread-count-muted`.
+   - Иконки уведомлений в [src/ui/window.rs](src/ui/window.rs) переведены на асинхронный `texture_cache`; в [background.rs](src/ui/session/content/background.rs) запекание фона при ресайзе вынесено на debounce-таймер.
+   - `ContactsWindow`, `SidebarChatList`, `SidebarSearch` переведены с `GtkBuilderListItemFactory` на `SignalListItemFactory` с `unbind()`; починен ресайклинг `ChatFolderBar`, утечка дочернего виджета в `SearchRow`, добавлены debounce + generation-guard в поиск, заменён `ObjectExpression` в `PaplSidebarAvatar` на `SignalGroup`, оптимизирован `SidebarRow`.
+   - В ленте чата: кэширование разметки (`VoiceNote`, `Poll`, `Checklist`) и `DayDivider`, fast-path для `inline_keyboard::populate`, `unbind()` для пула `MessageRow`, бинарный поиск по ID в `ChatHistoryModel`, точечное обновление выделения строки в `ChatHistory`.
+   - В медиа: увеличен HiDPI-порог кэша кадров в [tgs_renderer.rs](src/services/tgs_renderer.rs) (`2 MiB`) и убраны лишние попиксельные аллокации; переиспользуется один `PlayerStream` в `MediaViewer` и `MessageVideo`; улучшена остановка воркера в `WebmAnimation`.
+3. **Архитектура и Blueprint:** все 5 оставшихся `.ui` переведены в `.blp`, распилены монолиты (`chat_action_bar/`, `chat_info/`, `web_app_window/`, `web_app_bridge/`, `link_handler/`), корневые сервисы выделены в [src/services/](src/services/mod.rs).
+
+---
+
 ## M5 — Stars, Telegram Premium, Подарки и Истории
 
 Подробности — в [docs/TELEGRAM_DESKTOP_FEATURES.md §5](docs/TELEGRAM_DESKTOP_FEATURES.md#5-истории-stories-подарки-gifts-stars-и-telegram-premium-m5). Порядок скорректирован по зависимостям (общие платежи Stars нужны раньше подарков и `web_app_open_invoice`):
@@ -179,8 +194,8 @@
 
 См. спецификацию в [docs/UX_DESIGN.md](docs/UX_DESIGN.md) и разбор референсов в [docs/MACOS_REFERENCES.md](docs/MACOS_REFERENCES.md):
 1. Плавающие pill-шапка и плавающий композер (`extend-content-to-top/bottom-edge`), плавающая нижняя навигация в сайдбаре, скруглённые строки чатов.
-2. Перевод оставшихся 5 XML `.ui` файлов в Blueprint (`.blp`).
-3. Переход со старых `style-dark.css`/`style-hc.css` на единый `style.css` с CSS media queries (устранение предупреждений Libadwaita 1.8+).
+2. ~~Перевод оставшихся 5 XML `.ui` файлов в Blueprint (`.blp`).~~ *(Выполнено в M4.5)*
+3. ~~Переход со старых `style-dark.css`/`style-hc.css` на единый `style.css` с CSS media queries.~~ *(Выполнено в M4.5)*
 
 ---
 
