@@ -150,9 +150,12 @@ fn schedule_slot_wakeup(kind: TgsSlotKind) {
         }
     });
     if should_schedule {
-        glib::idle_add_local_once(move || {
-            drain_slot_waiters(kind);
-        });
+        glib::MainContext::ref_thread_default().spawn_local_with_priority(
+            glib::Priority::DEFAULT_IDLE,
+            async move {
+                drain_slot_waiters(kind);
+            },
+        );
     }
 }
 
