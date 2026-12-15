@@ -11,7 +11,7 @@
 <p align="center">
   <a href="#features">Features</a> •
   <a href="#screenshots--animations">Screenshots</a> •
-  <a href="#roadmap">Roadmap</a> •
+  <a href="#architecture-v2">Architecture v2</a> •
   <a href="#build--run">Build &amp; Run</a> •
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -63,31 +63,31 @@ The goal is **90–120 FPS smooth native scrolling** with full **Telegram Deskto
   <tr>
     <td align="center" width="50%">
       <img src="docs/showcase/03-bots-keyboards-inline-dark.png" alt="Bots, Inline & Reply Keyboards"/><br>
-      <sub><b>M4 Bots &amp; Keyboards</b> — Inline keyboards, <code>@gif</code> inline media results grid, bot commands &amp; Reply keyboard</sub>
+      <sub><b>Bots &amp; Keyboards</b> — Inline keyboards, <code>@gif</code> inline media results grid, bot commands &amp; Reply keyboard</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/showcase/04-mini-app-webkit6-dark.png" alt="Telegram Mini App on WebKitGTK 6.0"/><br>
-      <sub><b>M4.4 Telegram Mini Apps</b> — Native WebKitGTK 6.0 host with <code>TelegramWebviewProxy</code> JS Bridge &amp; Adwaita theme sync</sub>
+      <sub><b>Telegram Mini Apps</b> — Native WebKitGTK 6.0 host with <code>TelegramWebviewProxy</code> JS Bridge &amp; Adwaita theme sync</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/showcase/05-preferences-dialog-dark.png" alt="Preferences Dialog"/><br>
-      <sub><b>M2 Settings Hub</b> — Profile hero, QR code &amp; 8 sections: Account, General, Notifications, Privacy, Devices, Storage, Folders, Proxy</sub>
+      <sub><b>Settings Hub</b> — Profile hero, QR code &amp; 8 sections: Account, General, Notifications, Privacy, Devices, Storage, Folders, Proxy</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/showcase/06-chat-profile-media-dark.png" alt="Chat Profile & Shared Media"/><br>
-      <sub><b>M3.5 Chat Profile</b> — Group/user/channel info, Verified badge &amp; lazy Shared Media tabs (Members, Media, Files, Links, Audio, Voice)</sub>
+      <sub><b>Chat Profile</b> — Group/user/channel info, Verified badge &amp; lazy Shared Media tabs (Members, Media, Files, Links, Audio, Voice)</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/showcase/07-multiselect-voice-recording-dark.png" alt="Multi-Select & Bulk Actions"/><br>
-      <sub><b>M3.5 Multi-Select &amp; Documents</b> — Bulk Copy/Forward/Delete action bar alongside photos, replies &amp; PDF attachments</sub>
+      <sub><b>Multi-Select &amp; Documents</b> — Bulk Copy/Forward/Delete action bar alongside photos, replies &amp; PDF attachments</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/showcase/08-emoji-sticker-picker-dark.png" alt="Emoji, Sticker & GIF Picker + Polls"/><br>
-      <sub><b>M3.5 Emoji / Sticker / GIF Picker &amp; Polls</b> — Bundled Apple Color Emoji, mood filters, stickers &amp; interactive polls</sub>
+      <sub><b>Emoji / Sticker / GIF Picker &amp; Polls</b> — Bundled Apple Color Emoji, mood filters, stickers &amp; interactive polls</sub>
     </td>
   </tr>
 </table>
@@ -96,47 +96,23 @@ The goal is **90–120 FPS smooth native scrolling** with full **Telegram Deskto
 
 ## Features
 
-### Implemented (M0 – M4)
-
-- **Performance & Stability (M1):** LRU `TextureCache` with 100% async image decoding, `SignalListItemFactory` widget pooling, `ReversedListModel`, debounced `view_messages`, lazy `get_message_properties`, graceful TDLib shutdown, and **149 passing unit tests**.
-- **Full Settings (M2):** Multi-section `Adw.PreferencesDialog` — Profile/Account, Notifications & Sounds, Privacy & Blocklist, 2FA & Active Devices/Sessions, Data & Storage + Auto-Download, Proxy (SOCKS5 / HTTP / MTProto + ping), Chat Folders, Appearance (theme, font scale, 24h/12h, animations, Enter/Ctrl+Enter).
-- **Rich Messages, Media & Stickers (M3 & M3.5):**
-  - Photos, videos, media albums (`media_album_id` responsive collage), fullscreen `MediaViewer`, documents, polls, checklists, contacts, dice, spoilers, quotes, and code blocks.
-  - Global `MediaPlaybackService` + top `MediaPlayerBar` (`1× / 1.5× / 2×`, auto-advance), voice notes with 5-bit waveforms, video notes, audio cards, and **PipeWire/GStreamer Opus voice recording**.
-  - **Pure-Rust animated TGS stickers & Custom Emoji** (`tlottie` + `flate2`) with LRU caching and unmap pause + unified Emoji / Custom Emoji / Sticker / GIF picker.
-  - Reactions + picker, pinned messages bar, in-chat search (`Ctrl+F`), forum topics, multi-select bulk Forward/Copy/Delete, background file cache verifier, and tabbed `ChatInfoWindow` (Shared Media & Members).
-- **Bots, Deep Links & Mini Apps (M4):**
-  - Unified `tg://` & `t.me/` Deep Link router (`getInternalLinkType`).
-  - Bot `/start`, `/` command menu & autocomplete, Inline keyboards (all button types incl. callback spinner & 2FA password), Reply keyboards + `ChooseChatsDialog` (`RequestUsers` / `RequestChat`).
-  - `@bot query` inline results panel (auto list/media grid + pagination).
-  - **Telegram Mini Apps** via **WebKitGTK 6.0 (`webkit6`)** with `TelegramWebviewProxy` JS Bridge, Adwaita theme sync, Main/Secondary/Back/Settings buttons, and isolated device/secure storage.
+- **Native Performance:** Async image decoding (`TextureCache`), pure-Rust animated TGS stickers & Custom Emoji (`tlottie` + `flate2`), WebM VP9+Alpha stickers, off-main-thread GStreamer media pipelines, and PipeWire Opus voice recording.
+- **Full Settings:** Multi-section `Adw.PreferencesDialog` — Profile/Account, Notifications & Sounds, Privacy & Blocklist, 2FA & Active Devices/Sessions, Data & Storage + Auto-Download, Proxy (SOCKS5 / HTTP / MTProto + ping), Chat Folders, Appearance (theme, font scale, 24h/12h, animations, Enter/Ctrl+Enter).
+- **Rich Messages & Media:** Photos, videos, media albums, fullscreen `MediaViewer`, documents, polls, checklists, contacts, dice, spoilers, quotes, code blocks, global `MediaPlaybackService` + `MediaPlayerBar`, reactions, pinned bar, in-chat search (`Ctrl+F`), forum topics, multi-select bulk actions, and tabbed `ChatInfoWindow`.
+- **Bots, Deep Links & Mini Apps:** Unified `tg://` & `t.me/` router, bot `/start` & command autocomplete, Inline & Reply keyboards, `@bot query` inline results panel, and native **WebKitGTK 6.0 (`webkit6`)** Telegram Mini Apps with `TelegramWebviewProxy` JS Bridge.
 
 ---
 
-## Roadmap
+## Architecture v2
 
-We are actively looking for contributors! See [PLAN.md](PLAN.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for detailed specs and open tasks:
-
-| Milestone | Status | Scope |
-|---|---|---|
-| **M0 – M1** | ✅ Done | GTK4 `0.11` / Libadwaita `0.9` / TDLib `1.8.61` migration, crash fixes, 90–120 FPS optimizations |
-| **M2** | ✅ Done | Full Telegram Desktop-style `Adw.PreferencesDialog` (8 sections) |
-| **M3 & M3.5** | ✅ Done | Media, albums, pure-Rust TGS (`tlottie`), Custom Emoji, global player, voice recording, multi-select, chat profile |
-| **M4** | ✅ Done | Deep links, bot commands, Inline & Reply keyboards, `@bot` inline mode, WebKitGTK 6.0 Mini Apps |
-| **M5** | 🔜 Open | **Telegram Stars** & `MessagePaidMedia`, **Premium** (translate, speech-to-text, boosts, statuses), **Gifts & Collectibles**, **Stories** |
-| **M6** | 📋 Open | **1-on-1 Calls & Group Video Chats** (TDLib signaling + `ntgcalls`/`tgcalls` + PipeWire + Wayland portals) |
-| **M7** | 📋 Open | Visual polish (floating header/composer, remaining `.ui` → `.blp`, CSS media queries) |
-| **M8** | 📋 Open | Packaging & distribution (Flatpak, RPM, Arch AUR, Nix) |
+The project is actively transitioning to a **Clean-Core Reboot (Gnomogram / Telegram Adwaita v2)** — moving domain state, TDLib transport, chat list sorting, and timeline pagination into a GTK-free single-writer actor core (`tg-foundation`, `tg-transport`, `tg-storage`, `tg-core`, `tg-media`, `tg-webapp`) behind a thin GTK4 / Libadwaita `gio::ListStore` shell.
 
 ### Project Documentation
 
-- [AGENTS.md](AGENTS.md) — Compact architectural rules & workflow guide for AI coding assistants and contributors
-- [CONTRIBUTING.md](CONTRIBUTING.md) — How to contribute, pick up M5–M8 or refactoring tasks, and run tests
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Native Linux / Rust / GTK 4 / Libadwaita / TDLib architecture & workspace design
-- [docs/ARCHITECTURE_AUDIT.md](docs/ARCHITECTURE_AUDIT.md) — Full codebase audit & parallel refactoring waves (Wave 0–5)
-- [PLAN.md](PLAN.md) — Master feature roadmap (M0–M8)
-- [docs/TELEGRAM_DESKTOP_FEATURES.md](docs/TELEGRAM_DESKTOP_FEATURES.md) — Full TDLib feature mapping
-- [docs/PERFORMANCE_OPTIMIZATION.md](docs/PERFORMANCE_OPTIMIZATION.md) — FPS audit & optimization details
+- [AGENTS.md](AGENTS.md) — Architectural invariants & rules for AI coding assistants and contributors
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Clean-Core Reboot v2 architecture, workspace DAG, migration matrix, and phased plan (Phases 0–4)
+- [docs/TIMELINE_SPEC.md](docs/TIMELINE_SPEC.md) — Headless `tg-core::timeline` engine, two-edge pagination FSM, album coalescing, and `gio::ListStore` UI contract
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Build loop, testing, and active refactoring slices
 
 ---
 
