@@ -23,7 +23,6 @@ pub(crate) use self::components::MapMarker;
 pub(crate) use self::components::MapWindow;
 pub(crate) use self::components::MessageEntry;
 pub(crate) use self::components::PhoneNumberInput;
-pub(crate) use self::components::Snow;
 pub(crate) use self::components::Sticker;
 pub(crate) use self::components::WebmAnimation;
 pub(crate) use self::components::show_sticker_set_dialog;
@@ -191,7 +190,6 @@ pub(crate) fn init() {
     SidebarSearchSection::static_type();
     SidebarSearchSectionRow::static_type();
     SidebarSearchSectionType::static_type();
-    Snow::static_type();
     Sticker::static_type();
     WebmAnimation::static_type();
     shumate::Map::static_type();

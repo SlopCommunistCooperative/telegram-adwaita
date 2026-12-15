@@ -8,9 +8,7 @@
           <object class="GtkBox">
             <property name="orientation">vertical</property>
             <child>
-              <object class="GtkOverlay">
-                <child>
-                  <object class="AdwHeaderBar">
+              <object class="AdwHeaderBar">
                     <child type="title">
                       <object class="AdwWindowTitle" id="window_title"/>
                     </child>
@@ -26,13 +24,6 @@
                         <property name="tooltip-text" translatable="yes">Search in Chat (Ctrl+F)</property>
                       </object>
                     </child>
-                  </object>
-                </child>
-                <child type="overlay">
-                  <object class="PaplSnow" id="PaplSnow">
-                    <property name="sensitive">False</property>
-                  </object>
-                </child>
               </object>
             </child>
             <child>

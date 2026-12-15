@@ -21,7 +21,7 @@ mod imp {
     #[properties(wrapper_type = super::ClientManagerView)]
     #[template(resource = "/app/drey/paper-plane/ui/client_manager_view.ui")]
     pub(crate) struct ClientManagerView {
-        pub(super) settings: utils::PaperPlaneSettings,
+        pub(super) settings: utils::AppSettings,
         #[property(get, nullable)]
         pub(super) client_manager: model::ClientManager,
         /// The client from `client_manager` we currently show to the user

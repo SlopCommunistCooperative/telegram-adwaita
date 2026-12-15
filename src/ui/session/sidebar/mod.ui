@@ -40,10 +40,7 @@
             <child>
               <object class="AdwToolbarView" id="main_view">
                 <child type="top">
-                  <object class="GtkOverlay">
-
-                    <child>
-                      <object class="AdwHeaderBar">
+                  <object class="AdwHeaderBar">
 
                         <child>
                           <object class="GtkButton">
@@ -186,15 +183,6 @@
                         </child>
 
                       </object>
-                    </child>
-
-                    <child type="overlay">
-                      <object class="PaplSnow" id="snow">
-                        <property name="sensitive">False</property>
-                      </object>
-                    </child>
-
-                  </object>
                 </child>
 
                 <child type="top">

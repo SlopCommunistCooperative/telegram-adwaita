@@ -55,7 +55,7 @@ custom_target(
 )
 
 cargo = find_program('cargo', required: true)
-cargo_target_dir = meson.project_build_root() / 'target'
+cargo_target_dir = meson.project_build_root() / 'src'
 manifest_path = meson.project_source_root() / 'Cargo.toml'
 test (
   'clippy',

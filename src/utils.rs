@@ -22,15 +22,15 @@ fn protocol_re() -> &'static Regex {
 }
 
 #[derive(Debug)]
-pub(crate) struct PaperPlaneSettings(gio::Settings);
+pub(crate) struct AppSettings(gio::Settings);
 
-impl Default for PaperPlaneSettings {
+impl Default for AppSettings {
     fn default() -> Self {
         Self(gio::Settings::new(config::APP_ID))
     }
 }
 
-impl Deref for PaperPlaneSettings {
+impl Deref for AppSettings {
     type Target = gio::Settings;
 
     fn deref(&self) -> &Self::Target {
@@ -367,12 +367,12 @@ pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {
     }
 }
 
-/// Returns the Paper Plane data directory (e.g. /home/bob/.local/share/paper-plane).
+/// Returns the application data directory (e.g. ~/.local/share/telegram-adwaita).
 pub(crate) fn data_dir() -> &'static PathBuf {
     &APPLICATION_OPTS.get().unwrap().data_dir
 }
 
-/// Returns the Paper Plane temp directory (e.g. /tmp/paper-plane2-0).
+/// Returns the application temp directory (e.g. /tmp/telegram-adwaita).
 pub(crate) fn temp_dir() -> Option<&'static PathBuf> {
     TEMP_DIR.get()
 }

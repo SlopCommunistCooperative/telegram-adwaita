@@ -15,6 +15,7 @@ use gtk::CompositeTemplate;
 use crate::config;
 use crate::model;
 use crate::strings;
+use crate::texture_cache;
 use crate::types::ChatId;
 use crate::types::ClientId;
 use crate::ui;
@@ -27,7 +28,7 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/app/drey/paper-plane/ui/window.ui")]
     pub(crate) struct Window {
-        pub(super) settings: utils::PaperPlaneSettings,
+        pub(super) settings: utils::AppSettings,
         pub(super) notifier: OnceCell<Rc<Notifier>>,
         #[template_child]
         pub(super) client_manager_view: TemplateChild<ui::ClientManagerView>,
@@ -274,6 +275,7 @@ impl Notifier {
 }
 
 const NOTIFICATION_EXCERPT_MAX_CHARS: usize = 200;
+const NOTIFICATION_AVATAR_MAX_SIZE: u32 = 160;
 
 /// Extracts the first non-empty paragraph of a message, truncated cleanly at a
 /// word boundary to `NOTIFICATION_EXCERPT_MAX_CHARS`.
@@ -398,15 +400,32 @@ fn handle_notification_group(
     };
 
     let avatar_file = &avatar.0;
+    let file_id = avatar_file.id;
     if avatar_file.local.is_downloading_completed && !avatar_file.local.path.is_empty() {
-        if let Ok(texture) = gdk::Texture::from_filename(&avatar_file.local.path) {
+        if let Some(texture) = texture_cache::get_cached_file(file_id, NOTIFICATION_AVATAR_MAX_SIZE)
+        {
             notification.set_icon(&texture);
+            notifier.show(&id, &notification);
+        } else {
+            notifier.show(&id, &notification);
+
+            let path = avatar_file.local.path.clone();
+            let notifier = Rc::clone(notifier);
+            utils::spawn(async move {
+                if let Some(texture) =
+                    texture_cache::load_file_texture(file_id, path.clone(), NOTIFICATION_AVATAR_MAX_SIZE)
+                        .await
+                {
+                    notification.set_icon(&texture);
+                    notifier.update(&id, &notification);
+                } else {
+                    log::warn!("Failed to load notification avatar texture {path}");
+                }
+            });
         }
-        notifier.show(&id, &notification);
     } else {
         notifier.show(&id, &notification);
 
-        let file_id = avatar_file.id;
         let notifier = Rc::clone(notifier);
         utils::spawn(clone!(
             #[weak]
@@ -414,17 +433,20 @@ fn handle_notification_group(
             async move {
                 match session.download_file(file_id).await {
                     Ok(file) if !file.local.path.is_empty() => {
-                        match gdk::Texture::from_filename(&file.local.path) {
-                            Ok(texture) => {
-                                notification.set_icon(&texture);
-                                notifier.update(&id, &notification);
-                            }
-                            Err(e) => {
-                                log::warn!(
-                                    "Failed to load notification avatar texture {}: {e:?}",
-                                    file.local.path
-                                );
-                            }
+                        if let Some(texture) = texture_cache::load_file_texture(
+                            file.id,
+                            file.local.path.clone(),
+                            NOTIFICATION_AVATAR_MAX_SIZE,
+                        )
+                        .await
+                        {
+                            notification.set_icon(&texture);
+                            notifier.update(&id, &notification);
+                        } else {
+                            log::warn!(
+                                "Failed to load notification avatar texture {}",
+                                file.local.path
+                            );
                         }
                     }
                     Ok(_) => {}
