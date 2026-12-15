@@ -201,6 +201,7 @@ mod imp {
         pub(super) has_more_newer: Cell<bool>,
         pub(super) updating_scale: Cell<bool>,
         pub(super) arrows_hidden_by_swipe: Cell<bool>,
+        pub(super) has_active_video: Cell<bool>,
         pub(super) media_file: RefCell<Option<crate::ui::PlayerStream>>,
         pub(super) current_local_path: RefCell<Option<String>>,
 
@@ -248,6 +249,9 @@ mod imp {
 
         fn dispose(&self) {
             self.obj().clear_media();
+            if let Some(media) = self.media_file.take() {
+                media.unload();
+            }
         }
     }
 
@@ -311,6 +315,9 @@ impl MediaViewer {
     }
 
     pub(crate) fn pause_media(&self) {
+        if !self.imp().has_active_video.get() {
+            return;
+        }
         let media = self.imp().media_file.borrow().clone();
         if let Some(media) = media {
             media.pause();
@@ -318,7 +325,8 @@ impl MediaViewer {
     }
 
     fn clear_media(&self) {
-        if let Some(media) = self.imp().media_file.take() {
+        self.imp().has_active_video.set(false);
+        if let Some(media) = self.imp().media_file.borrow().as_ref() {
             media.unload();
         }
     }
@@ -512,7 +520,7 @@ impl MediaViewer {
             self,
             move |scale| {
                 let imp = obj.imp();
-                if imp.updating_scale.get() {
+                if imp.updating_scale.get() || !imp.has_active_video.get() {
                     return;
                 }
                 let media = imp.media_file.borrow().clone();
@@ -680,7 +688,7 @@ impl MediaViewer {
                         glib::Propagation::Stop
                     }
                     gdk::Key::space => {
-                        if obj.imp().media_file.borrow().is_some() {
+                        if obj.imp().has_active_video.get() {
                             obj.toggle_video_play_pause();
                             return glib::Propagation::Stop;
                         }
@@ -1101,17 +1109,13 @@ impl MediaViewer {
         ));
     }
 
-    fn attach_video(&self, path: &str, is_animation: bool) {
+    fn ensure_player_stream(&self) -> crate::ui::PlayerStream {
         let imp = self.imp();
-        if let Some(sp) = imp.spinner.borrow().as_ref() {
-            sp.set_visible(false);
+        if let Some(media) = imp.media_file.borrow().as_ref() {
+            return media.clone();
         }
-        self.mark_file_ready(path.to_string());
 
         let media = crate::ui::PlayerStream::new();
-        media.set_loop(is_animation);
-        media.set_muted(is_animation);
-        media.load(path);
 
         media.connect_playing_notify(clone!(
             #[weak(rename_to = obj)]
@@ -1145,7 +1149,9 @@ impl MediaViewer {
             #[weak(rename_to = obj)]
             self,
             move |media| {
-                obj.update_video_progress(media);
+                if obj.imp().has_active_video.get() {
+                    obj.update_video_progress(media);
+                }
             }
         ));
 
@@ -1153,14 +1159,32 @@ impl MediaViewer {
             #[weak(rename_to = obj)]
             self,
             move |media| {
-                obj.update_video_progress(media);
+                if obj.imp().has_active_video.get() {
+                    obj.update_video_progress(media);
+                }
             }
         ));
+
+        imp.media_file.replace(Some(media.clone()));
+        media
+    }
+
+    fn attach_video(&self, path: &str, is_animation: bool) {
+        let imp = self.imp();
+        if let Some(sp) = imp.spinner.borrow().as_ref() {
+            sp.set_visible(false);
+        }
+        self.mark_file_ready(path.to_string());
+
+        let media = self.ensure_player_stream();
+        media.set_loop(is_animation);
+        media.set_muted(is_animation);
+        media.load(path);
+        imp.has_active_video.set(true);
 
         if let Some(pic) = imp.picture.borrow().as_ref() {
             pic.set_paintable(Some(&media));
         }
-        imp.media_file.replace(Some(media.clone()));
         self.update_video_progress(&media);
 
         if !is_animation || crate::application::autoplay_animations() {
@@ -1204,6 +1228,9 @@ impl MediaViewer {
     }
 
     fn toggle_video_play_pause(&self) {
+        if !self.imp().has_active_video.get() {
+            return;
+        }
         let media = self.imp().media_file.borrow().clone();
         if let Some(media) = media {
             if media.is_playing() {
@@ -1215,6 +1242,9 @@ impl MediaViewer {
     }
 
     fn toggle_video_mute(&self) {
+        if !self.imp().has_active_video.get() {
+            return;
+        }
         let media = self.imp().media_file.borrow().clone();
         if let Some(media) = media {
             media.set_muted(!media.is_muted());

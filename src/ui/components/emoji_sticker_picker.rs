@@ -63,7 +63,6 @@ mod imp {
         pub(super) emoji_load_gen: Cell<u64>,
         pub(super) emoji_search_gen: Cell<u64>,
         pub(super) emoji_search_timer: RefCell<Option<glib::SourceId>>,
-        pub(super) custom_emoji_icons: RefCell<Vec<glib::WeakRef<CustomEmojiIcon>>>,
 
         // Stickers tab (virtualized GtkGridView — only ~20 visible cells exist at once)
         pub(super) sticker_search_entry: RefCell<Option<gtk::SearchEntry>>,
@@ -235,16 +234,6 @@ impl EmojiStickerPicker {
             }
         }
         imp.sticker_widgets.replace(live_stickers);
-
-        let icons = imp.custom_emoji_icons.borrow().clone();
-        let mut live_icons = Vec::with_capacity(icons.len());
-        for weak in icons {
-            if let Some(icon) = weak.upgrade() {
-                icon.pause_animation();
-                live_icons.push(weak);
-            }
-        }
-        imp.custom_emoji_icons.replace(live_icons);
 
         self.clear_active_gif_preview();
     }
@@ -1932,18 +1921,6 @@ fn create_section_label(text: &str) -> gtk::Label {
         .xalign(0.0)
         .css_classes(["heading"])
         .margin_start(4)
-        .build()
-}
-
-fn create_sticker_flowbox() -> gtk::FlowBox {
-    gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .homogeneous(true)
-        .max_children_per_line(4)
-        .min_children_per_line(4)
-        .row_spacing(4)
-        .column_spacing(4)
-        .valign(gtk::Align::Start)
         .build()
 }
 

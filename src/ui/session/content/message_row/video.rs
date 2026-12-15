@@ -67,6 +67,7 @@ mod imp {
         pub(super) holds_media_slot: Cell<bool>,
         pub(super) local_path: RefCell<Option<String>>,
         pub(super) fallback_texture: RefCell<Option<gdk::Texture>>,
+        pub(super) media_loaded: Cell<bool>,
         pub(super) media_file: RefCell<Option<ui::PlayerStream>>,
         pub(super) map_timer: RefCell<Option<glib::SourceId>>,
         pub(super) play_button: RefCell<Option<gtk::Button>>,
@@ -201,6 +202,9 @@ mod imp {
 
         fn dispose(&self) {
             self.obj().clear_media();
+            if let Some(media) = self.media_file.take() {
+                media.unload();
+            }
             if let (Some(message), Some(handler_id)) =
                 (self.message.upgrade(), self.handler_id.take())
             {
@@ -241,6 +245,7 @@ impl ui::MessageBaseExt for MessageVideo {
         let old_message = imp.message.upgrade();
         if old_message.as_ref() == Some(message) {
             if imp.is_animation.get()
+                && imp.media_loaded.get()
                 && self.is_mapped()
                 && crate::application::autoplay_animations()
             {
@@ -279,16 +284,18 @@ impl MessageVideo {
         if self.imp().is_animation.get() || !self.is_mapped() {
             self.teardown_media_and_restore_thumb();
         } else {
-            let media = self.imp().media_file.borrow().clone();
-            if let Some(media) = media {
-                media.pause();
+            if self.imp().media_loaded.get() {
+                let media = self.imp().media_file.borrow().clone();
+                if let Some(media) = media {
+                    media.pause();
+                }
             }
             self.update_overlay_controls();
         }
     }
 
     fn teardown_media_and_restore_thumb(&self) {
-        let had_media = self.imp().media_file.borrow().is_some();
+        let had_media = self.imp().media_loaded.get();
         self.clear_media();
         if had_media {
             let fallback = self.imp().fallback_texture.borrow().clone();
@@ -309,18 +316,20 @@ impl MessageVideo {
     fn on_activate_play(&self) {
         let imp = self.imp();
 
-        let media = imp.media_file.borrow().clone();
-        if let Some(media) = media {
-            if media.is_playing() {
-                media.pause();
-            } else {
-                if !imp.is_animation.get() {
-                    media.set_muted(false);
+        if imp.media_loaded.get() {
+            let media = imp.media_file.borrow().clone();
+            if let Some(media) = media {
+                if media.is_playing() {
+                    media.pause();
+                } else {
+                    if !imp.is_animation.get() {
+                        media.set_muted(false);
+                    }
+                    media.play();
                 }
-                media.play();
+                self.update_overlay_controls();
+                return;
             }
-            self.update_overlay_controls();
-            return;
         }
 
         if imp.is_downloading.get() {
@@ -365,7 +374,7 @@ impl MessageVideo {
         {
             return;
         }
-        if imp.media_file.borrow().is_some() || imp.is_downloading.get() {
+        if imp.media_loaded.get() || imp.is_downloading.get() {
             return;
         }
 
@@ -404,7 +413,7 @@ impl MessageVideo {
         if !imp.is_animation.get()
             || !self.is_mapped()
             || !crate::application::autoplay_animations()
-            || imp.media_file.borrow().is_some()
+            || imp.media_loaded.get()
             || imp.map_timer.borrow().is_some()
         {
             return;
@@ -434,8 +443,10 @@ impl MessageVideo {
         if let Some(id) = imp.map_timer.take() {
             id.remove();
         }
-        if let Some(media) = imp.media_file.take() {
-            media.unload();
+        if imp.media_loaded.replace(false) {
+            if let Some(media) = imp.media_file.borrow().as_ref() {
+                media.unload();
+            }
         }
         if imp.holds_media_slot.replace(false) {
             release_feed_media_slot();
@@ -521,7 +532,7 @@ impl MessageVideo {
 
         if file_id != 0
             && imp.displayed_file_id.get() == file_id
-            && imp.media_file.borrow().is_some()
+            && imp.media_loaded.get()
         {
             if is_animation && self.is_mapped() && crate::application::autoplay_animations() {
                 let media = imp.media_file.borrow().clone();
@@ -615,7 +626,7 @@ impl MessageVideo {
                         let imp = obj.imp();
                         if imp.thumb_generation.get() == thumb_gen {
                             imp.fallback_texture.replace(Some(tex.clone()));
-                            if imp.media_file.borrow().is_none() {
+                            if !imp.media_loaded.get() {
                                 imp.picture.set_paintable(Some(&tex));
                             }
                         }
@@ -643,7 +654,7 @@ impl MessageVideo {
                             let imp = obj.imp();
                             if imp.thumb_generation.get() == thumb_gen {
                                 imp.fallback_texture.replace(Some(tex.clone()));
-                                if imp.media_file.borrow().is_none() {
+                                if !imp.media_loaded.get() {
                                     imp.picture.set_paintable(Some(&tex));
                                 }
                             }
@@ -684,6 +695,52 @@ impl MessageVideo {
         }
     }
 
+    fn ensure_player_stream(&self) -> ui::PlayerStream {
+        let imp = self.imp();
+        if let Some(media) = imp.media_file.borrow().as_ref() {
+            return media.clone();
+        }
+
+        let media = ui::PlayerStream::new();
+
+        media.connect_playing_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                if obj.imp().media_loaded.get() {
+                    obj.update_overlay_controls();
+                }
+            }
+        ));
+
+        media.connect_ended_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let imp = obj.imp();
+                if imp.media_loaded.get() && media.is_ended() && !imp.is_animation.get() {
+                    obj.update_idle_badge();
+                    obj.update_overlay_controls();
+                }
+            }
+        ));
+
+        media.connect_timestamp_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let imp = obj.imp();
+                if imp.media_loaded.get() && !imp.is_animation.get() && media.is_playing() {
+                    let time = (media.duration() - media.timestamp()) / 1_000_000;
+                    obj.update_remaining_time(time);
+                }
+            }
+        ));
+
+        imp.media_file.replace(Some(media.clone()));
+        media
+    }
+
     fn load_video(&self, path: &str, autoplay: bool) {
         let imp = self.imp();
         let is_animation = imp.is_animation.get();
@@ -696,45 +753,13 @@ impl MessageVideo {
             imp.holds_media_slot.set(true);
         }
 
-        let media = ui::PlayerStream::new();
+        let media = self.ensure_player_stream();
         media.set_muted(is_animation);
         media.set_loop(is_animation);
         media.load(path);
-
-        media.connect_playing_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |_| {
-                obj.update_overlay_controls();
-            }
-        ));
-
-        media.connect_ended_notify(clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |media| {
-                if media.is_ended() && !obj.imp().is_animation.get() {
-                    obj.update_idle_badge();
-                    obj.update_overlay_controls();
-                }
-            }
-        ));
-
-        if !is_animation {
-            media.connect_timestamp_notify(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                move |media| {
-                    if media.is_playing() {
-                        let time = (media.duration() - media.timestamp()) / 1_000_000;
-                        obj.update_remaining_time(time);
-                    }
-                }
-            ));
-        }
+        imp.media_loaded.set(true);
 
         imp.picture.set_paintable(Some(&media));
-        imp.media_file.replace(Some(media.clone()));
 
         if autoplay && self.is_mapped() {
             media.play();
@@ -747,12 +772,13 @@ impl MessageVideo {
     fn update_overlay_controls(&self) {
         let imp = self.imp();
         let is_downloading = imp.is_downloading.get();
-        let is_playing = imp
-            .media_file
-            .borrow()
-            .as_ref()
-            .map(|m| m.is_playing())
-            .unwrap_or(false);
+        let is_playing = imp.media_loaded.get()
+            && imp
+                .media_file
+                .borrow()
+                .as_ref()
+                .map(|m| m.is_playing())
+                .unwrap_or(false);
 
         if let Some(spinner) = imp.loading_spinner.borrow().as_ref() {
             spinner.set_visible(is_downloading);

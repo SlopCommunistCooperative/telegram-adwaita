@@ -36,8 +36,9 @@ const FIRST_FRAME_CACHE_MAX_BYTES: usize = 12 * 1024 * 1024;
 const ANIM_FRAME_CACHE_MAX_BYTES: usize = 36 * 1024 * 1024;
 
 /// Maximum size of a single animated intermediate frame eligible for the shared
-/// frame LRU (512 KiB = ~360x360 RGBA8). Frame 0 is always cached regardless.
-const MAX_CACHED_ANIM_FRAME_BYTES: usize = 512 * 1024;
+/// frame LRU (2 MiB, covering 512x512 HiDPI RGBA8 frames). Frame 0 is always
+/// cached regardless.
+const MAX_CACHED_ANIM_FRAME_BYTES: usize = 2 * 1024 * 1024;
 
 /// Number of dedicated background rasterization worker threads.
 const RENDER_WORKER_COUNT: usize = 2;
@@ -308,9 +309,21 @@ fn render_with_renderer(
         .map_err(|e| TgsError::Render(e.to_string()))?;
 
     // `ChannelOrder::Rgba` writes `0xAABBGGRR` words -> `[R, G, B, A]` in little-endian bytes.
-    let mut rgba = Vec::with_capacity(pixel_count * 4);
-    for &px in &scratch[..pixel_count] {
-        rgba.extend_from_slice(&px.to_le_bytes());
+    let byte_len = pixel_count * 4;
+    let mut rgba = Vec::with_capacity(byte_len);
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `scratch` has at least `pixel_count` initialized `u32` words
+        // (resized above), `u32` has no padding, and `u8` has alignment 1.
+        let src =
+            unsafe { std::slice::from_raw_parts(scratch.as_ptr() as *const u8, byte_len) };
+        rgba.extend_from_slice(src);
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for &px in &scratch[..pixel_count] {
+            rgba.extend_from_slice(&px.to_le_bytes());
+        }
     }
 
     Ok(TgsFramePixels {

@@ -285,6 +285,7 @@ enum WorkerMessage {
 enum WorkerCommand {
     Pause,
     Resume,
+    Stop,
 }
 
 fn run_worker(
@@ -345,18 +346,20 @@ fn run_worker(
             // thread is left through the `return`s when the widget is
             // gone and the sender was dropped.
             match commands.try_recv() {
-                Ok(WorkerCommand::Pause) => {
-                    while let Ok(command) = commands.recv() {
-                        if matches!(command, WorkerCommand::Resume) {
+                Ok(WorkerCommand::Pause) => loop {
+                    match commands.recv() {
+                        Ok(WorkerCommand::Resume) => {
                             // The timing of the animation is relative,
                             // so it just continues where it left off.
                             previous_timestamp = None;
                             previous_presented = None;
                             break;
                         }
+                        Ok(WorkerCommand::Stop) | Err(_) => return,
+                        Ok(WorkerCommand::Pause) => {}
                     }
-                }
-                Err(mpsc::TryRecvError::Disconnected) => return,
+                },
+                Ok(WorkerCommand::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
                 _ => {}
             }
 
@@ -411,7 +414,22 @@ fn run_worker(
                     presented + Duration::from_millis(frame.timestamp.saturating_sub(timestamp));
                 let now = Instant::now();
                 if due > now {
-                    std::thread::sleep(due - now);
+                    match commands.recv_timeout(due - now) {
+                        Ok(WorkerCommand::Stop)
+                        | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Ok(WorkerCommand::Pause) => loop {
+                            match commands.recv() {
+                                Ok(WorkerCommand::Resume) => {
+                                    previous_timestamp = None;
+                                    previous_presented = None;
+                                    break;
+                                }
+                                Ok(WorkerCommand::Stop) | Err(_) => return,
+                                Ok(WorkerCommand::Pause) => {}
+                            }
+                        },
+                        Ok(WorkerCommand::Resume) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
                 }
             }
             previous_timestamp = Some(frame.timestamp);
@@ -455,6 +473,8 @@ mod imp {
         pub(super) is_playing: Cell<bool>,
         pub(super) picture: OnceLock<gtk::Picture>,
         pub(super) commands: RefCell<Option<mpsc::Sender<WorkerCommand>>>,
+        pub(super) worker: RefCell<Option<std::thread::JoinHandle<()>>>,
+        pub(super) generation: Cell<u64>,
         pub(super) failed: Cell<bool>,
     }
 
@@ -481,8 +501,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            // Terminates the worker thread, if there is one.
-            self.commands.replace(None);
+            self.obj().stop_worker();
         }
     }
 
@@ -538,8 +557,19 @@ impl WebmAnimation {
             return;
         }
 
-        self.imp().commands.replace(None);
+        self.stop_worker();
         self.start();
+    }
+
+    fn stop_worker(&self) {
+        let imp = self.imp();
+        imp.generation.set(imp.generation.get().wrapping_add(1));
+        if let Some(commands) = imp.commands.take() {
+            let _ = commands.send(WorkerCommand::Stop);
+        }
+        if let Some(handle) = imp.worker.take() {
+            let _ = handle.join();
+        }
     }
 
     /// Connects to the `error` signal, which is emitted when the
@@ -558,6 +588,8 @@ impl WebmAnimation {
 
     fn start(&self) {
         let imp = self.imp();
+        let gen = imp.generation.get().wrapping_add(1);
+        imp.generation.set(gen);
 
         let (commands, command_receiver) = mpsc::channel();
         imp.commands.replace(Some(commands));
@@ -566,10 +598,12 @@ impl WebmAnimation {
         let path = PathBuf::from(self.path());
         let looped = self.looped();
 
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("webm-animation".to_owned())
             .spawn(move || run_worker(path, looped, command_receiver, sender))
             .expect("failed to spawn a WebM animation thread");
+        imp.worker.replace(Some(handle));
+        self.set_is_playing(true);
 
         let obj = self.downgrade();
         glib::spawn_future_local(async move {
@@ -577,6 +611,9 @@ impl WebmAnimation {
                 let Some(obj) = obj.upgrade() else {
                     break;
                 };
+                if obj.imp().generation.get() != gen {
+                    break;
+                }
 
                 match message {
                     WorkerMessage::Frame {

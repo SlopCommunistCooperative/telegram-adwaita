@@ -50,6 +50,7 @@ mod imp {
         /// Single pre-composited (gradient + doodle pattern) texture cached for the current widget size.
         pub(super) baked_texture: RefCell<Option<gdk::Texture>>,
         pub(super) last_size: Cell<(i32, i32)>,
+        pub(super) rebake_timer: RefCell<Option<glib::SourceId>>,
         pub(super) pattern: OnceCell<gdk::Texture>,
         pub(super) dark: Cell<bool>,
         pub(super) colors: RefCell<[[f32; 3]; 4]>,
@@ -96,6 +97,10 @@ mod imp {
                             &settings.string("chat-background-style"),
                         ));
                         imp.baked_texture.take();
+                        imp.last_size.set((0, 0));
+                        if let Some(id) = imp.rebake_timer.take() {
+                            id.remove();
+                        }
                         obj.queue_draw();
                     }
                 ),
@@ -134,6 +139,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(id) = self.rebake_timer.take() {
+                id.remove();
+            }
             let style_manager = adw::StyleManager::default();
             if let Some(id) = self.dark_notify_id.take() {
                 style_manager.disconnect(id);
@@ -175,11 +183,17 @@ mod imp {
                 return;
             }
 
-            let size_changed = self.last_size.replace((width, height)) != (width, height);
+            let size_changed = self.last_size.get() != (width, height);
 
-            if size_changed || self.baked_texture.borrow().is_none() {
+            if self.baked_texture.borrow().is_none() {
+                if let Some(id) = self.rebake_timer.take() {
+                    id.remove();
+                }
                 let baked = self.bake_background_texture(&bounds);
                 self.baked_texture.replace(baked);
+                self.last_size.set((width, height));
+            } else if size_changed {
+                self.schedule_rebake();
             }
 
             if let Some(texture) = self.baked_texture.borrow().as_ref() {
@@ -197,6 +211,46 @@ mod imp {
     impl BinImpl for Background {}
 
     impl Background {
+        fn schedule_rebake(&self) {
+            if let Some(id) = self.rebake_timer.take() {
+                id.remove();
+            }
+
+            let obj = self.obj();
+            let source_id = glib::timeout_add_local_once(
+                std::time::Duration::from_millis(120),
+                clone!(
+                    #[weak]
+                    obj,
+                    move || {
+                        let imp = obj.imp();
+                        imp.rebake_timer.take();
+                        if obj.has_css_class("fallback")
+                            || imp.style.get() != BackgroundStyle::Default
+                        {
+                            return;
+                        }
+                        let width = obj.width();
+                        let height = obj.height();
+                        if width <= 0 || height <= 0 {
+                            return;
+                        }
+                        if imp.last_size.get() == (width, height)
+                            && imp.baked_texture.borrow().is_some()
+                        {
+                            return;
+                        }
+                        let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+                        let baked = imp.bake_background_texture(&bounds);
+                        imp.baked_texture.replace(baked);
+                        imp.last_size.set((width, height));
+                        obj.queue_draw();
+                    }
+                ),
+            );
+            self.rebake_timer.replace(Some(source_id));
+        }
+
         fn ensure_gradient_texture(&self) -> Option<gdk::Texture> {
             if let Some(tex) = self.gradient_texture.borrow().as_ref() {
                 return Some(tex.clone());
@@ -284,6 +338,10 @@ impl Background {
         imp.colors.replace(colors);
         imp.gradient_texture.take();
         imp.baked_texture.take();
+        imp.last_size.set((0, 0));
+        if let Some(id) = imp.rebake_timer.take() {
+            id.remove();
+        }
         self.queue_draw();
     }
 
