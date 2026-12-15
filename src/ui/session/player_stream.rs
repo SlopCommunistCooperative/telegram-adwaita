@@ -151,11 +151,23 @@ fn make_video_sink() -> Option<(gst::Element, gdk::Paintable)> {
     let has_gl = paintable
         .property::<Option<gdk::GLContext>>("gl-context")
         .is_some();
-    let element = if has_gl {
-        gst::ElementFactory::make("glsinkbin")
+    let gl_bin = if has_gl {
+        match gst::ElementFactory::make("glsinkbin")
             .property("sink", &sink)
             .build()
-            .ok()?
+        {
+            Ok(bin) => Some(bin),
+            Err(err) => {
+                log::warn!("glsinkbin unavailable ({err}), falling back to videoconvert");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let element = if let Some(bin) = gl_bin {
+        bin
     } else {
         let bin = gst::Bin::new();
         let convert = gst::ElementFactory::make("videoconvert").build().ok()?;

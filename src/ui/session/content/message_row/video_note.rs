@@ -11,13 +11,12 @@ use gtk::glib;
 use gtk::graphene;
 use gtk::gsk;
 
+use crate::model;
 use crate::services::media_playback;
 use crate::services::media_playback::MediaKind;
 use crate::services::media_playback::MediaPlaybackService;
 use crate::services::media_playback::MediaTrack;
-use crate::model;
 use crate::strings;
-use crate::services::texture_cache;
 use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;
@@ -81,11 +80,9 @@ mod imp {
 
     #[derive(Debug, Default)]
     pub(crate) struct MessageVideoNote {
-        pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) scope: super::cell_scope::CellScope,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) displayed_file_id: Cell<i32>,
-        pub(super) media_generation: Cell<u64>,
-        pub(super) thumb_generation: Cell<u64>,
         pub(super) is_downloading: Cell<bool>,
         pub(super) is_muted: Cell<bool>,
         pub(super) media_loaded: Cell<bool>,
@@ -188,10 +185,7 @@ impl ui::MessageBaseExt for MessageVideoNote {
             return;
         }
 
-        if let (Some(old_message), Some(handler_id)) = (old_message, imp.handler_id.take()) {
-            old_message.disconnect(handler_id);
-        }
-
+        imp.scope.unbind();
         imp.message.set(Some(message));
         if let Some(indicators) = imp.indicators.borrow().as_ref() {
             indicators.set_message(message.upcast_ref());
@@ -204,7 +198,7 @@ impl ui::MessageBaseExt for MessageVideoNote {
                 obj.update_content(message);
             }
         ));
-        imp.handler_id.replace(Some(handler_id));
+        imp.scope.track_signal(message, handler_id);
 
         self.update_content(message);
         self.notify("message");
@@ -216,8 +210,13 @@ impl MessageVideoNote {
     pub(crate) fn unbind(&self) {
         self.pause_media();
         let imp = self.imp();
-        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
-            old.disconnect(handler_id);
+        imp.scope.unbind();
+        imp.is_downloading.set(false);
+        imp.displayed_file_id.set(0);
+        imp.local_path.replace(None);
+        imp.thumb_paintable.replace(None);
+        if let Some(pic) = imp.picture.borrow().as_ref() {
+            pic.set_paintable(gdk::Paintable::NONE);
         }
         imp.message.set(None);
         if let Some(indicators) = imp.indicators.borrow().as_ref() {
@@ -427,8 +426,7 @@ impl MessageVideoNote {
         imp.displayed_file_id.set(file_id);
         imp.is_downloading.set(false);
         imp.local_path.replace(ready_path);
-        imp.media_generation
-            .set(imp.media_generation.get().wrapping_add(1));
+        imp.scope.bump_generation();
 
         self.load_thumbnail_preview(
             data.video_note.minithumbnail,
@@ -444,117 +442,33 @@ impl MessageVideoNote {
         thumbnail: Option<tdlib::types::Thumbnail>,
         session: &model::ClientStateSession,
     ) {
-        let imp = self.imp();
-        let thumb_gen = imp.thumb_generation.get().wrapping_add(1);
-        imp.thumb_generation.set(thumb_gen);
-
-        if let Some(ref thumb) = thumbnail {
-            let is_img = matches!(
-                thumb.format,
-                tdlib::enums::ThumbnailFormat::Jpeg
-                    | tdlib::enums::ThumbnailFormat::Png
-                    | tdlib::enums::ThumbnailFormat::Webp
-            );
-            if is_img {
-                if let Some(tex) =
-                    texture_cache::get_cached_file(thumb.file.id, VIDEO_NOTE_THUMB_SIZE)
-                {
-                    let paintable: gdk::Paintable = tex.upcast();
-                    imp.thumb_paintable.replace(Some(paintable.clone()));
-                    if !imp.media_loaded.get() {
+        super::cell_scope::load_thumbnail_preview(
+            &self.imp().scope,
+            minithumbnail,
+            thumbnail,
+            VIDEO_NOTE_THUMB_SIZE,
+            session,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |tex, _| {
+                    let imp = obj.imp();
+                    let paintable = tex.map(|t| t.upcast::<gdk::Paintable>());
+                    imp.thumb_paintable.replace(paintable.clone());
+                    let showing_prepared_media = imp.media_loaded.get()
+                        && imp
+                            .media_file
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|m| m.is_prepared() && m.error().is_none());
+                    if !showing_prepared_media {
                         if let Some(pic) = imp.picture.borrow().as_ref() {
-                            pic.set_paintable(Some(&paintable));
+                            pic.set_paintable(paintable.as_ref());
                         }
                     }
-                    return;
                 }
-            }
-        }
-
-        let minithumb = minithumbnail
-            .as_ref()
-            .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
-        let mini_paintable = minithumb.map(|t| t.upcast::<gdk::Paintable>());
-        imp.thumb_paintable.replace(mini_paintable.clone());
-        if !imp.media_loaded.get() {
-            if let Some(pic) = imp.picture.borrow().as_ref() {
-                pic.set_paintable(mini_paintable.as_ref());
-            }
-        }
-
-        let Some(thumb) = thumbnail else {
-            return;
-        };
-        let is_img = matches!(
-            thumb.format,
-            tdlib::enums::ThumbnailFormat::Jpeg
-                | tdlib::enums::ThumbnailFormat::Png
-                | tdlib::enums::ThumbnailFormat::Webp
+            ),
         );
-        if !is_img || thumb.file.id == 0 {
-            return;
-        }
-
-        let thumb_file_id = thumb.file.id;
-        if thumb.file.local.is_downloading_completed && !thumb.file.local.path.is_empty() {
-            let path = thumb.file.local.path;
-            utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                async move {
-                    if let Some(tex) = texture_cache::load_file_texture(
-                        thumb_file_id,
-                        path,
-                        VIDEO_NOTE_THUMB_SIZE,
-                    )
-                    .await
-                    {
-                        let imp = obj.imp();
-                        if imp.thumb_generation.get() == thumb_gen {
-                            let paintable: gdk::Paintable = tex.upcast();
-                            imp.thumb_paintable.replace(Some(paintable.clone()));
-                            if !imp.media_loaded.get() {
-                                if let Some(pic) = imp.picture.borrow().as_ref() {
-                                    pic.set_paintable(Some(&paintable));
-                                }
-                            }
-                        }
-                    }
-                }
-            ));
-        } else {
-            utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                #[weak]
-                session,
-                async move {
-                    if let Ok(file) = session.download_file(thumb_file_id).await {
-                        if obj.imp().thumb_generation.get() != thumb_gen {
-                            return;
-                        }
-                        if let Some(tex) = texture_cache::load_file_texture(
-                            thumb_file_id,
-                            file.local.path,
-                            VIDEO_NOTE_THUMB_SIZE,
-                        )
-                        .await
-                        {
-                            let imp = obj.imp();
-                            if imp.thumb_generation.get() == thumb_gen {
-                                let paintable: gdk::Paintable = tex.upcast();
-                                imp.thumb_paintable.replace(Some(paintable.clone()));
-                                if !imp.media_loaded.get() {
-                                    if let Some(pic) = imp.picture.borrow().as_ref() {
-                                        pic.set_paintable(Some(&paintable));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            ));
-        }
     }
 
     fn toggle_play_pause(&self) {
@@ -601,7 +515,7 @@ impl MessageVideoNote {
         }
 
         let session = message.chat_().session_();
-        let gen = imp.media_generation.get();
+        let gen = imp.scope.generation();
         imp.is_downloading.set(true);
         self.update_controls_state();
 
@@ -614,7 +528,7 @@ impl MessageVideoNote {
                 match session.download_file(file_id).await {
                     Ok(file) => {
                         let imp = obj.imp();
-                        if imp.media_generation.get() == gen {
+                        if imp.scope.is_current(gen) {
                             imp.is_downloading.set(false);
                             imp.local_path.replace(Some(file.local.path.clone()));
                             obj.load_and_play(&file.local.path);
@@ -623,7 +537,7 @@ impl MessageVideoNote {
                     Err(e) => {
                         log::warn!("Failed to download video note: {e:?}");
                         let imp = obj.imp();
-                        if imp.media_generation.get() == gen {
+                        if imp.scope.is_current(gen) {
                             imp.is_downloading.set(false);
                             obj.update_controls_state();
                         }
@@ -640,6 +554,20 @@ impl MessageVideoNote {
         }
 
         let media = ui::PlayerStream::new();
+
+        media.connect_prepared_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let imp = obj.imp();
+                if imp.media_loaded.get() && media.is_prepared() && media.error().is_none() {
+                    if let Some(pic) = imp.picture.borrow().as_ref() {
+                        pic.set_paintable(Some(media));
+                    }
+                    obj.update_controls_state();
+                }
+            }
+        ));
 
         media.connect_playing_notify(clone!(
             #[weak(rename_to = obj)]
@@ -685,12 +613,8 @@ impl MessageVideoNote {
             move |media| {
                 if let Some(err) = media.error() {
                     log::warn!("Video note playback error: {err}");
-                    let imp = obj.imp();
-                    if imp.media_loaded.get() {
-                        if let Some((chat_id, message_id)) = imp.active_ids.take() {
-                            MediaPlaybackService::global()
-                                .notify_external_stopped(chat_id, message_id);
-                        }
+                    if obj.imp().media_loaded.get() {
+                        obj.clear_media();
                         obj.update_controls_state();
                     }
                 }
@@ -710,10 +634,12 @@ impl MessageVideoNote {
         media.set_muted(imp.is_muted.get());
         imp.media_loaded.set(true);
 
-        if let Some(pic) = imp.picture.borrow().as_ref() {
-            pic.set_paintable(Some(&media));
-        }
         media.play_path(std::path::Path::new(path));
+        if media.is_prepared() && media.error().is_none() {
+            if let Some(pic) = imp.picture.borrow().as_ref() {
+                pic.set_paintable(Some(&media));
+            }
+        }
         self.update_controls_state();
     }
 

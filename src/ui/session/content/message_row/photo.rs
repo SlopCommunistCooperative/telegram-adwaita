@@ -1,8 +1,8 @@
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use glib::clone;
+use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -22,11 +22,10 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/photo.ui")]
     pub(crate) struct MessagePhoto {
-        pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) scope: super::cell_scope::CellScope,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) displayed_file_id: Cell<i32>,
         pub(super) displayed_max_size: Cell<u32>,
-        pub(super) load_generation: Cell<u64>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -104,11 +103,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let (Some(message), Some(handler_id)) =
-                (self.message.upgrade(), self.handler_id.take())
-            {
-                message.disconnect(handler_id);
-            }
+            self.obj().unbind();
         }
     }
 
@@ -133,10 +128,7 @@ impl ui::MessageBaseExt for MessagePhoto {
             return;
         }
 
-        if let (Some(old_message), Some(handler_id)) = (old_message, imp.handler_id.take()) {
-            old_message.disconnect(handler_id);
-        }
-
+        imp.scope.unbind();
         imp.message.set(Some(message));
         imp.message_bubble.update_from_message(message, true);
         self.update_caption(message);
@@ -149,7 +141,7 @@ impl ui::MessageBaseExt for MessagePhoto {
                 obj.update_photo(message);
             }
         ));
-        imp.handler_id.replace(Some(handler_id));
+        imp.scope.track_signal(message, handler_id);
         self.update_photo(message);
 
         self.notify("message");
@@ -160,10 +152,11 @@ impl MessagePhoto {
     /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
     pub(crate) fn unbind(&self) {
         let imp = self.imp();
-        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
-            old.disconnect(handler_id);
-        }
+        imp.scope.unbind();
+        imp.displayed_file_id.set(0);
+        imp.displayed_max_size.set(0);
         imp.message.set(None);
+        imp.picture.set_paintable(gdk::Paintable::NONE);
         imp.message_bubble.unbind();
     }
 
@@ -218,16 +211,14 @@ impl MessagePhoto {
             if let Some(texture) = texture_cache::get_cached_file(file_id, max_size) {
                 imp.displayed_file_id.set(file_id);
                 imp.displayed_max_size.set(max_size);
-                imp.load_generation
-                    .set(imp.load_generation.get().wrapping_add(1));
+                imp.scope.bump_generation();
                 imp.picture.set_paintable(Some(&texture));
                 return;
             }
 
             imp.displayed_file_id.set(file_id);
             imp.displayed_max_size.set(max_size);
-            let gen = imp.load_generation.get().wrapping_add(1);
-            imp.load_generation.set(gen);
+            let gen = imp.scope.bump_generation();
 
             // Show cached minithumbnail while full preview decodes or downloads
             let minithumb = data
@@ -265,7 +256,7 @@ impl MessagePhoto {
     ) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                if self.imp().load_generation.get() == gen {
+                if self.imp().scope.is_current(gen) {
                     self.load_photo(file_id, file.local.path, max_size, gen);
                 }
             }
@@ -283,7 +274,7 @@ impl MessagePhoto {
                 if let Some(texture) =
                     texture_cache::load_file_texture(file_id, path, max_size).await
                 {
-                    if obj.imp().load_generation.get() == gen {
+                    if obj.imp().scope.is_current(gen) {
                         obj.imp().picture.set_paintable(Some(&texture));
                     }
                 }

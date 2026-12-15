@@ -54,7 +54,7 @@ mod imp {
             let obj = self.obj();
 
             match pspec.name() {
-                "chat" => obj.chat().to_value(),
+                "chat" => obj.try_chat().to_value(),
                 _ => unimplemented!(),
             }
         }
@@ -153,17 +153,20 @@ impl ChatHistoryModel {
             return Err(ChatHistoryError::AlreadyLoading);
         }
 
+        let Some(chat) = self.try_chat() else {
+            return Ok(false);
+        };
+
         let oldest_message_id = oldest_message_id_in(&imp.list.borrow()).unwrap_or_default();
 
         imp.is_loading.set(true);
 
         let result = match imp.topic_id.get() {
             Some(topic_id) => {
-                self.chat()
-                    .get_forum_topic_history(topic_id, oldest_message_id, limit)
+                chat.get_forum_topic_history(topic_id, oldest_message_id, limit)
                     .await
             }
-            None => self.chat().get_chat_history(oldest_message_id, limit).await,
+            None => chat.get_chat_history(oldest_message_id, limit).await,
         };
 
         imp.is_loading.set(false);
@@ -176,6 +179,147 @@ impl ChatHistoryModel {
 
         self.append(messages);
         Ok(true)
+    }
+
+    /// Loads a history window centered around `target_message_id`, replacing the
+    /// currently loaded list when jumping further back than nearby pages.
+    ///
+    /// Returns `Ok(true)` if `target_message_id` is present in the model afterwards.
+    pub(crate) async fn load_around_message(
+        &self,
+        target_message_id: i64,
+    ) -> Result<bool, ChatHistoryError> {
+        if self.find_position_by_message_id(target_message_id).is_some() {
+            return Ok(true);
+        }
+
+        let imp = self.imp();
+        if imp.is_loading.get() {
+            return Err(ChatHistoryError::AlreadyLoading);
+        }
+
+        let Some(chat) = self.try_chat() else {
+            return Ok(false);
+        };
+        let Some(session) = chat.session() else {
+            return Ok(false);
+        };
+        let client_id = session.client_().id();
+        let topic_id = imp.topic_id.get();
+
+        imp.is_loading.set(true);
+
+        let result = match topic_id {
+            Some(tid) => {
+                tdlib::functions::get_forum_topic_history(
+                    chat.id(),
+                    tid,
+                    target_message_id,
+                    -25,
+                    50,
+                    client_id,
+                )
+                .await
+            }
+            None => {
+                tdlib::functions::get_chat_history(
+                    chat.id(),
+                    target_message_id,
+                    -25,
+                    50,
+                    false,
+                    client_id,
+                )
+                .await
+            }
+        };
+
+        let mut messages: Vec<model::Message> = match result {
+            Ok(tdlib::enums::Messages::Messages(data)) => data
+                .messages
+                .into_iter()
+                .flatten()
+                .map(|m| {
+                    crate::services::file_verifier::verify_message_content(client_id, &m.content);
+                    chat.upsert_td_message(m)
+                })
+                .collect(),
+            Err(e) => {
+                imp.is_loading.set(false);
+                return Err(ChatHistoryError::Tdlib(e));
+            }
+        };
+
+        if !messages.iter().any(|m| m.id() == target_message_id) || messages.len() <= 1 {
+            let older_res = match topic_id {
+                Some(tid) => {
+                    tdlib::functions::get_forum_topic_history(
+                        chat.id(),
+                        tid,
+                        target_message_id,
+                        0,
+                        40,
+                        client_id,
+                    )
+                    .await
+                }
+                None => {
+                    tdlib::functions::get_chat_history(
+                        chat.id(),
+                        target_message_id,
+                        0,
+                        40,
+                        false,
+                        client_id,
+                    )
+                    .await
+                }
+            };
+            if let Ok(tdlib::enums::Messages::Messages(data)) = older_res {
+                for m in data.messages.into_iter().flatten() {
+                    if !messages.iter().any(|existing| existing.id() == m.id) {
+                        crate::services::file_verifier::verify_message_content(
+                            client_id,
+                            &m.content,
+                        );
+                        messages.push(chat.upsert_td_message(m));
+                    }
+                }
+            }
+        }
+
+        if !messages.iter().any(|m| m.id() == target_message_id) {
+            if let Ok(msg) = chat.fetch_message(target_message_id).await {
+                if topic_id.is_none() || msg.forum_topic_id() == topic_id {
+                    messages.push(msg);
+                }
+            }
+        }
+
+        imp.is_loading.set(false);
+
+        if messages.is_empty() {
+            return Ok(false);
+        }
+
+        messages.sort_by_key(|m| std::cmp::Reverse(m.id()));
+        messages.dedup_by_key(|m| m.id());
+
+        self.replace_with(messages);
+        Ok(self.find_position_by_message_id(target_message_id).is_some())
+    }
+
+    fn replace_with(&self, messages: Vec<model::Message>) {
+        let old_len = {
+            let mut list = self.imp().list.borrow_mut();
+            let old_len = list.len() as u32;
+            list.clear();
+            old_len
+        };
+        if old_len > 0 {
+            self.emit_change(Some((0, old_len, 0)));
+        }
+        self.append(messages);
     }
 
     fn emit_change(&self, change: Option<(u32, u32, u32)>) {
@@ -224,8 +368,8 @@ impl ChatHistoryModel {
         self.emit_change(change);
     }
 
-    pub(crate) fn chat(&self) -> model::Chat {
-        self.imp().chat.upgrade().unwrap()
+    pub(crate) fn try_chat(&self) -> Option<model::Chat> {
+        self.imp().chat.upgrade()
     }
 }
 

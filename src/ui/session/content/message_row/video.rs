@@ -13,7 +13,6 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
-use crate::services::texture_cache;
 use crate::ui;
 use crate::ui::session::content::media_viewer::MediaViewer;
 use crate::ui::MessageBaseExt;
@@ -55,12 +54,10 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/video.ui")]
     pub(crate) struct MessageVideo {
-        pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) scope: super::cell_scope::CellScope,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) is_animation: Cell<bool>,
         pub(super) displayed_file_id: Cell<i32>,
-        pub(super) media_generation: Cell<u64>,
-        pub(super) thumb_generation: Cell<u64>,
         pub(super) is_downloading: Cell<bool>,
         pub(super) duration_secs: Cell<i64>,
         pub(super) file_size: Cell<i64>,
@@ -69,7 +66,6 @@ mod imp {
         pub(super) fallback_texture: RefCell<Option<gdk::Texture>>,
         pub(super) media_loaded: Cell<bool>,
         pub(super) media_file: RefCell<Option<ui::PlayerStream>>,
-        pub(super) map_timer: RefCell<Option<glib::SourceId>>,
         pub(super) play_button: RefCell<Option<gtk::Button>>,
         pub(super) viewer_button: RefCell<Option<gtk::Button>>,
         pub(super) loading_spinner: RefCell<Option<adw::Spinner>>,
@@ -252,10 +248,7 @@ impl ui::MessageBaseExt for MessageVideo {
             return;
         }
 
-        if let (Some(old_message), Some(handler_id)) = (old_message, imp.handler_id.take()) {
-            old_message.disconnect(handler_id);
-        }
-
+        imp.scope.unbind();
         imp.message.set(Some(message));
         imp.message_bubble.update_from_message(message, true);
 
@@ -266,7 +259,7 @@ impl ui::MessageBaseExt for MessageVideo {
                 obj.update_content(message);
             }
         ));
-        imp.handler_id.replace(Some(handler_id));
+        imp.scope.track_signal(message, handler_id);
 
         self.update_content(message);
 
@@ -278,14 +271,8 @@ impl MessageVideo {
     /// Disconnects signal handlers, invalidates pending loads, releases active streams, and clears `WeakRef`s when pooled/unbound.
     pub(crate) fn unbind(&self) {
         let imp = self.imp();
-        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
-            old.disconnect(handler_id);
-        }
+        imp.scope.unbind();
         imp.message.set(None);
-        imp.media_generation
-            .set(imp.media_generation.get().wrapping_add(1));
-        imp.thumb_generation
-            .set(imp.thumb_generation.get().wrapping_add(1));
         imp.is_downloading.set(false);
         imp.displayed_file_id.set(0);
         imp.local_path.replace(None);
@@ -367,7 +354,7 @@ impl MessageVideo {
         }
 
         let session = message.chat_().session_();
-        let gen = imp.media_generation.get();
+        let gen = imp.scope.generation();
         imp.is_downloading.set(true);
         self.update_overlay_controls();
 
@@ -409,7 +396,7 @@ impl MessageVideo {
         }
 
         let session = message.chat_().session_();
-        let gen = imp.media_generation.get();
+        let gen = imp.scope.generation();
         imp.is_downloading.set(true);
         self.update_overlay_controls();
 
@@ -430,19 +417,19 @@ impl MessageVideo {
             || !self.is_mapped()
             || !crate::application::autoplay_animations()
             || imp.media_loaded.get()
-            || imp.map_timer.borrow().is_some()
+            || imp.scope.has_timer("map")
         {
             return;
         }
-        let gen = imp.media_generation.get();
-        let source_id = glib::timeout_add_local_once(
+        let gen = imp.scope.generation();
+        imp.scope.schedule_once(
+            "map",
             std::time::Duration::from_millis(220),
             clone!(
                 #[weak(rename_to = obj)]
                 self,
                 move || {
-                    obj.imp().map_timer.take();
-                    if obj.imp().media_generation.get() == gen
+                    if obj.imp().scope.is_current(gen)
                         && obj.is_mapped()
                         && crate::application::autoplay_animations()
                     {
@@ -451,14 +438,11 @@ impl MessageVideo {
                 }
             ),
         );
-        imp.map_timer.replace(Some(source_id));
     }
 
     fn clear_media(&self) {
         let imp = self.imp();
-        if let Some(id) = imp.map_timer.take() {
-            id.remove();
-        }
+        imp.scope.clear_timer("map");
         if imp.media_loaded.replace(false) {
             if let Some(media) = imp.media_file.borrow().as_ref() {
                 media.unload();
@@ -564,8 +548,7 @@ impl MessageVideo {
         imp.displayed_file_id.set(file_id);
         imp.is_downloading.set(false);
         imp.local_path.replace(ready_local_path.clone());
-        let media_gen = imp.media_generation.get().wrapping_add(1);
-        imp.media_generation.set(media_gen);
+        imp.scope.bump_generation();
 
         // Always load lightweight thumbnail/minithumbnail preview first — never auto-decode
         // or auto-play full videos across the feed.
@@ -584,101 +567,30 @@ impl MessageVideo {
         thumbnail: Option<tdlib::types::Thumbnail>,
         session: &model::ClientStateSession,
     ) {
-        let imp = self.imp();
-        let thumb_gen = imp.thumb_generation.get().wrapping_add(1);
-        imp.thumb_generation.set(thumb_gen);
-
-        if let Some(ref thumb) = thumbnail {
-            let is_image_thumb = matches!(
-                thumb.format,
-                tdlib::enums::ThumbnailFormat::Jpeg
-                    | tdlib::enums::ThumbnailFormat::Png
-                    | tdlib::enums::ThumbnailFormat::Webp
-            );
-            if is_image_thumb {
-                if let Some(tex) =
-                    texture_cache::get_cached_file(thumb.file.id, VIDEO_THUMB_MAX_SIZE)
-                {
-                    imp.fallback_texture.replace(Some(tex.clone()));
-                    imp.picture.set_paintable(Some(&tex));
-                    return;
+        super::cell_scope::load_thumbnail_preview(
+            &self.imp().scope,
+            minithumbnail,
+            thumbnail,
+            VIDEO_THUMB_MAX_SIZE,
+            session,
+            clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |tex, _| {
+                    let imp = obj.imp();
+                    imp.fallback_texture.replace(tex.clone());
+                    let showing_prepared_media = imp.media_loaded.get()
+                        && imp
+                            .media_file
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|m| m.is_prepared() && m.error().is_none());
+                    if !showing_prepared_media {
+                        imp.picture.set_paintable(tex.as_ref());
+                    }
                 }
-            }
-        }
-
-        let minithumb = minithumbnail
-            .as_ref()
-            .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
-        imp.fallback_texture.replace(minithumb.clone());
-        imp.picture.set_paintable(minithumb.as_ref());
-
-        let Some(thumb) = thumbnail else {
-            return;
-        };
-        let is_image_thumb = matches!(
-            thumb.format,
-            tdlib::enums::ThumbnailFormat::Jpeg
-                | tdlib::enums::ThumbnailFormat::Png
-                | tdlib::enums::ThumbnailFormat::Webp
+            ),
         );
-        if !is_image_thumb || thumb.file.id == 0 {
-            return;
-        }
-
-        let thumb_file_id = thumb.file.id;
-        if thumb.file.local.is_downloading_completed && !thumb.file.local.path.is_empty() {
-            let path = thumb.file.local.path;
-            utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                async move {
-                    if let Some(tex) = texture_cache::load_file_texture(
-                        thumb_file_id,
-                        path,
-                        VIDEO_THUMB_MAX_SIZE,
-                    )
-                    .await
-                    {
-                        let imp = obj.imp();
-                        if imp.thumb_generation.get() == thumb_gen {
-                            imp.fallback_texture.replace(Some(tex.clone()));
-                            if !imp.media_loaded.get() {
-                                imp.picture.set_paintable(Some(&tex));
-                            }
-                        }
-                    }
-                }
-            ));
-        } else {
-            utils::spawn(clone!(
-                #[weak(rename_to = obj)]
-                self,
-                #[weak]
-                session,
-                async move {
-                    if let Ok(file) = session.download_file(thumb_file_id).await {
-                        if obj.imp().thumb_generation.get() != thumb_gen {
-                            return;
-                        }
-                        if let Some(tex) = texture_cache::load_file_texture(
-                            thumb_file_id,
-                            file.local.path,
-                            VIDEO_THUMB_MAX_SIZE,
-                        )
-                        .await
-                        {
-                            let imp = obj.imp();
-                            if imp.thumb_generation.get() == thumb_gen {
-                                imp.fallback_texture.replace(Some(tex.clone()));
-                                if !imp.media_loaded.get() {
-                                    imp.picture.set_paintable(Some(&tex));
-                                }
-                            }
-                        }
-                    }
-                }
-            ));
-        }
     }
 
     async fn download_video(
@@ -691,7 +603,7 @@ impl MessageVideo {
         match session.download_file(file_id).await {
             Ok(file) => {
                 let imp = self.imp();
-                if imp.media_generation.get() == gen {
+                if imp.scope.is_current(gen) {
                     imp.is_downloading.set(false);
                     imp.local_path.replace(Some(file.local.path.clone()));
                     let should_play = play_when_ready
@@ -703,7 +615,7 @@ impl MessageVideo {
             Err(e) => {
                 log::warn!("Failed to download a video: {e:?}");
                 let imp = self.imp();
-                if imp.media_generation.get() == gen {
+                if imp.scope.is_current(gen) {
                     imp.is_downloading.set(false);
                     self.update_overlay_controls();
                 }
@@ -718,6 +630,35 @@ impl MessageVideo {
         }
 
         let media = ui::PlayerStream::new();
+
+        media.connect_prepared_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                let imp = obj.imp();
+                if imp.media_loaded.get() && media.is_prepared() && media.error().is_none() {
+                    imp.picture.set_paintable(Some(media));
+                    obj.update_overlay_controls();
+                }
+            }
+        ));
+
+        media.connect_error_notify(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |media| {
+                if let Some(err) = media.error() {
+                    log::warn!("Video playback error: {err}");
+                    let imp = obj.imp();
+                    if imp.media_loaded.get() {
+                        obj.clear_media();
+                        let fallback = imp.fallback_texture.borrow().clone();
+                        imp.picture.set_paintable(fallback.as_ref());
+                        obj.update_overlay_controls();
+                    }
+                }
+            }
+        ));
 
         media.connect_playing_notify(clone!(
             #[weak(rename_to = obj)]
@@ -775,7 +716,9 @@ impl MessageVideo {
         media.load(path);
         imp.media_loaded.set(true);
 
-        imp.picture.set_paintable(Some(&media));
+        if media.is_prepared() && media.error().is_none() {
+            imp.picture.set_paintable(Some(&media));
+        }
 
         if autoplay && self.is_mapped() {
             media.play();

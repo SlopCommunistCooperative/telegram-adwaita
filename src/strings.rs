@@ -517,6 +517,19 @@ pub(crate) fn message_content(message: &model::Message) -> String {
         ),
         MessageGameScore(data) => message_game_score(data, &chat, &sender),
         MessageContactRegistered => message_contact_registered(&sender),
+        MessageVideoChatScheduled(data) => {
+            message_video_chat_scheduled(data.start_date, &chat, &sender)
+        }
+        MessageVideoChatStarted(_) => message_video_chat_started(&chat, &sender),
+        MessageVideoChatEnded(data) => message_video_chat_ended(data.duration, &chat, &sender),
+        MessageInviteVideoChatParticipants(data) => {
+            let invited_users = data
+                .user_ids
+                .iter()
+                .map(|id| chat.session_().user(*id))
+                .collect::<Vec<_>>();
+            message_invite_video_chat_participants(&sender, &invited_users)
+        }
         MessageVenue(data) => gettext_f("Location, {venue}", &[("venue", &data.venue.title)]),
         _ => gettext("Unsupported Message"),
     })
@@ -871,4 +884,119 @@ fn message_pin_message(id: MessageId, chat: &model::Chat, sender: &model::Messag
 fn message_contact_registered(sender: &model::MessageSender) -> String {
     let sender = message_sender(sender, true);
     gettext_f("{sender} joined Telegram", &[("sender", &sender)])
+}
+
+fn message_video_chat_scheduled(
+    start_date: i32,
+    chat: &model::Chat,
+    sender: &model::MessageSender,
+) -> String {
+    let formatted_date = glib::DateTime::from_unix_local(start_date as i64)
+        .and_then(|dt| dt.format("%x %X"))
+        .map(String::from)
+        .ok();
+    let is_channel = matches!(
+        chat.chat_type(),
+        model::ChatType::Supergroup(supergroup) if supergroup.is_channel()
+    );
+
+    match (is_channel, formatted_date) {
+        (true, Some(date)) => gettext_f("Livestream scheduled for {date}", &[("date", &date)]),
+        (true, None) => gettext("Livestream scheduled"),
+        (false, Some(date)) => {
+            let sender = message_sender(sender, true);
+            gettext_f(
+                "{sender} scheduled a video chat for {date}",
+                &[("sender", &sender), ("date", &date)],
+            )
+        }
+        (false, None) => {
+            let sender = message_sender(sender, true);
+            gettext_f("{sender} scheduled a video chat", &[("sender", &sender)])
+        }
+    }
+}
+
+fn message_video_chat_started(chat: &model::Chat, sender: &model::MessageSender) -> String {
+    match chat.chat_type() {
+        model::ChatType::Supergroup(supergroup) if supergroup.is_channel() => {
+            gettext("Livestream started")
+        }
+        _ => {
+            let sender = message_sender(sender, true);
+            gettext_f("{sender} started a video chat", &[("sender", &sender)])
+        }
+    }
+}
+
+fn message_video_chat_ended(
+    duration: i32,
+    chat: &model::Chat,
+    sender: &model::MessageSender,
+) -> String {
+    let is_channel = matches!(
+        chat.chat_type(),
+        model::ChatType::Supergroup(supergroup) if supergroup.is_channel()
+    );
+
+    if duration > 0 {
+        let dur = utils::human_friendly_duration(duration);
+        if is_channel {
+            gettext_f("Livestream ended ({duration})", &[("duration", &dur)])
+        } else {
+            let sender = message_sender(sender, true);
+            gettext_f(
+                "{sender} ended the video chat ({duration})",
+                &[("sender", &sender), ("duration", &dur)],
+            )
+        }
+    } else if is_channel {
+        gettext("Livestream ended")
+    } else {
+        let sender = message_sender(sender, true);
+        gettext_f("{sender} ended the video chat", &[("sender", &sender)])
+    }
+}
+
+fn message_invite_video_chat_participants(
+    sender: &model::MessageSender,
+    invited_users: &[model::User],
+) -> String {
+    let sender_string = message_sender(sender, true);
+    match invited_users {
+        [] => gettext_f(
+            "{sender} invited participants to the video chat",
+            &[("sender", &sender_string)],
+        ),
+        [single] => {
+            let user = user_display_name(single, true);
+            gettext_f(
+                "{sender} invited {user} to the video chat",
+                &[("sender", &sender_string), ("user", &user)],
+            )
+        }
+        [first, second] => {
+            let first_user = user_display_name(first, true);
+            let second_user = user_display_name(second, true);
+            gettext_f(
+                "{sender} invited {first_user} and {second_user} to the video chat",
+                &[
+                    ("sender", &sender_string),
+                    ("first_user", &first_user),
+                    ("second_user", &second_user),
+                ],
+            )
+        }
+        many => {
+            let users = many
+                .iter()
+                .map(|u| user_display_name(u, true))
+                .collect::<Vec<_>>()
+                .join(", ");
+            gettext_f(
+                "{sender} invited {users} to the video chat",
+                &[("sender", &sender_string), ("users", &users)],
+            )
+        }
+    }
 }

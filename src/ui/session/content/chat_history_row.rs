@@ -153,27 +153,36 @@ impl ChatHistoryRow {
                     model::ChatHistoryItemType::Message(message) => {
                         use tdlib::enums::MessageContent::*;
 
-                        match message.content().0 {
-                            MessageExpiredPhoto
-                            | MessageExpiredVideo
-                            | MessageCall(_)
-                            | MessageBasicGroupChatCreate(_)
-                            | MessageSupergroupChatCreate(_)
-                            | MessageChatChangeTitle(_)
-                            | MessageChatChangePhoto(_) // TODO: Show photo thumbnail
-                            | MessageChatDeletePhoto
-                            | MessageChatAddMembers(_)
-                            | MessageChatJoinByLink
-                            | MessageChatJoinByRequest
-                            | MessageChatDeleteMember(_)
-                            | MessagePinMessage(_)
-                            | MessageScreenshotTaken
-                            | MessageGameScore(_)
-                            | MessageContactRegistered => {
-                                self.get_or_create_event_row()
-                                    .set_label(&strings::message_content(message));
-                            }
-                            _ => self.update_or_create_message_row(message.to_owned().upcast()),
+                        let is_event = message.with_content(|content| {
+                            matches!(
+                                content,
+                                MessageExpiredPhoto
+                                    | MessageExpiredVideo
+                                    | MessageCall(_)
+                                    | MessageBasicGroupChatCreate(_)
+                                    | MessageSupergroupChatCreate(_)
+                                    | MessageChatChangeTitle(_)
+                                    | MessageChatChangePhoto(_) // TODO: Show photo thumbnail
+                                    | MessageChatDeletePhoto
+                                    | MessageChatAddMembers(_)
+                                    | MessageChatJoinByLink
+                                    | MessageChatJoinByRequest
+                                    | MessageChatDeleteMember(_)
+                                    | MessagePinMessage(_)
+                                    | MessageScreenshotTaken
+                                    | MessageGameScore(_)
+                                    | MessageContactRegistered
+                                    | MessageVideoChatScheduled(_)
+                                    | MessageVideoChatStarted(_)
+                                    | MessageVideoChatEnded(_)
+                                    | MessageInviteVideoChatParticipants(_)
+                            )
+                        });
+                        if is_event {
+                            self.get_or_create_event_row()
+                                .set_label(&strings::message_content(message));
+                        } else {
+                            self.update_or_create_message_row(message.to_owned().upcast());
                         }
                     }
                     model::ChatHistoryItemType::Album(messages) => {

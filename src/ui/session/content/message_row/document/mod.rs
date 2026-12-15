@@ -2,7 +2,6 @@ mod file_status;
 mod status_indicator;
 
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use file_status::FileStatus;
@@ -16,10 +15,8 @@ use gtk::CompositeTemplate;
 
 pub(crate) use self::status_indicator::StatusIndicator;
 use crate::model;
-use crate::services::texture_cache;
 use crate::ui;
 use crate::ui::MessageBaseExt;
-use crate::utils;
 
 const DOCUMENT_THUMB_MAX_SIZE: u32 = 160;
 
@@ -29,13 +26,9 @@ mod imp {
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/document/mod.ui")]
     pub(crate) struct MessageDocument {
-        pub(super) bindings: RefCell<Vec<gtk::ExpressionWatch>>,
-        pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
-        pub(super) status_handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        pub(super) scope: super::super::cell_scope::CellScope,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) active_file_id: Cell<i32>,
-        pub(super) download_generation: Cell<u64>,
-        pub(super) thumb_generation: Cell<u64>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -119,28 +112,14 @@ impl ui::MessageBaseExt for MessageDocument {
             return;
         }
 
-        if let (Some(old), Some(handler_id)) = (old_message, imp.handler_id.take()) {
-            old.disconnect(handler_id);
-        }
-        if let Some(handler_id) = imp.status_handler_id.take() {
-            imp.click.disconnect(handler_id);
-        }
-        imp.download_generation
-            .set(imp.download_generation.get().wrapping_add(1));
-
-        let mut bindings = imp.bindings.borrow_mut();
-
-        while let Some(binding) = bindings.pop() {
-            binding.unwatch();
-        }
-
+        imp.scope.unbind();
         imp.message_bubble.update_from_message(message, false);
 
         let handler_id =
             message.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |message| {
                 obj.update_document(message);
             }));
-        imp.handler_id.replace(Some(handler_id));
+        imp.scope.track_signal(message, handler_id);
         self.update_document(message);
 
         imp.message.set(Some(message));
@@ -152,21 +131,8 @@ impl MessageDocument {
     /// Disconnects signal handlers, watches, and clears `WeakRef`s when pooled/unbound.
     pub(crate) fn unbind(&self) {
         let imp = self.imp();
-        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
-            old.disconnect(handler_id);
-        }
-        if let Some(handler_id) = imp.status_handler_id.take() {
-            imp.click.disconnect(handler_id);
-        }
-        imp.download_generation
-            .set(imp.download_generation.get().wrapping_add(1));
-        imp.thumb_generation
-            .set(imp.thumb_generation.get().wrapping_add(1));
+        imp.scope.unbind();
         imp.active_file_id.set(0);
-        let mut bindings = imp.bindings.borrow_mut();
-        while let Some(binding) = bindings.pop() {
-            binding.unwatch();
-        }
         imp.message.set(None);
         imp.message_bubble.unbind();
     }
@@ -181,8 +147,7 @@ impl MessageDocument {
 
             let file_id = data.document.document.id;
             if imp.active_file_id.replace(file_id) != file_id {
-                imp.download_generation
-                    .set(imp.download_generation.get().wrapping_add(1));
+                imp.scope.bump_generation();
             }
 
             let session = message.chat_().session_();
@@ -219,12 +184,10 @@ impl MessageDocument {
 
         imp.status_indicator.set_visible(true);
         imp.status_indicator.set_status(status);
-        let gen = imp.download_generation.get();
+        let gen = imp.scope.generation();
         let handler_id = match status {
             FileStatus::Uploading(_) => {
-                if let Some(handler_id) = imp.status_handler_id.take() {
-                    click.disconnect(handler_id);
-                }
+                imp.scope.clear_signal("status_click");
                 return;
             }
             FileStatus::Downloading(_) => click.connect_released(clone!(
@@ -238,14 +201,14 @@ impl MessageDocument {
                 // Download file
                 click.connect_released(clone!(#[weak(rename_to = obj)] self, #[weak] session, move |click, _, _, _| {
                     let imp = obj.imp();
-                    if imp.download_generation.get() != gen || imp.active_file_id.get() != file_id {
+                    if !imp.scope.is_current(gen) || imp.active_file_id.get() != file_id {
                         return;
                     }
                     // TODO: Fix bug mentioned here
                     // https://github.com/paper-plane-developers/paper-plane/pull/372#discussion_r968841370
                     session.download_file_with_updates(file_id, clone!(#[weak] obj, #[weak] session, move |file| {
                         let imp = obj.imp();
-                        if imp.download_generation.get() != gen
+                        if !imp.scope.is_current(gen)
                             || imp.active_file_id.get() != file_id
                             || file.id != file_id
                         {
@@ -258,9 +221,7 @@ impl MessageDocument {
                     let handler_id = click.connect_released(clone!(#[weak] session, move |_, _, _, _| {
                         session.cancel_download_file(file_id);
                     }));
-                    if let Some(handler_id) = imp.status_handler_id.replace(Some(handler_id)) {
-                        click.disconnect(handler_id);
-                    }
+                    imp.scope.set_signal("status_click", click, handler_id);
                 }))
             }
             FileStatus::Downloaded => {
@@ -280,9 +241,7 @@ impl MessageDocument {
             }
         };
 
-        if let Some(handler_id) = imp.status_handler_id.replace(Some(handler_id)) {
-            click.disconnect(handler_id);
-        }
+        imp.scope.set_signal("status_click", click, handler_id);
     }
 
     fn update_size_label(&self, status: FileStatus, size: u64) {
@@ -304,82 +263,31 @@ impl MessageDocument {
     fn try_load_thumbnail(&self, message: &model::Message) {
         if let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 {
             let imp = self.imp();
-            let gen = imp.thumb_generation.get().wrapping_add(1);
-            imp.thumb_generation.set(gen);
 
-            if let Some(thumbnail) = data.document.thumbnail {
+            if data.document.thumbnail.is_some() {
                 imp.status_indicator.set_masked(false);
                 imp.file_thumbnail_picture.set_visible(true);
                 imp.file_box.add_css_class("with-thumbnail");
 
-                let file_id = thumbnail.file.id;
-                if let Some(texture) =
-                    texture_cache::get_cached_file(file_id, DOCUMENT_THUMB_MAX_SIZE)
-                {
-                    imp.file_thumbnail_picture.set_paintable(Some(&texture));
-                    return;
-                }
-
-                let minithumb = data
-                    .document
-                    .minithumbnail
-                    .as_ref()
-                    .and_then(|m| texture_cache::get_or_decode_minithumbnail(&m.data));
-                imp.file_thumbnail_picture.set_paintable(minithumb.as_ref());
-
-                if thumbnail.file.local.is_downloading_completed
-                    && !thumbnail.file.local.path.is_empty()
-                {
-                    let path = thumbnail.file.local.path;
-                    utils::spawn(clone!(
+                let session = message.chat_().session_();
+                super::super::cell_scope::load_thumbnail_preview(
+                    &imp.scope,
+                    data.document.minithumbnail,
+                    data.document.thumbnail,
+                    DOCUMENT_THUMB_MAX_SIZE,
+                    &session,
+                    clone!(
                         #[weak(rename_to = obj)]
                         self,
-                        async move {
-                            if let Some(texture) = texture_cache::load_file_texture(
-                                file_id,
-                                path,
-                                DOCUMENT_THUMB_MAX_SIZE,
-                            )
-                            .await
-                            {
-                                if obj.imp().thumb_generation.get() == gen {
-                                    obj.imp()
-                                        .file_thumbnail_picture
-                                        .set_paintable(Some(&texture));
-                                }
-                            }
+                        move |tex, _| {
+                            obj.imp()
+                                .file_thumbnail_picture
+                                .set_paintable(tex.as_ref());
                         }
-                    ));
-                } else {
-                    let session = message.chat_().session_();
-                    utils::spawn(clone!(
-                        #[weak(rename_to = obj)]
-                        self,
-                        #[weak]
-                        session,
-                        async move {
-                            if let Ok(file) = session.download_file(file_id).await {
-                                if obj.imp().thumb_generation.get() != gen {
-                                    return;
-                                }
-                                if let Some(texture) = texture_cache::load_file_texture(
-                                    file_id,
-                                    file.local.path,
-                                    DOCUMENT_THUMB_MAX_SIZE,
-                                )
-                                .await
-                                {
-                                    if obj.imp().thumb_generation.get() == gen {
-                                        obj.imp()
-                                            .file_thumbnail_picture
-                                            .set_paintable(Some(&texture));
-                                    }
-                                }
-                            }
-                        }
-                    ));
-                }
+                    ),
+                );
             } else {
+                imp.scope.bump_thumb_generation();
                 imp.status_indicator.set_masked(true);
                 imp.file_thumbnail_picture.set_visible(false);
                 imp.file_box.remove_css_class("with-thumbnail");

@@ -2,6 +2,7 @@ pub(crate) mod album;
 pub(crate) mod audio;
 mod base;
 mod bubble;
+mod cell_scope;
 mod document;
 mod edit_history;
 mod indicators;
@@ -80,6 +81,8 @@ mod imp {
         pub(super) content_pool: RefCell<HashMap<TypeId, gtk::Widget>>,
         /// Reusable avatar widget (toggled via visibility instead of destroyed/recreated)
         pub(super) avatar: RefCell<Option<ui::Avatar>>,
+        /// Scope guarding per-bind async work on this recycled row
+        pub(super) scope: super::cell_scope::CellScope,
     }
 
     #[glib::object_subclass]
@@ -162,6 +165,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().unbind();
             if let Some(avatar) = self.avatar.take() {
                 avatar.unparent();
             }
@@ -203,6 +207,7 @@ impl Row {
     pub(crate) fn unbind(&self) {
         self.pause_media();
         let imp = self.imp();
+        imp.scope.unbind();
         if let Some(content) = imp.content.borrow().as_ref() {
             unbind_content_widget(content);
         }
@@ -233,6 +238,7 @@ impl Row {
         }
 
         let target_id = message.id();
+        let gen = self.imp().scope.generation();
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
@@ -240,7 +246,9 @@ impl Row {
             message,
             async move {
                 message.fetch_properties().await;
-                if obj.primary_message().map(|m| m.id()) == Some(target_id) {
+                if obj.imp().scope.is_current(gen)
+                    && obj.primary_message().map(|m| m.id()) == Some(target_id)
+                {
                     obj.update_actions_from_cached();
                 }
             }
@@ -475,6 +483,8 @@ impl Row {
         if imp.message.borrow().as_ref() == Some(&message) {
             return;
         }
+
+        imp.scope.bump_generation();
 
         if let Some(primary) = primary_message_from_object(&message) {
             let show_avatar = if primary.is_outgoing() {
