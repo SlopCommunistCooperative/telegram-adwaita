@@ -9,7 +9,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/icon_map_marker.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/components/icon_map_marker.ui")]
     pub(crate) struct AvatarMapMarker {
         #[template_child]
         pub(super) icon: TemplateChild<gtk::Image>,

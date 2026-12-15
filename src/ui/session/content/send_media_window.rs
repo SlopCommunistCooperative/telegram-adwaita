@@ -60,7 +60,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/send_media_window.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/send_media_window.ui")]
     pub(crate) struct SendMediaWindow {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) path: OnceCell<String>,

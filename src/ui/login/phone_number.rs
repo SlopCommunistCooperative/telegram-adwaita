@@ -18,7 +18,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/login/phone_number.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/login/phone_number.ui")]
     #[properties(wrapper_type = super::PhoneNumber)]
     pub(crate) struct PhoneNumber {
         pub(super) abort_handle: RefCell<Option<future::AbortHandle>>,

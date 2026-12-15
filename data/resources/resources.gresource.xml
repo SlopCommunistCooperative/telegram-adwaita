@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
-  <gresource prefix="/app/drey/paper-plane/">
+  <gresource prefix="/io/github/mrcook1e/TelegramAdwaita/">
     <file preprocess="xml-stripblanks">icons/scalable/actions/arrow1-right-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/big-x-symbolic.svg</file>
     <file preprocess="xml-stripblanks">icons/scalable/actions/clear-symbolic.svg</file>

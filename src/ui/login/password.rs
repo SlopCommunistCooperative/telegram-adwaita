@@ -17,7 +17,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/login/password.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/login/password.ui")]
     #[properties(wrapper_type = super::Password)]
     pub(crate) struct Password {
         #[property(get, set)]

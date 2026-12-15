@@ -515,7 +515,7 @@ mod imp {
 
             let (command_sender, command_receiver) = mpsc::channel();
             let spawned = std::thread::Builder::new()
-                .name("paper-plane-player".into())
+                .name("telegram-adwaita-player".into())
                 .spawn(move || run_worker(pipeline, command_receiver, event_sender, loaded));
             if let Err(error) = spawned {
                 log::error!("Failed to start the playback thread: {error}");

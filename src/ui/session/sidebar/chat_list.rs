@@ -17,7 +17,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::ChatList)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_list.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/chat_list.ui")]
     pub(crate) struct ChatList {
         pub(super) marked_as_unread_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         #[property(get, set = Self::set_selected_chat, nullable, explicit_notify)]

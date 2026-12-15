@@ -9,7 +9,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, CompositeTemplate, Default)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/animated_bin.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/components/animated_bin.ui")]
     pub(crate) struct AnimatedBin {
         #[template_child]
         pub(super) stack: TemplateChild<gtk::Stack>,

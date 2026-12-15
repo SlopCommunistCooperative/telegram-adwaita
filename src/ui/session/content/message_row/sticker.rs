@@ -20,7 +20,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/sticker.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/sticker.ui")]
     pub(crate) struct MessageSticker {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) reply_widget: RefCell<Option<ui::MessageReply>>,

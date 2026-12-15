@@ -30,7 +30,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/search/mod.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/search/mod.ui")]
     pub(crate) struct Search {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) search_generation: Cell<u64>,

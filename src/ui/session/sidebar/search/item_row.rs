@@ -14,7 +14,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/search/item_row.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/search/item_row.ui")]
     pub(crate) struct ItemRow {
         /// A `Chat` or `User`
         pub(super) item: glib::WeakRef<glib::Object>,

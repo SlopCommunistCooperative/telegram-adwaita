@@ -26,7 +26,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/window.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/window.ui")]
     pub(crate) struct Window {
         pub(super) settings: utils::AppSettings,
         pub(super) notifier: OnceCell<Rc<Notifier>>,

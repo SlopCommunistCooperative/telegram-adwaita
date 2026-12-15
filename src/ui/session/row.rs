@@ -18,7 +18,7 @@ mod imp {
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
     #[properties(wrapper_type = super::Row)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/row.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/row.ui")]
     pub(crate) struct Row {
         #[property(get, set)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,

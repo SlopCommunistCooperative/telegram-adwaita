@@ -26,7 +26,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
-    #[template(resource = "/app/drey/paper-plane/ui/login/mod.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/login/mod.ui")]
     #[properties(wrapper_type = super::Login)]
     pub(crate) struct Login {
         #[property(get, set = Self::set_model, construct, explicit_notify)]

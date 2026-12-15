@@ -14,7 +14,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Switcher)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/switcher.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/switcher.ui")]
     pub(crate) struct Switcher {
         #[property(get, set, construct, nullable)]
         pub(super) client_manager: glib::WeakRef<model::ClientManager>,

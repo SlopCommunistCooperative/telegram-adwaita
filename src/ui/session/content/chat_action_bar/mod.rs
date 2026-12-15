@@ -64,7 +64,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/chat_action_bar.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/chat_action_bar.ui")]
     pub(crate) struct ChatActionBar {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) topic_id: RefCell<Option<tdlib::enums::MessageTopic>>,

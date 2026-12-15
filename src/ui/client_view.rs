@@ -15,7 +15,7 @@ mod imp {
 
     #[derive(Debug, Default, CompositeTemplate, Properties)]
     #[properties(wrapper_type = super::ClientView)]
-    #[template(resource = "/app/drey/paper-plane/ui/client_view.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/client_view.ui")]
     pub(crate) struct ClientView {
         #[property(get, set)]
         pub(super) model: glib::WeakRef<model::Client>,

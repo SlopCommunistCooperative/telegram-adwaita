@@ -41,7 +41,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Sidebar)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/mod.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/mod.ui")]
     pub(crate) struct Sidebar {
         #[property(get, set)]
         pub(super) compact: Cell<bool>,
@@ -213,7 +213,7 @@ impl Sidebar {
     pub(crate) fn row_menu(&self) -> &gtk::PopoverMenu {
         self.imp().row_menu.get_or_init(|| {
             let menu =
-                gtk::Builder::from_resource("/app/drey/paper-plane/ui/session/sidebar/row_menu.ui")
+                gtk::Builder::from_resource("/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/row_menu.ui")
                     .object::<gtk::PopoverMenu>("menu")
                     .unwrap();
 

@@ -161,7 +161,7 @@ impl Application {
     pub(crate) fn new() -> Self {
         glib::Object::builder()
             .property("application-id", config::APP_ID)
-            .property("resource-base-path", "/app/drey/paper-plane/")
+            .property("resource-base-path", "/io/github/mrcook1e/TelegramAdwaita/")
             .build()
     }
 

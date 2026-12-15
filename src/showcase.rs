@@ -35,7 +35,7 @@ pub(crate) fn run_capture_showcase(out_dir: &Path) -> anyhow::Result<()> {
     // Register the app's own CSS on the default display so every widget uses our real theme.
     if let Some(display) = gdk::Display::default() {
         let provider = gtk::CssProvider::new();
-        provider.load_from_resource("/app/drey/paper-plane/style.css");
+        provider.load_from_resource("/io/github/mrcook1e/TelegramAdwaita/style.css");
         gtk::style_context_add_provider_for_display(
             &display,
             &provider,

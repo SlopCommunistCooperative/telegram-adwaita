@@ -21,7 +21,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/row.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/row.ui")]
     pub(crate) struct Row {
         pub(super) item: glib::WeakRef<model::ChatListItem>,
         pub(super) item_signal_group: OnceCell<glib::SignalGroup>,

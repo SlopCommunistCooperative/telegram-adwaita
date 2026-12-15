@@ -70,7 +70,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/mod.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/mod.ui")]
     pub(crate) struct Row {
         /// A `model::Message` or `SponsoredMessage`
         pub(super) message: RefCell<Option<glib::Object>>,

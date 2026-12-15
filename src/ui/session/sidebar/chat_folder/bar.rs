@@ -15,7 +15,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Bar)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_folder/bar.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/chat_folder/bar.ui")]
     pub(crate) struct Bar {
         pub(super) popover_menu: OnceCell<gtk::PopoverMenu>,
         #[property(get, set)]
@@ -148,7 +148,7 @@ impl Bar {
             .popover_menu
             .get_or_init(|| {
                 gtk::Builder::from_resource(
-                    "/app/drey/paper-plane/ui/session/sidebar/chat_folder/row_menu.ui",
+                    "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/chat_folder/row_menu.ui",
                 )
                 .object::<gtk::PopoverMenu>("popover_menu")
                 .unwrap()

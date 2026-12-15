@@ -17,7 +17,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Icon)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_folder/icon.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/chat_folder/icon.ui")]
     pub(crate) struct Icon {
         pub(super) unread_label_width: Cell<i32>,
         pub(super) unread_label_height: Cell<i32>,

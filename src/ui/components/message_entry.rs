@@ -15,7 +15,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/message_entry.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/components/message_entry.ui")]
     pub(crate) struct MessageEntry {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) formatted_text: RefCell<Option<model::BoxedFormattedText>>,

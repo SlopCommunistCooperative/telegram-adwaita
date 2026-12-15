@@ -12,7 +12,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/components/avatar_with_selection.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/components/avatar_with_selection.ui")]
     pub(crate) struct AvatarWithSelection {
         #[template_child]
         pub(super) child_avatar: TemplateChild<ui::Avatar>,

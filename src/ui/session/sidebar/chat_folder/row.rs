@@ -19,7 +19,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Row)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/sidebar/chat_folder/row.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/sidebar/chat_folder/row.ui")]
     pub(crate) struct Row {
         #[property(get, set, construct_only)]
         pub(super) chat_folder_bar: OnceCell<ui::SidebarChatFolderBar>,

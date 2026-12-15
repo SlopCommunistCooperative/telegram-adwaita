@@ -14,7 +14,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/indicators.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/indicators.ui")]
     pub(crate) struct MessageIndicators {
         pub(super) message: glib::WeakRef<glib::Object>,
         pub(super) message_signal_group: OnceCell<glib::SignalGroup>,

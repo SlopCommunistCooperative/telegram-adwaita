@@ -73,7 +73,7 @@ mod imp {
 
             let obj = self.obj();
 
-            let pattern = gdk::Texture::from_resource("/app/drey/paper-plane/images/pattern.svg");
+            let pattern = gdk::Texture::from_resource("/io/github/mrcook1e/TelegramAdwaita/images/pattern.svg");
             let _ = self.pattern.set(pattern);
 
             BACKGROUND_INSTANCES.with(|instances| {

@@ -17,7 +17,7 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/content/message_row/text.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/content/message_row/text.ui")]
     pub(crate) struct MessageText {
         pub(super) content_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<glib::Object>,

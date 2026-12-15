@@ -13,7 +13,7 @@ mod imp {
 
     #[derive(Debug, Default, Properties, CompositeTemplate)]
     #[properties(wrapper_type = super::Row)]
-    #[template(resource = "/app/drey/paper-plane/ui/session/contacts_window/row.ui")]
+    #[template(resource = "/io/github/mrcook1e/TelegramAdwaita/ui/session/contacts_window/row.ui")]
     pub(crate) struct Row {
         #[property(get, set = Self::set_user, nullable)]
         pub(super) user: glib::WeakRef<model::User>,
