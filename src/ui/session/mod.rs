@@ -1,5 +1,6 @@
 mod contacts_window;
 mod content;
+pub(crate) mod player_stream;
 mod preferences;
 mod row;
 mod sidebar;
@@ -16,6 +17,7 @@ use gtk::CompositeTemplate;
 
 pub(crate) use self::contacts_window::ContactsWindow;
 pub(crate) use self::contacts_window::Row as ContactRow;
+pub(crate) use self::player_stream::PlayerStream;
 #[allow(unused_imports)]
 pub(crate) use self::content::web_app_bridge;
 pub(crate) use self::content::web_app_window;

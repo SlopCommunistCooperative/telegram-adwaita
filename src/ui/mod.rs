@@ -25,6 +25,7 @@ pub(crate) use self::components::MessageEntry;
 pub(crate) use self::components::PhoneNumberInput;
 pub(crate) use self::components::Snow;
 pub(crate) use self::components::Sticker;
+pub(crate) use self::components::WebmAnimation;
 pub(crate) use self::components::show_sticker_set_dialog;
 pub(crate) use self::login::Code as LoginCode;
 pub(crate) use self::login::Login;
@@ -81,6 +82,7 @@ pub(crate) use self::session::MessageVideo;
 pub(crate) use self::session::MessageVideoNote;
 pub(crate) use self::session::MessageVoiceNote;
 pub(crate) use self::session::PinnedMessageBar;
+pub(crate) use self::session::PlayerStream;
 pub(crate) use self::session::copy_message_link;
 pub(crate) use self::session::message_topic_from_id;
 pub(crate) use self::session::PreferencesDialog;
@@ -191,5 +193,7 @@ pub(crate) fn init() {
     SidebarSearchSectionType::static_type();
     Snow::static_type();
     Sticker::static_type();
+    WebmAnimation::static_type();
+    shumate::Map::static_type();
     Window::static_type();
 }

@@ -200,7 +200,7 @@ mod imp {
         pub(super) has_more_older: Cell<bool>,
         pub(super) has_more_newer: Cell<bool>,
         pub(super) updating_scale: Cell<bool>,
-        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
+        pub(super) media_file: RefCell<Option<crate::ui::PlayerStream>>,
         pub(super) current_local_path: RefCell<Option<String>>,
 
         pub(super) toast_overlay: RefCell<Option<adw::ToastOverlay>>,
@@ -318,8 +318,7 @@ impl MediaViewer {
 
     fn clear_media(&self) {
         if let Some(media) = self.imp().media_file.take() {
-            media.pause();
-            media.clear();
+            media.unload();
         }
     }
 
@@ -1072,9 +1071,10 @@ impl MediaViewer {
         }
         self.mark_file_ready(path.to_string());
 
-        let media = gtk::MediaFile::for_filename(path);
+        let media = crate::ui::PlayerStream::new();
         media.set_loop(is_animation);
         media.set_muted(is_animation);
+        media.load(path);
 
         media.connect_playing_notify(clone!(
             #[weak(rename_to = obj)]
@@ -1131,7 +1131,7 @@ impl MediaViewer {
         }
     }
 
-    fn update_video_progress(&self, media: &gtk::MediaFile) {
+    fn update_video_progress(&self, media: &crate::ui::PlayerStream) {
         let imp = self.imp();
         let duration_us = media.duration();
         let pos_us = media.timestamp();

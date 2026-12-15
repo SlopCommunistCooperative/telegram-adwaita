@@ -69,7 +69,7 @@ mod imp {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) media_path: RefCell<Option<String>>,
         pub(super) fallback_texture: RefCell<Option<gdk::Texture>>,
-        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
+        pub(super) webm_animation: RefCell<Option<crate::ui::WebmAnimation>>,
         pub(super) tgs_player: RefCell<Option<TgsPlayer>>,
         pub(super) map_timer: RefCell<Option<glib::SourceId>>,
         pub(super) open_set_callback: RefCell<Option<OpenSetCallback>>,
@@ -334,13 +334,13 @@ impl Sticker {
                 }
                 return;
             }
-            if let Some(media) = imp.media_file.borrow().clone() {
-                media.set_loop(looped);
+            if let Some(webm) = imp.webm_animation.borrow().clone() {
                 imp.should_autoplay.set(true);
-                if self.is_mapped() && crate::application::autoplay_animations() {
-                    media.play();
-                } else {
-                    media.pause();
+                if self.is_mapped()
+                    && crate::application::autoplay_animations()
+                    && !webm.is_playing()
+                {
+                    webm.replay();
                 }
             }
             return;
@@ -455,7 +455,7 @@ impl Sticker {
                                                 obj.imp()
                                                     .fallback_texture
                                                     .replace(Some(tex.clone()));
-                                                if obj.imp().media_file.borrow().is_none() {
+                                                if obj.imp().webm_animation.borrow().is_none() {
                                                     obj.set_picture_paintable(Some(&tex));
                                                 }
                                             }
@@ -705,13 +705,9 @@ impl Sticker {
             return;
         }
 
-        let media = self.imp().media_file.borrow().clone();
-        if let Some(media) = media {
-            if media.is_playing() {
-                media.pause();
-            } else {
-                media.play();
-            }
+        let webm = self.imp().webm_animation.borrow().clone();
+        if let Some(webm) = webm {
+            webm.replay();
             return;
         }
 
@@ -812,9 +808,9 @@ impl Sticker {
         if imp.static_only.get() {
             return;
         }
-        if let Some(media) = imp.media_file.borrow().clone() {
-            if play {
-                media.play();
+        if let Some(webm) = imp.webm_animation.borrow().clone() {
+            if play && !webm.is_playing() {
+                webm.replay();
             }
             return;
         }
@@ -827,7 +823,7 @@ impl Sticker {
     }
 
     fn teardown_media_and_restore_fallback(&self) {
-        let had_media = self.imp().media_file.borrow().is_some();
+        let had_media = self.imp().webm_animation.borrow().is_some();
         self.clear_media();
         if had_media {
             let fallback = self.imp().fallback_texture.borrow().clone();
@@ -842,7 +838,7 @@ impl Sticker {
     fn schedule_media_load(&self) {
         let imp = self.imp();
         if imp.static_only.get()
-            || imp.media_file.borrow().is_some()
+            || imp.webm_animation.borrow().is_some()
             || imp.map_timer.borrow().is_some()
             || imp.media_path.borrow().is_none()
         {
@@ -873,9 +869,8 @@ impl Sticker {
         if let Some(id) = imp.map_timer.take() {
             id.remove();
         }
-        if let Some(media) = imp.media_file.take() {
-            media.pause();
-            media.clear();
+        if imp.webm_animation.take().is_some() {
+            // Unparenting the WebmAnimation widget disposes its worker thread.
         }
         if imp.holds_media_slot.replace(false) {
             release_sticker_media_slot();
@@ -916,6 +911,9 @@ impl Sticker {
         if imp.load_generation.get() != gen || imp.static_only.get() {
             return;
         }
+        if !play && !self.is_mapped() {
+            return;
+        }
 
         self.clear_media();
         if !try_acquire_sticker_media_slot() {
@@ -923,18 +921,19 @@ impl Sticker {
         }
         imp.holds_media_slot.set(true);
 
-        let media = gtk::MediaFile::for_filename(path);
-        media.set_muted(true);
-        media.set_loop(looped);
+        let webm = crate::ui::WebmAnimation::new(path, looped);
+        webm.connect_error(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                if obj.imp().load_generation.get() == gen {
+                    obj.teardown_media_and_restore_fallback();
+                }
+            }
+        ));
 
-        if play && self.is_mapped() {
-            media.play();
-        } else {
-            media.pause();
-        }
-
-        self.set_picture_paintable(Some(&media));
-        imp.media_file.replace(Some(media));
+        imp.webm_animation.replace(Some(webm.clone()));
+        self.set_child(Some(webm.upcast()));
     }
 
     fn set_picture_paintable(&self, paintable: Option<&impl IsA<gdk::Paintable>>) {

@@ -67,7 +67,7 @@ mod imp {
         pub(super) holds_media_slot: Cell<bool>,
         pub(super) local_path: RefCell<Option<String>>,
         pub(super) fallback_texture: RefCell<Option<gdk::Texture>>,
-        pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
+        pub(super) media_file: RefCell<Option<ui::PlayerStream>>,
         pub(super) map_timer: RefCell<Option<glib::SourceId>>,
         pub(super) play_button: RefCell<Option<gtk::Button>>,
         pub(super) viewer_button: RefCell<Option<gtk::Button>>,
@@ -435,8 +435,7 @@ impl MessageVideo {
             id.remove();
         }
         if let Some(media) = imp.media_file.take() {
-            media.pause();
-            media.clear();
+            media.unload();
         }
         if imp.holds_media_slot.replace(false) {
             release_feed_media_slot();
@@ -697,9 +696,10 @@ impl MessageVideo {
             imp.holds_media_slot.set(true);
         }
 
-        let media = gtk::MediaFile::for_filename(path);
+        let media = ui::PlayerStream::new();
         media.set_muted(is_animation);
         media.set_loop(is_animation);
+        media.load(path);
 
         media.connect_playing_notify(clone!(
             #[weak(rename_to = obj)]

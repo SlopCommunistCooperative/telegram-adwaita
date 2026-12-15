@@ -1,15 +1,17 @@
-use std::cell::Cell;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
 use gtk::glib;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
+use shumate::prelude::*;
 
 use crate::ui;
 use crate::utils;
 
-// The golden ratio
+// The golden ratio (std::f64::consts::GOLDEN_RATIO is newer than the
+// Rust of the supported SDKs)
+#[allow(clippy::approx_constant)]
 const PHI: f64 = 1.6180339887;
 const MIN_HEIGHT: i32 = 150;
 const MAX_HEIGHT: i32 = 225;
@@ -29,34 +31,16 @@ pub(crate) enum LicensePosition {
 mod imp {
     use super::*;
 
-    #[derive(Debug, CompositeTemplate)]
+    #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/app/drey/paper-plane/ui/components/map.ui")]
     pub(crate) struct Map {
-        pub(super) interactive: Cell<bool>,
-        pub(super) latitude: Cell<f64>,
-        pub(super) longitude: Cell<f64>,
+        pub(super) marker: shumate::Marker,
         #[template_child]
         pub(super) marker_image: TemplateChild<gtk::Image>,
         #[template_child]
-        pub(super) marker_bin: TemplateChild<adw::Bin>,
-        #[template_child]
-        pub(super) coords_label: TemplateChild<gtk::Label>,
+        pub(super) map: TemplateChild<shumate::Map>,
         #[template_child]
         pub(super) license_label: TemplateChild<gtk::Label>,
-    }
-
-    impl Default for Map {
-        fn default() -> Self {
-            Self {
-                interactive: Cell::new(true),
-                latitude: Cell::new(0.0),
-                longitude: Cell::new(0.0),
-                marker_image: Default::default(),
-                marker_bin: Default::default(),
-                coords_label: Default::default(),
-                license_label: Default::default(),
-            }
-        }
     }
 
     #[glib::object_subclass]
@@ -83,7 +67,6 @@ mod imp {
             PROPERTIES.get_or_init(|| {
                 vec![
                     glib::ParamSpecBoolean::builder("interactive")
-                        .default_value(true)
                         .explicit_notify()
                         .build(),
                     glib::ParamSpecEnum::builder::<LicensePosition>("license-position")
@@ -115,6 +98,20 @@ mod imp {
             let obj = &*self.obj();
 
             obj.set_custom_marker(None);
+
+            let map_source = shumate::MapSourceRegistry::with_defaults()
+                .by_id(shumate::MAP_SOURCE_OSM_MAPNIK)
+                .unwrap();
+            self.map.set_map_source(&map_source);
+
+            let viewport = obj.viewport();
+
+            let map_layer = shumate::MapLayer::new(&map_source, &viewport);
+            self.map.add_layer(&map_layer);
+
+            let marker_layer = shumate::MarkerLayer::new(&viewport);
+            marker_layer.add_marker(&self.marker);
+            self.map.add_layer(&marker_layer);
         }
 
         fn dispose(&self) {
@@ -177,14 +174,15 @@ glib::wrapper! {
 
 impl Map {
     pub(crate) fn interactive(&self) -> bool {
-        self.imp().interactive.get()
+        self.imp().map.is_sensitive()
     }
 
     pub(crate) fn set_interactive(&self, interactive: bool) {
         if self.interactive() == interactive {
             return;
         }
-        self.imp().interactive.set(interactive);
+
+        self.imp().map.set_sensitive(interactive);
         self.notify("interactive");
     }
 
@@ -205,6 +203,10 @@ impl Map {
     }
 
     pub(crate) fn set_license_position(&self, license_position: LicensePosition) {
+        if self.license_position() == license_position {
+            return;
+        }
+
         let (valign, halign) = match license_position {
             LicensePosition::TopLeft => (gtk::Align::Start, gtk::Align::Start),
             LicensePosition::TopRight => (gtk::Align::Start, gtk::Align::End),
@@ -214,34 +216,40 @@ impl Map {
 
         let license_label = self.imp().license_label.get();
 
+        let _freeze_notify = self.freeze_notify();
         let _freeze_notify = license_label.freeze_notify();
 
         license_label.set_valign(valign);
         license_label.set_halign(halign);
 
-        if self.license_position() != license_position {
-            self.notify("license-position");
-        }
+        self.notify("license-position");
+    }
+
+    pub(crate) fn viewport(&self) -> shumate::Viewport {
+        self.imp().map.viewport().unwrap()
     }
 
     pub(crate) fn marker_location(&self) -> (f64, f64) {
         let imp = self.imp();
-        (imp.latitude.get(), imp.longitude.get())
+        (imp.marker.latitude(), imp.marker.longitude())
     }
 
     pub(crate) fn set_custom_marker(&self, marker: Option<gtk::Widget>) {
         let imp = self.imp();
-        imp.marker_bin.set_child(Some(&ui::MapMarker::from(
+        imp.marker.set_child(Some(&ui::MapMarker::from(
             &marker.unwrap_or_else(|| imp.marker_image.get().upcast()),
         )));
     }
 
     pub(crate) fn set_marker_position(&self, lat: f64, lon: f64) {
-        let imp = self.imp();
-        imp.latitude.set(lat);
-        imp.longitude.set(lon);
-        imp.coords_label.set_label(&format!("{lat:.5}, {lon:.5}"));
+        self.imp().marker.set_location(lat, lon);
     }
 
-    pub(crate) fn center_marker(&self, _zoom_level: f64) {}
+    pub(crate) fn center_marker(&self, zoom_level: f64) {
+        let viewport = self.viewport();
+        viewport.set_zoom_level(zoom_level);
+
+        let marker = &self.imp().marker;
+        viewport.set_location(marker.latitude(), marker.longitude());
+    }
 }

@@ -1,5 +1,4 @@
 using Gtk 4.0;
-using Adw 1;
 
 Image marker_image {
   styles [
@@ -13,36 +12,9 @@ Image marker_image {
 
 template $PaplMap : Widget {
 
-  Box content_box {
-    styles [
-      "view",
-    ]
-
-    orientation: vertical;
+  $ShumateMap map {
     hexpand: true;
     vexpand: true;
-
-    Box {
-      orientation: vertical;
-      halign: center;
-      valign: center;
-      vexpand: true;
-      spacing: 6;
-
-      Adw.Bin marker_bin {
-        halign: center;
-      }
-
-      Label coords_label {
-        styles [
-          "caption",
-          "dim-label",
-          "numeric",
-        ]
-
-        halign: center;
-      }
-    }
   }
 
   Label license_label {

@@ -13,6 +13,7 @@ mod message_entry;
 mod phone_number_input;
 mod snow;
 mod sticker;
+mod webm_animation;
 
 pub(crate) use self::animated_bin::AnimatedBin;
 pub(crate) use self::avatar::Avatar;
@@ -32,3 +33,4 @@ pub(crate) use self::message_entry::MessageEntry;
 pub(crate) use self::phone_number_input::PhoneNumberInput;
 pub(crate) use self::snow::Snow;
 pub(crate) use self::sticker::Sticker;
+pub(crate) use self::webm_animation::WebmAnimation;
