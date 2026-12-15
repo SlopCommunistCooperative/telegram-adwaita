@@ -88,27 +88,33 @@ fn restriction_label_expression<T: StaticType, V: ToValue>(value: &V) -> gtk::Ex
                         if status.restricted_until_date == 0 {
                             gettext("The admins of this group have restricted you from writing here")
                         } else {
-                            let date =
-                            glib::DateTime::from_unix_utc(status.restricted_until_date.into()).unwrap();
-
-                            crate::gettext_fmt!(
-                                "The admins of this group have restricted you from writing here until {}",
-                                date.format(&if glib::DateTime::now_local()
-                                    .unwrap()
-                                    .difference(&date)
-                                    .as_days()
-                                    == 0
-                                {
+                            let formatted = glib::DateTime::from_unix_utc(
+                                status.restricted_until_date.into(),
+                            )
+                            .ok()
+                            .and_then(|date| {
+                                let is_today = glib::DateTime::now_local()
+                                    .ok()
+                                    .is_some_and(|now| now.difference(&date).as_days() == 0);
+                                let fmt = if is_today {
                                     gettext("%l:%M %p")
                                 } else {
                                     // Translators: This is a date and time representation, without seconds.
                                     // Here you may want to change to a 24-hours representation and change order, based on your locale.
                                     // You can use this site to learn more: https://www.strfti.me/
                                     gettext("%B %e, %Y %l:%M %p")
-                                })
-                                .unwrap()
-                                .to_string()
-                            )
+                                };
+                                date.format(&fmt).ok().map(|s| s.to_string())
+                            });
+
+                            if let Some(formatted) = formatted {
+                                crate::gettext_fmt!(
+                                    "The admins of this group have restricted you from writing here until {}",
+                                    formatted
+                                )
+                            } else {
+                                gettext("The admins of this group have restricted you from writing here")
+                            }
                         }
                     }
                     _ => String::new(),

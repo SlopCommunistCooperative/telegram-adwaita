@@ -129,13 +129,10 @@ impl ChatActionBar {
         let parameter = imp.start_parameter.borrow().clone().unwrap_or_default();
         imp.start_bot_button.set_sensitive(false);
 
-        let result = tdlib::functions::send_bot_start_message(
-            user.id(),
-            target_chat_id,
-            parameter,
-            chat.session_().client_().id(),
-        )
-        .await;
+        let result = chat
+            .session_()
+            .send_bot_start_message(user.id(), target_chat_id, parameter)
+            .await;
 
         imp.start_bot_button.set_sensitive(true);
 
@@ -177,19 +174,19 @@ impl ChatActionBar {
         }
 
         let user_id = user.id();
-        let client_id = chat.session_().client_().id();
+        let session = chat.session_();
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = tdlib::functions::get_user_full_info(user_id, client_id).await;
+                let result = session.get_user_full_info(user_id).await;
                 let imp = obj.imp();
                 if imp.bot_info_generation.get() != generation {
                     return;
                 }
 
                 match result {
-                    Ok(tdlib::enums::UserFullInfo::UserFullInfo(info)) => {
+                    Ok(info) => {
                         let bot_info = info.bot_info;
                         imp.bot_commands.replace(
                             bot_info

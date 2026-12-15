@@ -376,7 +376,7 @@ pub(crate) fn chat_action(action: &model::ChatAction) -> String {
                 gettext("watching an animation")
             }
         }
-        Cancel => unreachable!(),
+        Cancel => String::new(),
     }
 }
 
@@ -399,20 +399,30 @@ pub(crate) fn user_status(status: &tdlib::enums::UserStatus) -> String {
         Empty => gettext("last seen a long time ago"),
         Online(_) => gettext("online"),
         Offline(data) => {
-            let now = glib::DateTime::now_local().unwrap();
-            let was_online = glib::DateTime::from_unix_local(data.was_online as i64).unwrap();
+            let (Ok(now), Ok(was_online)) = (
+                glib::DateTime::now_local(),
+                glib::DateTime::from_unix_local(data.was_online as i64),
+            ) else {
+                return gettext("last seen a long time ago");
+            };
             let time_span = now.difference(&was_online);
 
             // TODO: Add a way to update the string when time passes
             if time_span.as_days() > 1 {
                 // Translators: This is an online status with the date
-                was_online.format(&gettext("last seen %x")).unwrap().into()
+                was_online
+                    .format(&gettext("last seen %x"))
+                    .map(Into::into)
+                    .unwrap_or_default()
             } else if now.day_of_week() != was_online.day_of_week() && now.hour() >= 1 {
                 // Translators: This is an online status with the last seen time, without seconds
                 // Here you may want to change to a 24-hours representation, based on your locale.
                 // You can use this site to learn more: https://www.strfti.me/
                 let format = gettext("last seen yesterday at %l:%M %p");
-                was_online.format(&format).unwrap().into()
+                was_online
+                    .format(&format)
+                    .map(Into::into)
+                    .unwrap_or_default()
             } else if time_span.as_hours() > 0 {
                 ngettext_f(
                     "last seen {num} hour ago",
@@ -450,8 +460,8 @@ pub(crate) fn message_content(message: &model::Message) -> String {
     let sender = message.sender();
     let chat = message.chat_();
 
-    match message.content().0 {
-        MessageText(data) => data.text.text,
+    message.with_content(|content| match content {
+        MessageText(data) => data.text.text.clone(),
         MessageLocation(data) => {
             if data.live_period > 0 {
                 gettext("Live Location")
@@ -471,8 +481,8 @@ pub(crate) fn message_content(message: &model::Message) -> String {
         MessageExpiredVideo => gettext("Video has expired"),
         MessageVideoNote(_) => gettext("Video Message"),
         MessageVoiceNote(data) => message_voice_note(&data.caption.text),
-        MessageAnimatedEmoji(data) => data.emoji,
-        MessageDice(data) => data.emoji,
+        MessageAnimatedEmoji(data) => data.emoji.clone(),
+        MessageDice(data) => data.emoji.clone(),
         MessageCall(data) => message_call(
             &data.discard_reason,
             data.is_video,
@@ -489,8 +499,8 @@ pub(crate) fn message_content(message: &model::Message) -> String {
         MessageChatAddMembers(data) => {
             let added_users = data
                 .member_user_ids
-                .into_iter()
-                .map(|id| chat.session_().user(id))
+                .iter()
+                .map(|id| chat.session_().user(*id))
                 .collect::<Vec<_>>();
             message_chat_add_members(&sender, &added_users)
         }
@@ -505,11 +515,11 @@ pub(crate) fn message_content(message: &model::Message) -> String {
             "{sender} took a screenshot!",
             &[("sender", &message_sender(&sender, true))],
         ),
-        MessageGameScore(data) => message_game_score(&data, &chat, &sender),
+        MessageGameScore(data) => message_game_score(data, &chat, &sender),
         MessageContactRegistered => message_contact_registered(&sender),
         MessageVenue(data) => gettext_f("Location, {venue}", &[("venue", &data.venue.title)]),
         _ => gettext("Unsupported Message"),
-    }
+    })
 }
 
 fn message_animation(caption: &str) -> String {
@@ -736,9 +746,9 @@ fn message_chat_add_members(sender: &model::MessageSender, added_users: &[model:
     let sender_string = message_sender(sender, true);
     if sender.as_user().map(model::User::id) == added_users.first().map(model::User::id) {
         gettext_f("{sender} joined the group", &[("sender", &sender_string)])
-    } else if added_users.len() == 2 {
-        let first_user = user_display_name(added_users.first().unwrap(), true);
-        let second_user = user_display_name(added_users.last().unwrap(), true);
+    } else if let [first, second] = added_users {
+        let first_user = user_display_name(first, true);
+        let second_user = user_display_name(second, true);
         gettext_f(
             "{sender} added {first_user} and {second_user}",
             &[
@@ -795,15 +805,14 @@ fn message_game_score(
     sender: &model::MessageSender,
 ) -> String {
     let sender_string = message_sender(sender, true);
-    let game_title = match chat.message(game.game_message_id) {
-        Some(message) => match message.content().0 {
+    let game_title = chat.message(game.game_message_id).and_then(|message| {
+        message.with_content(|content| match content {
             tdlib::enums::MessageContent::MessageGame(tdlib::types::MessageGame { game }) => {
-                Some(game.title)
+                Some(game.title.clone())
             }
-            _ => unreachable!(),
-        },
-        None => None,
-    };
+            _ => None,
+        })
+    });
 
     if let Some(game_title) = game_title {
         gettext_f(
@@ -831,7 +840,7 @@ fn message_pin_message(id: MessageId, chat: &model::Chat, sender: &model::Messag
     // TODO: Add a way to retrieve the message and update the string
     // in case we don't have the message stored locally.
     let string = match chat.message(id) {
-        Some(message) => match message.content().0 {
+        Some(message) => message.with_content(|content| match content {
             MessageText(data) => {
                 const TEXT_LENGTH: usize = 32;
                 let text = data
@@ -851,7 +860,7 @@ fn message_pin_message(id: MessageId, chat: &model::Chat, sender: &model::Messag
             MessageVideoNote(_) => gettext("{sender} pinned a video message"),
             MessageVoiceNote(_) => gettext("{sender} pinned a voice message"),
             _ => gettext("{sender} pinned a message"),
-        },
+        }),
         None => gettext("{sender} pinned a message"),
     };
 

@@ -429,8 +429,6 @@ impl SendMediaWindow {
             }
         };
 
-        let chat_id = chat.id();
-        let client_id = chat.session_().client_().id();
         let topic_id = imp.topic_id.borrow().clone();
 
         let reply_to_id = *imp.reply_to.get().unwrap();
@@ -442,9 +440,7 @@ impl SendMediaWindow {
             },
         ));
 
-        match tdlib::functions::send_message(chat_id, topic_id, reply_to, None, content, client_id)
-            .await
-        {
+        match chat.send_message(topic_id, reply_to, content).await {
             Ok(_) => self.close(),
             Err(e) => {
                 self.action_set_enabled("send-media-window.send-message", true);

@@ -180,21 +180,16 @@ impl Row {
     pub(crate) fn toggle_chat_is_archived(&self) {
         if let Some(item) = self.item() {
             let chat = item.chat_();
+            let target_list = match item.chat_list_type().0 {
+                tdlib::enums::ChatList::Main => tdlib::enums::ChatList::Archive,
+                tdlib::enums::ChatList::Archive => tdlib::enums::ChatList::Main,
+                _ => return,
+            };
             utils::spawn(clone!(
                 #[weak(rename_to = obj)]
                 self,
                 async move {
-                    if let Err(e) = tdlib::functions::add_chat_to_list(
-                        chat.id(),
-                        match item.chat_list_type().0 {
-                            tdlib::enums::ChatList::Main => tdlib::enums::ChatList::Archive,
-                            tdlib::enums::ChatList::Archive => tdlib::enums::ChatList::Main,
-                            _ => return,
-                        },
-                        chat.session_().client_().id(),
-                    )
-                    .await
-                    {
+                    if let Err(e) = chat.add_to_list(target_list).await {
                         utils::show_toast(&obj, e.message);
                     }
                 }

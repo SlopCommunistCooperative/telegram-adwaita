@@ -9,6 +9,7 @@ use webkit6::prelude::*;
 
 use super::WebAppWindow;
 use crate::i18n::gettext_f;
+use crate::model::ClientStateSession;
 use crate::ui::session::content::web_app_bridge as bridge;
 use crate::ui::session::content::web_app_bridge::BridgeMessage;
 use crate::utils;
@@ -36,8 +37,13 @@ impl WebAppWindow {
             #[weak(rename_to = obj)]
             self,
             async move {
-                match tdlib::functions::send_web_app_data(bot_user_id, button_text, data, client_id)
-                    .await
+                match ClientStateSession::send_web_app_data_for_client(
+                    client_id,
+                    bot_user_id,
+                    button_text,
+                    data,
+                )
+                .await
                 {
                     Ok(()) => obj.force_close(),
                     Err(e) => obj.toast(&e.message),
@@ -70,23 +76,21 @@ impl WebAppWindow {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let payload = match tdlib::functions::send_web_app_custom_request(
+                let payload = match ClientStateSession::send_web_app_custom_request_for_client(
+                    client_id,
                     bot_user_id,
                     method,
                     params,
-                    client_id,
                 )
                 .await
                 {
-                    Ok(tdlib::enums::CustomRequestResult::CustomRequestResult(result)) => {
-                        match serde_json::from_str::<Value>(&result.result) {
-                            Ok(value) => json!({ "req_id": req_id, "result": value }),
-                            Err(_) => json!({
-                                "req_id": req_id,
-                                "error": "Could not parse response.",
-                            }),
-                        }
-                    }
+                    Ok(result) => match serde_json::from_str::<Value>(&result) {
+                        Ok(value) => json!({ "req_id": req_id, "result": value }),
+                        Err(_) => json!({
+                            "req_id": req_id,
+                            "error": "Could not parse response.",
+                        }),
+                    },
                     Err(e) => json!({ "req_id": req_id, "error": e.message }),
                 };
                 obj.post_event("custom_method_invoked", payload);
@@ -118,8 +122,11 @@ impl WebAppWindow {
                         false,
                     )
                     .await
-                    && match tdlib::functions::allow_bot_to_send_messages(bot_user_id, client_id)
-                        .await
+                    && match ClientStateSession::allow_bot_to_send_messages_for_client(
+                        client_id,
+                        bot_user_id,
+                    )
+                    .await
                     {
                         Ok(()) => true,
                         Err(e) => {
@@ -161,7 +168,11 @@ impl WebAppWindow {
                         false,
                     )
                     .await
-                    && match tdlib::functions::share_phone_number(bot_user_id, client_id).await
+                    && match ClientStateSession::share_phone_number_for_client(
+                        client_id,
+                        bot_user_id,
+                    )
+                    .await
                     {
                         Ok(()) => true,
                         Err(e) => {
@@ -243,11 +254,11 @@ impl WebAppWindow {
             self,
             async move {
                 // Let TDLib vet the file (size limits, bot permissions) first.
-                if let Err(e) = tdlib::functions::check_web_app_file_download(
+                if let Err(e) = ClientStateSession::check_web_app_file_download_for_client(
+                    client_id,
                     bot_user_id,
                     file_name.clone(),
                     url.clone(),
-                    client_id,
                 )
                 .await
                 {
@@ -341,8 +352,9 @@ impl WebAppWindow {
             self,
             async move {
                 // Fails with an error for bots that are not attachment menu bots.
-                if let Ok(tdlib::enums::AttachmentMenuBot::AttachmentMenuBot(bot)) =
-                    tdlib::functions::get_attachment_menu_bot(bot_user_id, client_id).await
+                if let Ok(bot) =
+                    ClientStateSession::get_attachment_menu_bot_for_client(client_id, bot_user_id)
+                        .await
                 {
                     obj.imp().state.borrow_mut().attachment_bot = Some(bot);
                     obj.update_menu();
@@ -392,11 +404,11 @@ impl WebAppWindow {
                 // Adding with write access when the bot asks for it (the user confirmed
                 // the dialog above).
                 let allow_write_access = add && bot.request_write_access;
-                match tdlib::functions::toggle_bot_is_added_to_attachment_menu(
+                match ClientStateSession::toggle_bot_is_added_to_attachment_menu_for_client(
+                    client_id,
                     bot.bot_user_id,
                     add,
                     allow_write_access,
-                    client_id,
                 )
                 .await
                 {

@@ -300,6 +300,11 @@ impl Chat {
         self.session().unwrap()
     }
 
+    pub(crate) fn is_opened(&self) -> bool {
+        self.session()
+            .is_some_and(|session| session.is_chat_opened(self.id()))
+    }
+
     pub(crate) fn open_chat(&self) {
         if let Some(session) = self.session() {
             session.open_chat(self.id());
@@ -309,6 +314,24 @@ impl Chat {
     pub(crate) fn close_chat(&self) {
         if let Some(session) = self.session() {
             session.close_chat(self.id());
+        }
+        if !self.is_opened() {
+            self.evict_old_messages();
+        }
+    }
+
+    fn evict_old_messages(&self) {
+        const HIGH_WATER: usize = 120;
+        const RETAIN_COUNT: usize = 100;
+
+        let last_id = self.last_message().map(|m| m.id());
+        let mut messages = self.imp().messages.borrow_mut();
+        if messages.len() <= HIGH_WATER {
+            return;
+        }
+        let ids: Vec<MessageId> = messages.keys().copied().collect();
+        for id in select_evicted_message_ids(ids, HIGH_WATER, RETAIN_COUNT, last_id) {
+            messages.remove(&id);
         }
     }
 
@@ -1084,6 +1107,259 @@ impl Chat {
         )
         .await
     }
+
+    // === Chat Membership, Lists & Settings ===
+
+    pub(crate) async fn add_to_list(
+        &self,
+        chat_list: tdlib::enums::ChatList,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::add_chat_to_list(self.id(), chat_list, self.client_id()?).await
+    }
+
+    pub(crate) async fn join(&self) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::join_chat(self.id(), self.client_id()?).await
+    }
+
+    pub(crate) async fn leave(&self) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::leave_chat(self.id(), self.client_id()?).await
+    }
+
+    pub(crate) async fn update_notification_settings(
+        &self,
+        notification_settings: tdlib::types::ChatNotificationSettings,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::set_chat_notification_settings(
+            self.id(),
+            notification_settings,
+            self.client_id()?,
+        )
+        .await
+    }
+
+    pub(crate) async fn update_draft_message(
+        &self,
+        topic_id: Option<tdlib::enums::MessageTopic>,
+        draft_message: Option<tdlib::types::DraftMessage>,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::set_chat_draft_message(
+            self.id(),
+            topic_id,
+            draft_message,
+            self.client_id()?,
+        )
+        .await
+    }
+
+    // === Messaging, Forwarding & Composer ===
+
+    pub(crate) async fn send_message(
+        &self,
+        topic_id: Option<tdlib::enums::MessageTopic>,
+        reply_to: Option<tdlib::enums::InputMessageReplyTo>,
+        content: tdlib::enums::InputMessageContent,
+    ) -> Result<tdlib::types::Message, tdlib::types::Error> {
+        let tdlib::enums::Message::Message(msg) = tdlib::functions::send_message(
+            self.id(),
+            topic_id,
+            reply_to,
+            None,
+            content,
+            self.client_id()?,
+        )
+        .await?;
+        Ok(msg)
+    }
+
+    pub(crate) async fn edit_message_text(
+        &self,
+        message_id: MessageId,
+        input_message_content: tdlib::enums::InputMessageContent,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::edit_message_text(
+            self.id(),
+            message_id,
+            input_message_content,
+            self.client_id()?,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub(crate) async fn send_chat_action(
+        &self,
+        topic_id: Option<tdlib::enums::MessageTopic>,
+        action: Option<tdlib::enums::ChatAction>,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::send_chat_action(self.id(), topic_id, action, self.client_id()?).await
+    }
+
+    pub(crate) async fn forward_messages_from(
+        &self,
+        from_chat_id: ChatId,
+        message_ids: Vec<MessageId>,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::forward_messages(
+            self.id(),
+            None,
+            from_chat_id,
+            message_ids,
+            None,
+            false,
+            false,
+            self.client_id()?,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub(crate) async fn get_message_link(
+        &self,
+        message_id: MessageId,
+    ) -> Result<String, tdlib::types::Error> {
+        let tdlib::enums::MessageLink::MessageLink(msg_link) =
+            tdlib::functions::get_message_link(self.id(), message_id, 0, false, false, self.client_id()?)
+                .await?;
+        Ok(msg_link.link)
+    }
+
+    pub(crate) async fn parse_markdown(
+        &self,
+        text: tdlib::types::FormattedText,
+    ) -> Result<tdlib::types::FormattedText, tdlib::types::Error> {
+        let tdlib::enums::FormattedText::FormattedText(parsed) =
+            tdlib::functions::parse_markdown(text, self.client_id()?).await?;
+        Ok(parsed)
+    }
+
+    pub(crate) async fn get_markdown_text(
+        &self,
+        text: tdlib::types::FormattedText,
+    ) -> Result<tdlib::types::FormattedText, tdlib::types::Error> {
+        let tdlib::enums::FormattedText::FormattedText(markdown) =
+            tdlib::functions::get_markdown_text(text, self.client_id()?).await?;
+        Ok(markdown)
+    }
+
+    // === Interactive Messages & Inline Queries ===
+
+    pub(crate) async fn mark_checklist_tasks_as_done(
+        &self,
+        message_id: MessageId,
+        marked_as_done_task_ids: Vec<i32>,
+        marked_as_not_done_task_ids: Vec<i32>,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::mark_checklist_tasks_as_done(
+            self.id(),
+            message_id,
+            marked_as_done_task_ids,
+            marked_as_not_done_task_ids,
+            self.client_id()?,
+        )
+        .await
+    }
+
+    pub(crate) async fn get_callback_query_answer(
+        &self,
+        message_id: MessageId,
+        payload: tdlib::enums::CallbackQueryPayload,
+    ) -> Result<tdlib::types::CallbackQueryAnswer, tdlib::types::Error> {
+        let tdlib::enums::CallbackQueryAnswer::CallbackQueryAnswer(answer) =
+            tdlib::functions::get_callback_query_answer(
+                self.id(),
+                message_id,
+                payload,
+                self.client_id()?,
+            )
+            .await?;
+        Ok(answer)
+    }
+
+    pub(crate) async fn get_login_url_info(
+        &self,
+        message_id: MessageId,
+        button_id: i64,
+    ) -> Result<tdlib::enums::LoginUrlInfo, tdlib::types::Error> {
+        tdlib::functions::get_login_url_info(self.id(), message_id, button_id, self.client_id()?)
+            .await
+    }
+
+    pub(crate) async fn get_login_url(
+        &self,
+        message_id: MessageId,
+        button_id: i64,
+        allow_write_access: bool,
+    ) -> Result<String, tdlib::types::Error> {
+        let tdlib::enums::HttpUrl::HttpUrl(http_url) = tdlib::functions::get_login_url(
+            self.id(),
+            message_id,
+            button_id,
+            allow_write_access,
+            self.client_id()?,
+        )
+        .await?;
+        Ok(http_url.url)
+    }
+
+    pub(crate) async fn get_inline_query_results(
+        &self,
+        bot_user_id: UserId,
+        query: String,
+        offset: String,
+    ) -> Result<tdlib::types::InlineQueryResults, tdlib::types::Error> {
+        let tdlib::enums::InlineQueryResults::InlineQueryResults(results) =
+            tdlib::functions::get_inline_query_results(
+                bot_user_id,
+                self.id(),
+                None,
+                query,
+                offset,
+                self.client_id()?,
+            )
+            .await?;
+        Ok(results)
+    }
+
+    pub(crate) async fn send_inline_query_result_message(
+        &self,
+        topic_id: Option<tdlib::enums::MessageTopic>,
+        reply_to: Option<tdlib::enums::InputMessageReplyTo>,
+        query_id: i64,
+        result_id: String,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::send_inline_query_result_message(
+            self.id(),
+            topic_id,
+            reply_to,
+            None,
+            query_id,
+            result_id,
+            false,
+            self.client_id()?,
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+/// Selects cached message IDs to evict when `ids.len() > high_water`.
+///
+/// Retains the `retain_count` newest messages (largest `MessageId`s) plus
+/// `pinned_id` (typically `last_message().id()`), returning the older IDs to drop.
+fn select_evicted_message_ids(
+    mut ids: Vec<MessageId>,
+    high_water: usize,
+    retain_count: usize,
+    pinned_id: Option<MessageId>,
+) -> Vec<MessageId> {
+    if ids.len() <= high_water {
+        return Vec::new();
+    }
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    ids.into_iter()
+        .skip(retain_count)
+        .filter(|id| Some(*id) != pinned_id)
+        .collect()
 }
 
 impl model::ClientStateSession {
@@ -1163,5 +1439,258 @@ impl model::ClientStateSession {
         chat_id: ChatId,
     ) -> Result<(), tdlib::types::Error> {
         tdlib::functions::add_recently_found_chat(chat_id, self.client_().id()).await
+    }
+
+    pub(crate) async fn set_message_sender_block_list(
+        &self,
+        sender_id: tdlib::enums::MessageSender,
+        block_list: Option<tdlib::enums::BlockList>,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::set_message_sender_block_list(
+            sender_id,
+            block_list,
+            self.client_().id(),
+        )
+        .await
+    }
+
+    pub(crate) async fn get_user_full_info(
+        &self,
+        user_id: UserId,
+    ) -> Result<tdlib::types::UserFullInfo, tdlib::types::Error> {
+        let tdlib::enums::UserFullInfo::UserFullInfo(info) =
+            tdlib::functions::get_user_full_info(user_id, self.client_().id()).await?;
+        Ok(info)
+    }
+
+    pub(crate) async fn send_bot_start_message(
+        &self,
+        bot_user_id: UserId,
+        chat_id: ChatId,
+        parameter: String,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::send_bot_start_message(
+            bot_user_id,
+            chat_id,
+            parameter,
+            self.client_().id(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Resolves a public `@username` to a private-chat `User`.
+    /// Returns `Ok(None)` when no such public chat exists (`code == 400`) or it is not a user.
+    pub(crate) async fn resolve_public_bot_user(
+        &self,
+        username: String,
+    ) -> Result<Option<tdlib::types::User>, tdlib::types::Error> {
+        let client_id = self.client_().id();
+        let td_chat = match tdlib::functions::search_public_chat(username, client_id).await {
+            Ok(tdlib::enums::Chat::Chat(chat)) => chat,
+            Err(e) if e.code == 400 => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let tdlib::enums::ChatType::Private(private) = td_chat.r#type else {
+            return Ok(None);
+        };
+        let tdlib::enums::User::User(user) =
+            tdlib::functions::get_user(private.user_id, client_id).await?;
+        Ok(Some(user))
+    }
+
+    // === Mini Apps (Web Apps) ===
+
+    #[allow(dead_code)]
+    pub(crate) async fn open_web_app_for_client(
+        client_id: ClientId,
+        chat_id: ChatId,
+        bot_user_id: UserId,
+        url: String,
+        topic_id: Option<tdlib::enums::MessageTopic>,
+        reply_to: Option<tdlib::enums::InputMessageReplyTo>,
+        parameters: tdlib::types::WebAppOpenParameters,
+    ) -> Result<tdlib::types::WebAppInfo, tdlib::types::Error> {
+        let tdlib::enums::WebAppInfo::WebAppInfo(info) = tdlib::functions::open_web_app(
+            chat_id,
+            bot_user_id,
+            url,
+            topic_id,
+            reply_to,
+            parameters,
+            client_id,
+        )
+        .await?;
+        Ok(info)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn get_main_web_app_for_client(
+        client_id: ClientId,
+        chat_id: ChatId,
+        bot_user_id: UserId,
+        start_parameter: String,
+        parameters: tdlib::types::WebAppOpenParameters,
+    ) -> Result<tdlib::types::MainWebApp, tdlib::types::Error> {
+        let tdlib::enums::MainWebApp::MainWebApp(app) = tdlib::functions::get_main_web_app(
+            chat_id,
+            bot_user_id,
+            start_parameter,
+            parameters,
+            client_id,
+        )
+        .await?;
+        Ok(app)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn get_web_app_url_for_client(
+        client_id: ClientId,
+        bot_user_id: UserId,
+        url: String,
+        parameters: tdlib::types::WebAppOpenParameters,
+    ) -> Result<String, tdlib::types::Error> {
+        let tdlib::enums::HttpUrl::HttpUrl(http_url) =
+            tdlib::functions::get_web_app_url(bot_user_id, url, parameters, client_id).await?;
+        Ok(http_url.url)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn get_web_app_link_url_for_client(
+        client_id: ClientId,
+        chat_id: ChatId,
+        bot_user_id: UserId,
+        web_app_short_name: String,
+        start_parameter: String,
+        allow_write_access: bool,
+        parameters: tdlib::types::WebAppOpenParameters,
+    ) -> Result<String, tdlib::types::Error> {
+        let tdlib::enums::HttpUrl::HttpUrl(http_url) = tdlib::functions::get_web_app_link_url(
+            chat_id,
+            bot_user_id,
+            web_app_short_name,
+            start_parameter,
+            allow_write_access,
+            parameters,
+            client_id,
+        )
+        .await?;
+        Ok(http_url.url)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn close_web_app_for_client(
+        client_id: ClientId,
+        web_app_launch_id: i64,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::close_web_app(web_app_launch_id, client_id).await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn send_web_app_data_for_client(
+        client_id: ClientId,
+        bot_user_id: UserId,
+        button_text: String,
+        data: String,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::send_web_app_data(bot_user_id, button_text, data, client_id).await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn send_web_app_custom_request_for_client(
+        client_id: ClientId,
+        bot_user_id: UserId,
+        method: String,
+        parameters: String,
+    ) -> Result<String, tdlib::types::Error> {
+        let tdlib::enums::CustomRequestResult::CustomRequestResult(result) =
+            tdlib::functions::send_web_app_custom_request(
+                bot_user_id,
+                method,
+                parameters,
+                client_id,
+            )
+            .await?;
+        Ok(result.result)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn allow_bot_to_send_messages_for_client(
+        client_id: ClientId,
+        bot_user_id: UserId,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::allow_bot_to_send_messages(bot_user_id, client_id).await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn share_phone_number_for_client(
+        client_id: ClientId,
+        bot_user_id: UserId,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::share_phone_number(bot_user_id, client_id).await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn check_web_app_file_download_for_client(
+        client_id: ClientId,
+        bot_user_id: UserId,
+        file_name: String,
+        url: String,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::check_web_app_file_download(bot_user_id, file_name, url, client_id).await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn get_attachment_menu_bot_for_client(
+        client_id: ClientId,
+        bot_user_id: UserId,
+    ) -> Result<tdlib::types::AttachmentMenuBot, tdlib::types::Error> {
+        let tdlib::enums::AttachmentMenuBot::AttachmentMenuBot(bot) =
+            tdlib::functions::get_attachment_menu_bot(bot_user_id, client_id).await?;
+        Ok(bot)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn toggle_bot_is_added_to_attachment_menu_for_client(
+        client_id: ClientId,
+        bot_user_id: UserId,
+        is_added: bool,
+        allow_write_access: bool,
+    ) -> Result<(), tdlib::types::Error> {
+        tdlib::functions::toggle_bot_is_added_to_attachment_menu(
+            bot_user_id,
+            is_added,
+            allow_write_access,
+            client_id,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eviction_skips_when_within_high_water() {
+        let ids: Vec<MessageId> = (1..=120).collect();
+        assert!(select_evicted_message_ids(ids, 120, 100, Some(120)).is_empty());
+    }
+
+    #[test]
+    fn eviction_keeps_newest_and_pinned_last_message() {
+        let ids: Vec<MessageId> = (1..=125).collect();
+        let evicted = select_evicted_message_ids(ids, 120, 100, Some(5));
+        let evicted_set: HashSet<MessageId> = evicted.into_iter().collect();
+
+        // 100 newest (26..=125) plus pinned id 5 are retained -> 24 evicted (1..=25 except 5).
+        assert_eq!(evicted_set.len(), 24);
+        assert!(!evicted_set.contains(&5));
+        for id in 26..=125 {
+            assert!(!evicted_set.contains(&id));
+        }
+        for id in (1..=25).filter(|&id| id != 5) {
+            assert!(evicted_set.contains(&id));
+        }
     }
 }

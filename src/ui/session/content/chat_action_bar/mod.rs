@@ -184,9 +184,7 @@ mod imp {
                     let Some(chat) = widget.chat() else {
                         return;
                     };
-                    match tdlib::functions::join_chat(chat.id(), chat.session_().client_().id())
-                        .await
-                    {
+                    match chat.join().await {
                         Ok(_) => {
                             let sidebar = utils::ancestor::<_, ui::Sidebar>(&widget);
                             // Select chat recently joined by the user
@@ -249,12 +247,10 @@ mod imp {
                             tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser {
                                 user_id: user.id(),
                             });
-                        let result = tdlib::functions::set_message_sender_block_list(
-                            message_sender,
-                            None,
-                            chat.session_().client_().id(),
-                        )
-                        .await;
+                        let result = chat
+                            .session_()
+                            .set_message_sender_block_list(message_sender, None)
+                            .await;
                         if let Err(e) = result {
                             log::warn!("Failed to unblock user: {:?}", e);
                         }
@@ -613,30 +609,35 @@ impl ChatActionBar {
     fn load_message_to_edit(&self, id: MessageId) {
         if let Some(chat) = self.chat() {
             let chat_id = chat.id();
-            let client_id = chat.session_().client_().id();
 
             if let Some(message) = chat.message(id) {
-                let text = match message.content().0 {
-                    tdlib::enums::MessageContent::MessageText(data) => Some(data.text),
-                    tdlib::enums::MessageContent::MessagePhoto(data) => Some(data.caption),
-                    tdlib::enums::MessageContent::MessageVideo(data) => Some(data.caption),
-                    tdlib::enums::MessageContent::MessageDocument(data) => Some(data.caption),
-                    tdlib::enums::MessageContent::MessageAnimation(data) => Some(data.caption),
-                    tdlib::enums::MessageContent::MessageAudio(data) => Some(data.caption),
+                let text = message.with_content(|content| match content {
+                    tdlib::enums::MessageContent::MessageText(data) => Some(data.text.clone()),
+                    tdlib::enums::MessageContent::MessagePhoto(data) => Some(data.caption.clone()),
+                    tdlib::enums::MessageContent::MessageVideo(data) => Some(data.caption.clone()),
+                    tdlib::enums::MessageContent::MessageDocument(data) => {
+                        Some(data.caption.clone())
+                    }
+                    tdlib::enums::MessageContent::MessageAnimation(data) => {
+                        Some(data.caption.clone())
+                    }
+                    tdlib::enums::MessageContent::MessageAudio(data) => Some(data.caption.clone()),
                     other => {
                         log::warn!("Editing is not yet supported for message content: {other:?}");
                         None
                     }
-                };
+                });
 
                 if let Some(text) = text {
                     let target_topic_id = self.imp().topic_id.borrow().clone();
                     utils::spawn(clone!(
                         #[weak(rename_to = obj)]
                         self,
+                        #[strong]
+                        chat,
                         async move {
-                            match tdlib::functions::get_markdown_text(text, client_id).await {
-                                Ok(tdlib::enums::FormattedText::FormattedText(markdown_text)) => {
+                            match chat.get_markdown_text(text).await {
+                                Ok(markdown_text) => {
                                     if obj.imp().state.get() == ChatActionBarState::Editing(id)
                                         && obj.chat().map(|c| c.id()) == Some(chat_id)
                                         && *obj.imp().topic_id.borrow() == target_topic_id
@@ -767,7 +768,6 @@ impl ChatActionBar {
         let Some(chat) = self.chat() else {
             return;
         };
-        let client_id = chat.session_().client_().id();
         let target_chat_id = chat.id();
         let target_topic_id = self.imp().topic_id.borrow().clone();
         let reply_to = self.current_reply_to();
@@ -791,15 +791,9 @@ impl ChatActionBar {
                 emoji: sticker.emoji,
             });
 
-        if let Err(e) = tdlib::functions::send_message(
-            target_chat_id,
-            target_topic_id.clone(),
-            reply_to,
-            None,
-            content,
-            client_id,
-        )
-        .await
+        if let Err(e) = chat
+            .send_message(target_topic_id.clone(), reply_to, content)
+            .await
         {
             log::warn!("Error sending sticker: {:?}", e);
         } else if self.chat().map(|c| c.id()) == Some(target_chat_id)
@@ -814,7 +808,6 @@ impl ChatActionBar {
         let Some(chat) = self.chat() else {
             return;
         };
-        let client_id = chat.session_().client_().id();
         let target_chat_id = chat.id();
         let target_topic_id = self.imp().topic_id.borrow().clone();
         let reply_to = self.current_reply_to();
@@ -843,15 +836,9 @@ impl ChatActionBar {
             },
         );
 
-        if let Err(e) = tdlib::functions::send_message(
-            target_chat_id,
-            target_topic_id.clone(),
-            reply_to,
-            None,
-            content,
-            client_id,
-        )
-        .await
+        if let Err(e) = chat
+            .send_message(target_topic_id.clone(), reply_to, content)
+            .await
         {
             log::warn!("Error sending animation: {:?}", e);
         } else if self.chat().map(|c| c.id()) == Some(target_chat_id)
@@ -939,16 +926,9 @@ impl ChatActionBar {
         };
         let target_chat_id = chat.id();
         let target_topic_id = self.imp().topic_id.borrow().clone();
-        let client_id = chat.session_().client_().id();
 
         if let Some(message) = self.compose_text_message().await {
-            let result = tdlib::functions::edit_message_text(
-                target_chat_id,
-                message_id,
-                message,
-                client_id,
-            )
-            .await;
+            let result = chat.edit_message_text(message_id, message).await;
             if let Err(e) = result {
                 log::warn!("Error editing a text message: {:?}", e);
             }
@@ -968,19 +948,12 @@ impl ChatActionBar {
         let target_chat_id = chat.id();
         let target_topic_id = self.imp().topic_id.borrow().clone();
         let target_reply_to = self.current_reply_to();
-        let client_id = chat.session_().client_().id();
 
         if let Some(message) = self.compose_text_message().await {
             // Send the message
-            let result = tdlib::functions::send_message(
-                target_chat_id,
-                target_topic_id.clone(),
-                target_reply_to,
-                None,
-                message,
-                client_id,
-            )
-            .await;
+            let result = chat
+                .send_message(target_topic_id.clone(), target_reply_to, message)
+                .await;
             if let Err(e) = result {
                 log::warn!("Error sending a message: {:?}", e);
             }
@@ -1029,12 +1002,7 @@ impl ChatActionBar {
             notifications.use_default_mute_for = true;
         }
 
-        let result = tdlib::functions::set_chat_notification_settings(
-            chat.id(),
-            notifications.clone(),
-            chat.session_().client_().id(),
-        )
-        .await;
+        let result = chat.update_notification_settings(notifications).await;
         if let Err(e) = result {
             log::warn!("Failed to unmute/mute chat: {:?}", e);
         }
@@ -1078,8 +1046,6 @@ impl ChatActionBar {
             return;
         }
 
-        let client_id = chat.session_().client_().id();
-        let chat_id = chat.id();
         let topic_id = self.imp().topic_id.borrow().clone();
         let reply_to = reply_message_id.map(|message_id| {
             tdlib::enums::InputMessageReplyTo::Message(tdlib::types::InputMessageReplyToMessage {
@@ -1089,11 +1055,12 @@ impl ChatActionBar {
             })
         });
 
+        let chat = chat.clone();
         utils::spawn(async move {
             let draft_message = if let Some(text) = current_text.filter(|t| !t.text.is_empty()) {
-                let parsed = tdlib::functions::parse_markdown(text.clone(), client_id)
+                let parsed = chat
+                    .parse_markdown(text.clone())
                     .await
-                    .map(|tdlib::enums::FormattedText::FormattedText(t)| t)
                     .unwrap_or(text);
 
                 let date = glib::DateTime::now_local()
@@ -1117,14 +1084,7 @@ impl ChatActionBar {
                 None
             };
 
-            if let Err(e) = tdlib::functions::set_chat_draft_message(
-                chat_id,
-                topic_id,
-                draft_message,
-                client_id,
-            )
-            .await
-            {
+            if let Err(e) = chat.update_draft_message(topic_id, draft_message).await {
                 log::warn!("Error setting a draft message: {e:?}");
             }
         });
@@ -1150,7 +1110,6 @@ impl ChatActionBar {
             } else if let Some(chat) = self.chat() {
                 let target_chat_id = chat.id();
                 let target_topic_id = imp.topic_id.borrow().clone();
-                let client_id = chat.session_().client_().id();
                 let gen = imp.draft_load_generation.get().wrapping_add(1);
                 imp.draft_load_generation.set(gen);
                 imp.is_loading_draft.set(true);
@@ -1160,10 +1119,10 @@ impl ChatActionBar {
                 utils::spawn(clone!(
                     #[weak(rename_to = obj)]
                     self,
+                    #[strong]
+                    chat,
                     async move {
-                        let result =
-                            tdlib::functions::get_markdown_text(fallback_text.clone(), client_id)
-                                .await;
+                        let result = chat.get_markdown_text(fallback_text.clone()).await;
                         let imp = obj.imp();
                         if imp.draft_load_generation.get() != gen
                             || obj.chat().map(|c| c.id()) != Some(target_chat_id)
@@ -1173,9 +1132,7 @@ impl ChatActionBar {
                         }
                         imp.is_loading_draft.set(false);
                         let formatted = match result {
-                            Ok(tdlib::enums::FormattedText::FormattedText(markdown_text)) => {
-                                markdown_text
-                            }
+                            Ok(markdown_text) => markdown_text,
                             Err(e) => {
                                 log::warn!("Failed to get markdown text for draft: {e:?}");
                                 fallback_text
@@ -1205,17 +1162,13 @@ impl ChatActionBar {
         }
 
         if let Some(chat) = self.chat() {
-            let client_id = chat.session_().client_().id();
-            let chat_id = chat.id();
             let topic_id = imp.topic_id.borrow().clone();
 
             // Enable chat action cooldown right away
             imp.chat_action_in_cooldown.set(true);
 
             // Send typing action
-            let result =
-                tdlib::functions::send_chat_action(chat_id, topic_id, Some(action), client_id)
-                    .await;
+            let result = chat.send_chat_action(topic_id, Some(action)).await;
             if result.is_ok() {
                 glib::timeout_add_seconds_local_once(
                     5,
@@ -1514,18 +1467,10 @@ impl ChatActionBar {
         };
         let target_chat_id = chat.id();
         let target_topic_id = self.imp().topic_id.borrow().clone();
-        let client_id = chat.session_().client_().id();
         let reply_to = self.current_reply_to();
 
-        tdlib::functions::send_message(
-            target_chat_id,
-            target_topic_id.clone(),
-            reply_to,
-            None,
-            content,
-            client_id,
-        )
-        .await?;
+        chat.send_message(target_topic_id.clone(), reply_to, content)
+            .await?;
 
         if self.chat().map(|c| c.id()) == Some(target_chat_id)
             && *self.imp().topic_id.borrow() == target_topic_id

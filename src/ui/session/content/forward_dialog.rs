@@ -289,8 +289,6 @@ impl ForwardDialog {
         }
 
         let from_chat_id = from_chat.id();
-        let target_chat_id = target_chat.id();
-        let client_id = from_chat.session_().client_().id();
 
         if let Some(lv) = imp.list_view.get() {
             lv.set_sensitive(false);
@@ -302,17 +300,9 @@ impl ForwardDialog {
             #[weak]
             target_chat,
             async move {
-                let result = tdlib::functions::forward_messages(
-                    target_chat_id,
-                    None,
-                    from_chat_id,
-                    message_ids,
-                    None,
-                    false,
-                    false,
-                    client_id,
-                )
-                .await;
+                let result = target_chat
+                    .forward_messages_from(from_chat_id, message_ids)
+                    .await;
 
                 let imp = obj.imp();
                 imp.is_forwarding.set(false);
@@ -374,12 +364,10 @@ pub(crate) async fn copy_message_link(
     widget: &impl IsA<gtk::Widget>,
 ) {
     let chat_id = chat.id();
-    let client_id = chat.session_().client_().id();
 
-    match tdlib::functions::get_message_link(chat_id, message_id, 0, false, false, client_id).await
-    {
-        Ok(tdlib::enums::MessageLink::MessageLink(msg_link)) => {
-            widget.clipboard().set_text(&msg_link.link);
+    match chat.get_message_link(message_id).await {
+        Ok(link) => {
+            widget.clipboard().set_text(&link);
             show_toast_if_available(widget, &gettext("Message link copied to clipboard"));
         }
         Err(e) => {

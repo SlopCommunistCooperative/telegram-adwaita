@@ -252,16 +252,8 @@ impl MessageEntry {
         let Some(chat) = self.chat() else {
             return Some(text);
         };
-        let client_id = chat.session_().client_().id();
 
-        tdlib::functions::parse_markdown(text.clone(), client_id)
-            .await
-            .map(|text| {
-                let tdlib::enums::FormattedText::FormattedText(text) = text;
-                text
-            })
-            .ok()
-            .or(Some(text))
+        chat.parse_markdown(text.clone()).await.ok().or(Some(text))
     }
 
     pub(crate) fn chat(&self) -> Option<model::Chat> {

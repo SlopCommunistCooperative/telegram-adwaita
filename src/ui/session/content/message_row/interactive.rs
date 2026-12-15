@@ -321,9 +321,7 @@ impl MessageChecklist {
             return;
         };
         let chat = message.chat_();
-        let chat_id = chat.id();
         let message_id = message.id();
-        let client_id = chat.session_().client_().id();
 
         let (done_ids, not_done_ids) = if is_done {
             (vec![task_id], Vec::new())
@@ -332,14 +330,9 @@ impl MessageChecklist {
         };
 
         utils::spawn(async move {
-            if let Err(e) = tdlib::functions::mark_checklist_tasks_as_done(
-                chat_id,
-                message_id,
-                done_ids,
-                not_done_ids,
-                client_id,
-            )
-            .await
+            if let Err(e) = chat
+                .mark_checklist_tasks_as_done(message_id, done_ids, not_done_ids)
+                .await
             {
                 log::warn!("Failed to update checklist task {task_id} (msg={message_id}): {e:?}");
             }

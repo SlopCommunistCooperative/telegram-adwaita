@@ -49,8 +49,7 @@ impl ViewerMediaItem {
     }
 
     fn from_model_message(msg: &model::Message) -> Option<Self> {
-        let content = msg.content().0;
-        Self::from_parts(msg.id(), msg.date(), &content)
+        msg.with_content(|content| Self::from_parts(msg.id(), msg.date(), content))
     }
 
     fn from_parts(
@@ -190,7 +189,8 @@ mod imp {
     #[derive(Debug, Default)]
     pub(crate) struct MediaViewer {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
-        pub(super) chat_id: Cell<i64>,
+        pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) topic_id: RefCell<Option<tdlib::enums::MessageTopic>>,
         pub(super) items: RefCell<Vec<ViewerMediaItem>>,
         pub(super) current_index: Cell<usize>,
         pub(super) load_generation: Cell<u64>,
@@ -296,8 +296,12 @@ impl MediaViewer {
         let imp = self.imp();
         let chat = message.chat_();
         let session = chat.session_();
+        let topic_id = message.forum_topic_id().map(|forum_topic_id| {
+            tdlib::enums::MessageTopic::Forum(tdlib::types::MessageTopicForum { forum_topic_id })
+        });
         imp.session.set(Some(&session));
-        imp.chat_id.set(chat.id());
+        imp.chat.set(Some(&chat));
+        imp.topic_id.replace(topic_id.clone());
         imp.has_more_older.set(true);
         imp.has_more_newer.set(true);
         imp.is_loading_older.set(false);
@@ -312,7 +316,7 @@ impl MediaViewer {
         imp.current_index.set(0);
 
         self.show_current_item();
-        self.load_initial_gallery(chat.id(), target_id, &session);
+        self.load_initial_gallery(&chat, target_id, topic_id);
     }
 
     pub(crate) fn pause_media(&self) {
@@ -704,30 +708,36 @@ impl MediaViewer {
 
     fn load_initial_gallery(
         &self,
-        chat_id: i64,
+        chat: &model::Chat,
         anchor_message_id: i64,
-        session: &model::ClientStateSession,
+        topic_id: Option<tdlib::enums::MessageTopic>,
     ) {
-        let client_id = session.client_().id();
+        let target_chat_id = chat.id();
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
+            #[weak]
+            chat,
             async move {
-                let res = tdlib::functions::search_chat_messages(
-                    chat_id,
-                    None,
-                    String::new(),
-                    None,
-                    anchor_message_id,
-                    -25,
-                    50,
-                    Some(tdlib::enums::SearchMessagesFilter::PhotoAndVideo),
-                    client_id,
-                )
-                .await;
+                let res = chat
+                    .search_messages(
+                        topic_id.clone(),
+                        String::new(),
+                        anchor_message_id,
+                        -25,
+                        50,
+                        Some(tdlib::enums::SearchMessagesFilter::PhotoAndVideo),
+                    )
+                    .await;
+
+                if obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
+                    || *obj.imp().topic_id.borrow() != topic_id
+                {
+                    return;
+                }
 
                 match res {
-                    Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) => {
+                    Ok(found) => {
                         obj.merge_gallery_messages(found.messages, Some(anchor_message_id));
                     }
                     Err(e) => {
@@ -774,7 +784,7 @@ impl MediaViewer {
         if imp.is_loading_older.get() || !imp.has_more_older.get() {
             return;
         }
-        let Some(session) = imp.session.upgrade() else {
+        let Some(chat) = imp.chat.upgrade() else {
             return;
         };
         let oldest_id = {
@@ -786,28 +796,34 @@ impl MediaViewer {
         };
 
         imp.is_loading_older.set(true);
-        let chat_id = imp.chat_id.get();
-        let client_id = session.client_().id();
+        let target_chat_id = chat.id();
+        let topic_id = imp.topic_id.borrow().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
+            #[weak]
+            chat,
             async move {
-                let res = tdlib::functions::search_chat_messages(
-                    chat_id,
-                    None,
-                    String::new(),
-                    None,
-                    from_id,
-                    0,
-                    30,
-                    Some(tdlib::enums::SearchMessagesFilter::PhotoAndVideo),
-                    client_id,
-                )
-                .await;
+                let res = chat
+                    .search_messages(
+                        topic_id.clone(),
+                        String::new(),
+                        from_id,
+                        0,
+                        30,
+                        Some(tdlib::enums::SearchMessagesFilter::PhotoAndVideo),
+                    )
+                    .await;
+
+                if obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
+                    || *obj.imp().topic_id.borrow() != topic_id
+                {
+                    return;
+                }
 
                 obj.imp().is_loading_older.set(false);
-                if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = res {
+                if let Ok(found) = res {
                     let count_before = obj.imp().items.borrow().len();
                     if found.next_from_message_id == 0 || found.messages.is_empty() {
                         obj.imp().has_more_older.set(false);
@@ -826,7 +842,7 @@ impl MediaViewer {
         if imp.is_loading_newer.get() || !imp.has_more_newer.get() {
             return;
         }
-        let Some(session) = imp.session.upgrade() else {
+        let Some(chat) = imp.chat.upgrade() else {
             return;
         };
         let newest_id = {
@@ -838,28 +854,34 @@ impl MediaViewer {
         };
 
         imp.is_loading_newer.set(true);
-        let chat_id = imp.chat_id.get();
-        let client_id = session.client_().id();
+        let target_chat_id = chat.id();
+        let topic_id = imp.topic_id.borrow().clone();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
             self,
+            #[weak]
+            chat,
             async move {
-                let res = tdlib::functions::search_chat_messages(
-                    chat_id,
-                    None,
-                    String::new(),
-                    None,
-                    from_id,
-                    -30,
-                    30,
-                    Some(tdlib::enums::SearchMessagesFilter::PhotoAndVideo),
-                    client_id,
-                )
-                .await;
+                let res = chat
+                    .search_messages(
+                        topic_id.clone(),
+                        String::new(),
+                        from_id,
+                        -30,
+                        30,
+                        Some(tdlib::enums::SearchMessagesFilter::PhotoAndVideo),
+                    )
+                    .await;
+
+                if obj.imp().chat.upgrade().is_none_or(|c| c.id() != target_chat_id)
+                    || *obj.imp().topic_id.borrow() != topic_id
+                {
+                    return;
+                }
 
                 obj.imp().is_loading_newer.set(false);
-                if let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) = res {
+                if let Ok(found) = res {
                     let count_before = obj.imp().items.borrow().len();
                     obj.merge_gallery_messages(found.messages, None);
                     if obj.imp().items.borrow().len() == count_before {
@@ -1188,7 +1210,10 @@ impl MediaViewer {
         }
         self.update_video_progress(&media);
 
-        if !is_animation || crate::application::autoplay_animations() {
+        if !is_animation {
+            crate::services::media_playback::MediaPlaybackService::global().pause();
+            media.play();
+        } else if crate::application::autoplay_animations() {
             media.play();
         }
     }
@@ -1237,6 +1262,9 @@ impl MediaViewer {
             if media.is_playing() {
                 media.pause();
             } else {
+                if !media.is_muted() {
+                    crate::services::media_playback::MediaPlaybackService::global().pause();
+                }
                 media.play();
             }
         }
@@ -1248,7 +1276,11 @@ impl MediaViewer {
         }
         let media = self.imp().media_file.borrow().clone();
         if let Some(media) = media {
-            media.set_muted(!media.is_muted());
+            let new_muted = !media.is_muted();
+            if !new_muted && media.is_playing() {
+                crate::services::media_playback::MediaPlaybackService::global().pause();
+            }
+            media.set_muted(new_muted);
         }
     }
 

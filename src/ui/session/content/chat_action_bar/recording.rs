@@ -151,7 +151,6 @@ impl ChatActionBar {
         let target_chat_id = chat.id();
         let target_topic_id = imp.topic_id.borrow().clone();
         let target_reply_to = self.current_reply_to();
-        let client_id = chat.session_().client_().id();
 
         self.stop_recording_timer();
         imp.recording_busy.set(true);
@@ -180,15 +179,9 @@ impl ChatActionBar {
                     },
                 );
 
-                if let Err(e) = tdlib::functions::send_message(
-                    target_chat_id,
-                    target_topic_id.clone(),
-                    target_reply_to,
-                    None,
-                    content,
-                    client_id,
-                )
-                .await
+                if let Err(e) = chat
+                    .send_message(target_topic_id.clone(), target_reply_to, content)
+                    .await
                 {
                     log::warn!("Error sending voice note: {e:?}");
                     utils::show_toast(self, gettext("Failed to send voice message"));
@@ -216,12 +209,9 @@ impl ChatActionBar {
         let Some(chat) = self.chat() else {
             return;
         };
-        let chat_id = chat.id();
         let topic_id = self.imp().topic_id.borrow().clone();
-        let client_id = chat.session_().client_().id();
         utils::spawn(async move {
-            let _ = tdlib::functions::send_chat_action(chat_id, topic_id, Some(action), client_id)
-                .await;
+            let _ = chat.send_chat_action(topic_id, Some(action)).await;
         });
     }
 

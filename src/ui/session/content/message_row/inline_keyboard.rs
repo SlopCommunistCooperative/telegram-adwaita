@@ -331,16 +331,14 @@ async fn callback_query(
     let Some(chat) = message.chat() else {
         return;
     };
-    let client_id = chat.session_().client_().id();
 
     let result = {
         let _busy = BusyGuard::new(button);
-        tdlib::functions::get_callback_query_answer(chat.id(), message.id(), payload, client_id)
-            .await
+        chat.get_callback_query_answer(message.id(), payload).await
     };
 
     match result {
-        Ok(tdlib::enums::CallbackQueryAnswer::CallbackQueryAnswer(answer)) => {
+        Ok(answer) => {
             show_callback_answer(button, answer);
         }
         Err(e) => {
@@ -405,13 +403,11 @@ async fn login_url(
     let Some(chat) = message.chat() else {
         return;
     };
-    let chat_id = chat.id();
     let message_id = message.id();
-    let client_id = chat.session_().client_().id();
 
     let info = {
         let _busy = BusyGuard::new(button);
-        tdlib::functions::get_login_url_info(chat_id, message_id, data.id, client_id).await
+        chat.get_login_url_info(message_id, data.id).await
     };
 
     match info {
@@ -478,19 +474,13 @@ async fn login_url(
             let allow_write_access = write_access.is_some_and(|c| c.is_active());
             let result = {
                 let _busy = BusyGuard::new(button);
-                tdlib::functions::get_login_url(
-                    chat_id,
-                    message_id,
-                    data.id,
-                    allow_write_access,
-                    client_id,
-                )
-                .await
+                chat.get_login_url(message_id, data.id, allow_write_access)
+                    .await
             };
 
             match result {
-                Ok(tdlib::enums::HttpUrl::HttpUrl(http_url)) => {
-                    bot_hooks::open_url(button, &http_url.url);
+                Ok(url) => {
+                    bot_hooks::open_url(button, &url);
                 }
                 Err(e) => {
                     log::warn!("Failed to get login URL: {e:?}");
@@ -578,16 +568,15 @@ async fn open_user(button: &gtk::Button, message: &model::Message, user_id: i64)
         return;
     };
     let session = chat.session_();
-    let client_id = session.client_().id();
 
     let result = {
         let _busy = BusyGuard::new(button);
-        tdlib::functions::create_private_chat(user_id, false, client_id).await
+        session.create_private_chat(user_id, false).await
     };
 
     match result {
-        Ok(tdlib::enums::Chat::Chat(td_chat)) => {
-            if let Some(target) = session.try_chat(td_chat.id) {
+        Ok(chat_id) => {
+            if let Some(target) = session.try_chat(chat_id) {
                 if !bot_hooks::select_chat_in_sidebar(button, &target) {
                     utils::show_toast(button, gettext("Could not open the chat"));
                 }

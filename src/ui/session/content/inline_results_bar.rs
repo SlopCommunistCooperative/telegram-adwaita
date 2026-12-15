@@ -763,10 +763,9 @@ impl InlineResultsBar {
         let Some(chat) = imp.chat.upgrade() else {
             return;
         };
-        let client_id = chat.session_().client_().id();
-        let chat_id = chat.id();
+        let session = chat.session_();
 
-        let bot = self.resolve_bot(client_id, &username).await;
+        let bot = self.resolve_bot(&session, &username).await;
         if !imp.paging.borrow().is_current(generation) {
             return;
         }
@@ -785,22 +784,16 @@ impl InlineResultsBar {
         imp.revealer.set_reveal_child(true);
         self.update_status();
 
-        let result = tdlib::functions::get_inline_query_results(
-            bot.user_id,
-            chat_id,
-            None,
-            query,
-            offset,
-            client_id,
-        )
-        .await;
+        let result = chat
+            .get_inline_query_results(bot.user_id, query, offset)
+            .await;
 
         if !imp.paging.borrow().is_current(generation) {
             return;
         }
 
         match result {
-            Ok(tdlib::enums::InlineQueryResults::InlineQueryResults(results)) => {
+            Ok(results) => {
                 self.apply_page(generation, results, first_page);
             }
             Err(e) => {
@@ -814,32 +807,23 @@ impl InlineResultsBar {
         }
     }
 
-    async fn resolve_bot(&self, client_id: i32, username: &str) -> Option<BotInfo> {
+    async fn resolve_bot(
+        &self,
+        session: &model::ClientStateSession,
+        username: &str,
+    ) -> Option<BotInfo> {
+        let client_id = session.client_().id();
         let key = (client_id, username.to_ascii_lowercase());
         if let Some(cached) = self.imp().bot_cache.borrow().get(&key) {
             return cached.clone();
         }
 
-        let td_chat = match tdlib::functions::search_public_chat(username.to_owned(), client_id)
-            .await
-        {
-            Ok(tdlib::enums::Chat::Chat(chat)) => chat,
-            Err(e) => {
-                // 400 = definitely no such public chat; anything else may be transient.
-                if e.code == 400 {
-                    self.imp().bot_cache.borrow_mut().insert(key, None);
-                }
+        let user = match session.resolve_public_bot_user(username.to_owned()).await {
+            Ok(Some(user)) => user,
+            Ok(None) => {
+                self.imp().bot_cache.borrow_mut().insert(key, None);
                 return None;
             }
-        };
-
-        let tdlib::enums::ChatType::Private(private) = td_chat.r#type else {
-            self.imp().bot_cache.borrow_mut().insert(key, None);
-            return None;
-        };
-
-        let user = match tdlib::functions::get_user(private.user_id, client_id).await {
-            Ok(tdlib::enums::User::User(user)) => user,
             Err(e) => {
                 log::debug!("Could not load inline bot user: {e:?}");
                 return None;
@@ -969,16 +953,14 @@ impl InlineResultsBar {
                 let Some(chat) = imp.chat.upgrade() else {
                     return;
                 };
-                let client_id = chat.session_().client_().id();
+                let session = chat.session_();
                 utils::spawn(clone!(
                     #[weak(rename_to = obj)]
                     self,
                     async move {
-                        let bot_chat =
-                            match tdlib::functions::create_private_chat(bot.user_id, false, client_id)
-                                .await
-                            {
-                                Ok(tdlib::enums::Chat::Chat(chat)) => chat,
+                        let bot_chat_id =
+                            match session.create_private_chat(bot.user_id, false).await {
+                                Ok(chat_id) => chat_id,
                                 Err(e) => {
                                     log::warn!("Could not open bot chat: {e:?}");
                                     utils::show_toast(&obj, gettext("Could not open the bot chat"));
@@ -986,20 +968,16 @@ impl InlineResultsBar {
                                 }
                             };
 
-                        if let Err(e) = tdlib::functions::send_bot_start_message(
-                            bot.user_id,
-                            bot_chat.id,
-                            parameter,
-                            client_id,
-                        )
-                        .await
+                        if let Err(e) = session
+                            .send_bot_start_message(bot.user_id, bot_chat_id, parameter)
+                            .await
                         {
                             log::warn!("Could not start bot: {e:?}");
                             utils::show_toast(&obj, gettext("Could not start the bot"));
                             return;
                         }
 
-                        obj.emit_by_name::<()>("open-bot-chat", &[&bot_chat.id]);
+                        obj.emit_by_name::<()>("open-bot-chat", &[&bot_chat_id]);
                         obj.dismiss();
                     }
                 ));
@@ -1019,8 +997,6 @@ impl InlineResultsBar {
             return;
         };
 
-        let client_id = chat.session_().client_().id();
-        let chat_id = chat.id();
         let topic = imp.topic.borrow().clone();
         let reply_to = imp.reply_to.get().map(|message_id| {
             tdlib::enums::InputMessageReplyTo::Message(tdlib::types::InputMessageReplyToMessage {
@@ -1035,10 +1011,9 @@ impl InlineResultsBar {
             #[weak(rename_to = obj)]
             self,
             async move {
-                let result = tdlib::functions::send_inline_query_result_message(
-                    chat_id, topic, reply_to, None, query_id, result_id, false, client_id,
-                )
-                .await;
+                let result = chat
+                    .send_inline_query_result_message(topic, reply_to, query_id, result_id)
+                    .await;
                 obj.imp().sending.set(false);
 
                 match result {

@@ -490,7 +490,10 @@ impl WebAppWindow {
         if let Some(launch_id) = launch_id {
             let client_id = self.config().request.client_id;
             utils::spawn(async move {
-                if let Err(e) = tdlib::functions::close_web_app(launch_id, client_id).await {
+                if let Err(e) =
+                    crate::model::ClientStateSession::close_web_app_for_client(client_id, launch_id)
+                        .await
+                {
                     log::warn!("closeWebApp failed: {}", e.message);
                 }
             });

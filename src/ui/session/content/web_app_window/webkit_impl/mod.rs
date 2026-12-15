@@ -96,14 +96,14 @@ async fn resolve(request: &WebAppRequest, source: LaunchSource) -> Result<Resolv
             topic_id,
             reply_to,
         } => {
-            let tdlib::enums::WebAppInfo::WebAppInfo(info) = tdlib::functions::open_web_app(
+            let info = crate::model::ClientStateSession::open_web_app_for_client(
+                client_id,
                 request.chat_id,
                 request.bot_user_id,
                 url,
                 topic_id,
                 reply_to,
                 params,
-                client_id,
             )
             .await
             .map_err(|e| e.message)?;
@@ -116,12 +116,12 @@ async fn resolve(request: &WebAppRequest, source: LaunchSource) -> Result<Resolv
             })
         }
         LaunchSource::Main { start_parameter } => {
-            let tdlib::enums::MainWebApp::MainWebApp(app) = tdlib::functions::get_main_web_app(
+            let app = crate::model::ClientStateSession::get_main_web_app_for_client(
+                client_id,
                 request.chat_id,
                 request.bot_user_id,
                 start_parameter,
                 params,
-                client_id,
             )
             .await
             .map_err(|e| e.message)?;
@@ -134,13 +134,17 @@ async fn resolve(request: &WebAppRequest, source: LaunchSource) -> Result<Resolv
             })
         }
         LaunchSource::Simple { url, button_text } => {
-            let tdlib::enums::HttpUrl::HttpUrl(http_url) =
-                tdlib::functions::get_web_app_url(request.bot_user_id, url, params, client_id)
-                    .await
-                    .map_err(|e| e.message)?;
+            let resolved_url = crate::model::ClientStateSession::get_web_app_url_for_client(
+                client_id,
+                request.bot_user_id,
+                url,
+                params,
+            )
+            .await
+            .map_err(|e| e.message)?;
 
             Ok(Resolved {
-                url: http_url.url,
+                url: resolved_url,
                 launch_id: None,
                 send_data_button: Some(button_text),
                 mode: WebAppOpenMode::FullSize,
@@ -151,21 +155,21 @@ async fn resolve(request: &WebAppRequest, source: LaunchSource) -> Result<Resolv
             start_parameter,
             allow_write_access,
         } => {
-            let tdlib::enums::HttpUrl::HttpUrl(http_url) =
-                tdlib::functions::get_web_app_link_url(
+            let resolved_url =
+                crate::model::ClientStateSession::get_web_app_link_url_for_client(
+                    client_id,
                     request.chat_id,
                     request.bot_user_id,
                     short_name,
                     start_parameter,
                     allow_write_access,
                     params,
-                    client_id,
                 )
                 .await
                 .map_err(|e| e.message)?;
 
             Ok(Resolved {
-                url: http_url.url,
+                url: resolved_url,
                 launch_id: None,
                 send_data_button: None,
                 mode: WebAppOpenMode::FullSize,

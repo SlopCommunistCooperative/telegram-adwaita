@@ -538,8 +538,15 @@ impl Message {
         self.imp().is_archived.set(archived);
     }
 
+    pub(crate) fn with_content<R>(
+        &self,
+        f: impl FnOnce(&tdlib::enums::MessageContent) -> R,
+    ) -> R {
+        f(&self.imp().content.borrow().0)
+    }
+
     fn set_content(&self, content: model::BoxedMessageContent) {
-        if self.content() == content {
+        if *self.imp().content.borrow() == content {
             return;
         }
         let imp = self.imp();

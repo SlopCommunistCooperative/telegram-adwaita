@@ -1356,8 +1356,7 @@ impl ChatHistory {
             dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
 
             if dialog.choose_future(self.parent_window().as_ref()).await == "yes" {
-                match tdlib::functions::leave_chat(chat.id(), chat.session_().client_().id()).await
-                {
+                match chat.leave().await {
                     Ok(_) => {
                         // Unselect recently left chat
                         utils::ancestor::<_, ui::Sidebar>(self)
@@ -1648,12 +1647,11 @@ impl ChatHistory {
             let client_id = chat.session_().client_().id();
 
             utils::spawn(async move {
-                if let Err(e) = tdlib::functions::view_messages(
+                if let Err(e) = model::Chat::mark_messages_viewed_for_client(
+                    client_id,
                     chat_id,
                     viewed_message_ids,
-                    None,
                     true,
-                    client_id,
                 )
                 .await
                 {
