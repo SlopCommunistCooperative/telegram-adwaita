@@ -33,6 +33,12 @@ mod bar_imp {
         pub(super) selected_topic_id: Cell<i32>,
         pub(super) load_generation: Cell<u64>,
         pub(super) topics: RefCell<Vec<tdlib::types::ForumTopic>>,
+        pub(super) vertical: Cell<bool>,
+        pub(super) outer_box: OnceCell<gtk::Box>,
+        pub(super) bar_row: OnceCell<gtk::Box>,
+        pub(super) scrolled: OnceCell<gtk::ScrolledWindow>,
+        pub(super) separator: OnceCell<gtk::Separator>,
+        pub(super) dock_button: OnceCell<gtk::Button>,
         pub(super) pills_box: gtk::Box,
         pub(super) buttons: RefCell<Vec<(i32, gtk::ToggleButton)>>,
     }
@@ -48,9 +54,12 @@ mod bar_imp {
         fn signals() -> &'static [Signal] {
             static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
             SIGNALS.get_or_init(|| {
-                vec![Signal::builder("topic-selected")
-                    .param_types([i32::static_type()])
-                    .build()]
+                vec![
+                    Signal::builder("topic-selected")
+                        .param_types([i32::static_type()])
+                        .build(),
+                    Signal::builder("dock-toggled").build(),
+                ]
             })
         }
 
@@ -157,13 +166,111 @@ impl ForumTopicsBar {
             }
         ));
 
-        bar_row.append(&scrolled);
-        bar_row.append(&all_topics_button);
+        let dock_button = gtk::Button::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text(gettext("Dock Topics on the Left"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular"])
+            .build();
+        dock_button.connect_clicked(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_| {
+                obj.toggle_dock();
+            }
+        ));
 
+        let controls_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .valign(gtk::Align::Center)
+            .build();
+        controls_box.append(&dock_button);
+        controls_box.append(&all_topics_button);
+
+        bar_row.append(&scrolled);
+        bar_row.append(&controls_box);
+
+        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
         outer.append(&bar_row);
-        outer.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        outer.append(&separator);
+
+        let _ = imp.outer_box.set(outer.clone());
+        let _ = imp.bar_row.set(bar_row);
+        let _ = imp.scrolled.set(scrolled);
+        let _ = imp.separator.set(separator);
+        let _ = imp.dock_button.set(dock_button);
 
         self.set_child(Some(&outer));
+    }
+
+    pub(crate) fn is_vertical(&self) -> bool {
+        self.imp().vertical.get()
+    }
+
+    pub(crate) fn toggle_dock(&self) {
+        let imp = self.imp();
+        let vertical = !imp.vertical.get();
+        imp.vertical.set(vertical);
+
+        if let Some(outer) = imp.outer_box.get() {
+            outer.set_orientation(if vertical {
+                gtk::Orientation::Horizontal
+            } else {
+                gtk::Orientation::Vertical
+            });
+        }
+        if let Some(bar_row) = imp.bar_row.get() {
+            bar_row.set_orientation(if vertical {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            });
+            bar_row.set_width_request(if vertical { 210 } else { -1 });
+        }
+        imp.pills_box.set_orientation(if vertical {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        });
+        if let Some(scrolled) = imp.scrolled.get() {
+            if vertical {
+                scrolled.set_hscrollbar_policy(gtk::PolicyType::Never);
+                scrolled.set_vscrollbar_policy(gtk::PolicyType::Automatic);
+                scrolled.set_vexpand(true);
+            } else {
+                scrolled.set_hscrollbar_policy(gtk::PolicyType::Automatic);
+                scrolled.set_vscrollbar_policy(gtk::PolicyType::Never);
+                scrolled.set_vexpand(false);
+            }
+        }
+        if let Some(sep) = imp.separator.get() {
+            sep.set_orientation(if vertical {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            });
+        }
+        if let Some(btn) = imp.dock_button.get() {
+            btn.set_tooltip_text(Some(&if vertical {
+                gettext("Dock Topics at the Top")
+            } else {
+                gettext("Dock Topics on the Left")
+            }));
+        }
+
+        self.emit_by_name::<()>("dock-toggled", &[]);
+    }
+
+    pub(crate) fn connect_dock_toggled<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("dock-toggled", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+            None
+        })
     }
 
     pub(crate) fn chat(&self) -> Option<model::Chat> {

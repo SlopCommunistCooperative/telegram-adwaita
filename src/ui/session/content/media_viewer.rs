@@ -200,6 +200,7 @@ mod imp {
         pub(super) has_more_older: Cell<bool>,
         pub(super) has_more_newer: Cell<bool>,
         pub(super) updating_scale: Cell<bool>,
+        pub(super) arrows_hidden_by_swipe: Cell<bool>,
         pub(super) media_file: RefCell<Option<crate::ui::PlayerStream>>,
         pub(super) current_local_path: RefCell<Option<String>>,
 
@@ -578,6 +579,41 @@ impl MediaViewer {
         overlay.add_overlay(&next_btn);
         overlay.add_overlay(&bottom_box);
 
+        // Horizontal swipe navigation (touch & touchpad) when fitted to window;
+        // hides arrow buttons during swipe until the pointer moves again.
+        let swipe = gtk::GestureSwipe::new();
+        swipe.connect_swipe(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, vx, vy| {
+                if !obj.imp().fit_to_window.get() {
+                    return;
+                }
+                if vx.abs() < 120.0 || vx.abs() <= vy.abs() {
+                    return;
+                }
+                obj.imp().arrows_hidden_by_swipe.set(true);
+                if vx < 0.0 {
+                    obj.navigate_next();
+                } else {
+                    obj.navigate_prev();
+                }
+            }
+        ));
+        scrolled.add_controller(swipe);
+
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |_, _, _| {
+                if obj.imp().arrows_hidden_by_swipe.replace(false) {
+                    obj.update_navigation_ui();
+                }
+            }
+        ));
+        overlay.add_controller(motion);
+
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header_bar);
         toolbar_view.set_content(Some(&overlay));
@@ -855,11 +891,12 @@ impl MediaViewer {
         let len = imp.items.borrow().len();
         let idx = imp.current_index.get();
 
+        let hide_arrows = imp.arrows_hidden_by_swipe.get();
         if let Some(prev_btn) = imp.prev_button.borrow().as_ref() {
-            prev_btn.set_visible(idx > 0);
+            prev_btn.set_visible(!hide_arrows && idx > 0);
         }
         if let Some(next_btn) = imp.next_button.borrow().as_ref() {
-            next_btn.set_visible(idx + 1 < len);
+            next_btn.set_visible(!hide_arrows && idx + 1 < len);
         }
 
         let item_opt = imp.items.borrow().get(idx).cloned();

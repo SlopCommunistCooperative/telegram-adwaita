@@ -206,6 +206,25 @@ impl Application {
         ));
         self.add_action(&action_select_chat);
 
+        // Mark chat read (used by desktop notification "Mark as Read" action button)
+        let action_mark_chat_read = gio::SimpleAction::new(
+            "mark-chat-read",
+            Some(glib::VariantTy::new("(ixx)").unwrap()),
+        );
+        action_mark_chat_read.connect_activate(clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |_, data| {
+                if let Some((client_id, chat_id, message_id)) =
+                    data.and_then(|v| v.get::<(i32, i64, i64)>())
+                {
+                    app.main_window()
+                        .mark_chat_read(client_id, chat_id, message_id);
+                }
+            }
+        ));
+        self.add_action(&action_mark_chat_read);
+
         // New login on production server
         let action_new_login_production_server =
             gio::SimpleAction::new("new-login-production-server", None);

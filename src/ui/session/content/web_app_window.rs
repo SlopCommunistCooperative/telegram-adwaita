@@ -389,10 +389,60 @@ mod webkit_impl {
         }
     }
 
+    /// Marker file recording that the user accepted the third-party Mini App warning for a bot.
+    const ACCEPTED_FILE: &str = "accepted";
+
+    fn bot_data_dir(session_key: &str, bot_user_id: i64) -> std::path::PathBuf {
+        let key = crate::web_app_storage::sanitize_path_component(session_key);
+        utils::data_dir()
+            .join("webapps")
+            .join(key)
+            .join(format!("bot-{bot_user_id}"))
+    }
+
+    async fn accept_bot(parent: Option<&gtk::Widget>, request: &WebAppRequest) -> bool {
+        let dir = bot_data_dir(&request.session_key, request.bot_user_id);
+        let marker = dir.join(ACCEPTED_FILE);
+        if marker.exists() {
+            return true;
+        }
+        let Some(parent) = parent else {
+            return true;
+        };
+
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettext_f("Open {bot}?", &[("bot", &request.bot_name)]))
+            .body(gettext(
+                "This Mini App is made by a third party, not by Telegram. It will receive your \
+                 name, username, language, and theme colors, and can store isolated data for this bot.",
+            ))
+            .build();
+        dialog.add_responses(&[("cancel", &gettext("_Cancel")), ("open", &gettext("_Open"))]);
+        dialog.set_default_response(Some("open"));
+        dialog.set_close_response("cancel");
+        dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+
+        if dialog.choose_future(Some(parent)).await != "open" {
+            return false;
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&marker, b"")) {
+            log::warn!(
+                "Could not record Mini App consent for bot {}: {e}",
+                request.bot_user_id
+            );
+        }
+        true
+    }
+
     pub(super) fn launch_impl(parent: &gtk::Widget, request: WebAppRequest, source: LaunchSource) {
         let parent = parent.downgrade();
 
         utils::spawn(async move {
+            let parent_widget = parent.upgrade();
+            if !accept_bot(parent_widget.as_ref(), &request).await {
+                return;
+            }
+
             let result = resolve(&request, source).await;
             let parent = parent.upgrade();
 
@@ -420,16 +470,20 @@ mod webkit_impl {
 
     // ─── WebKit plumbing ─────────────────────────────────────────────────────────────────
 
-    /// One persistent `NetworkSession` (cookies, localStorage, cache) per account.
-    fn network_session(session_key: &str) -> webkit6::NetworkSession {
-        let key = crate::web_app_storage::sanitize_path_component(session_key);
+    /// One persistent, isolated `NetworkSession` (cookies, localStorage, cache) per (account, bot).
+    fn network_session(session_key: &str, bot_user_id: i64) -> webkit6::NetworkSession {
+        let map_key = format!(
+            "{}:{}",
+            crate::web_app_storage::sanitize_path_component(session_key),
+            bot_user_id
+        );
 
         NETWORK_SESSIONS.with(|sessions| {
             sessions
                 .borrow_mut()
-                .entry(key.clone())
+                .entry(map_key)
                 .or_insert_with(|| {
-                    let base = utils::data_dir().join("webapps").join(&key);
+                    let base = bot_data_dir(session_key, bot_user_id);
                     let data = base.join("web-data");
                     let cache = base.join("web-cache");
                     for dir in [&data, &cache] {
@@ -630,7 +684,7 @@ mod webkit_impl {
             settings.set_javascript_can_access_clipboard(false);
 
             let webview = webkit6::WebView::builder()
-                .network_session(&network_session(&request.session_key))
+                .network_session(&network_session(&request.session_key, request.bot_user_id))
                 .user_content_manager(&content_manager)
                 .settings(&settings)
                 .hexpand(true)
@@ -662,6 +716,21 @@ mod webkit_impl {
                 .build();
             header.pack_start(&back_button);
 
+            let detach_button = gtk::Button::builder()
+                .icon_name("window-new-symbolic")
+                .tooltip_text(gettext("Open in Standalone Window"))
+                .build();
+            detach_button.connect_clicked(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                move |btn| {
+                    obj.set_transient_for(gtk::Window::NONE);
+                    obj.set_destroy_with_parent(false);
+                    btn.set_visible(false);
+                    obj.present();
+                }
+            ));
+
             let menu = gio::Menu::new();
             let menu_button = gtk::MenuButton::builder()
                 .icon_name("view-more-symbolic")
@@ -670,6 +739,7 @@ mod webkit_impl {
                 .tooltip_text(gettext("Main Menu"))
                 .build();
             header.pack_end(&menu_button);
+            header.pack_end(&detach_button);
 
             // Bottom bar with the Main/Secondary buttons.
             let (main_button, main_label, main_spinner) = Self::build_bar_button("webapp-main-button");

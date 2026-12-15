@@ -775,4 +775,28 @@ impl Chat {
         )
         .await
     }
+
+    /// Finds the oldest unread message that mentions the current user in this chat
+    /// (or in the given forum topic).
+    pub(crate) async fn oldest_unread_mention(
+        &self,
+        topic: Option<tdlib::enums::MessageTopic>,
+    ) -> Result<Option<MessageId>, tdlib::types::Error> {
+        let client_id = self.session_().client_().id();
+        let result = tdlib::functions::search_chat_messages(
+            self.id(),
+            topic,
+            String::new(),
+            None,
+            0,
+            0,
+            100,
+            Some(tdlib::enums::SearchMessagesFilter::UnreadMention),
+            client_id,
+        )
+        .await;
+
+        let tdlib::enums::FoundChatMessages::FoundChatMessages(data) = result?;
+        Ok(data.messages.iter().map(|m| m.id).min())
+    }
 }

@@ -177,6 +177,8 @@ mod imp {
         #[template_child]
         pub(super) top_bars_box: TemplateChild<gtk::Box>,
         #[template_child]
+        pub(super) side_bars_box: TemplateChild<gtk::Box>,
+        #[template_child]
         pub(super) bottom_bars_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub(super) background: TemplateChild<ui::Background>,
@@ -216,7 +218,10 @@ mod imp {
                 "chat-history.toggle-search",
             );
             klass.install_action("chat-history.scroll-down", None, move |widget, _, _| {
-                widget.scroll_down();
+                widget.handle_scroll_down();
+            });
+            klass.install_action("chat-history.scroll-to-mention", None, move |widget, _, _| {
+                widget.scroll_to_mention();
             });
             klass.install_action(
                 "chat-history.reply",
@@ -1032,6 +1037,13 @@ impl ChatHistory {
                 obj.set_active_topic(topic_id);
             }
         ));
+        forum_topics_bar.connect_dock_toggled(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |bar| {
+                obj.reparent_forum_topics_bar(bar);
+            }
+        ));
         imp.top_bars_box.append(&forum_topics_bar);
         let _ = imp.forum_topics_bar.set(forum_topics_bar);
 
@@ -1438,6 +1450,68 @@ impl ChatHistory {
 
         self.imp().sticky.set(sticky);
         self.notify("sticky");
+    }
+
+    fn reparent_forum_topics_bar(&self, bar: &ui::ForumTopicsBar) {
+        let imp = self.imp();
+        if let Some(parent) = bar.parent().and_downcast::<gtk::Box>() {
+            parent.remove(bar);
+        }
+        if bar.is_vertical() {
+            imp.side_bars_box.append(bar);
+        } else {
+            imp.top_bars_box.append(bar);
+        }
+    }
+
+    fn handle_scroll_down(&self) {
+        let imp = self.imp();
+        // If we are far from the newest message (e.g. after jumping back in history),
+        // reload at the newest message; otherwise scroll straight to the bottom.
+        let needs_reload = self
+            .chat()
+            .and_then(|chat| chat.last_message().map(|m| m.id()))
+            .is_some_and(|newest_id| {
+                imp.model
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|model| model.find_position_by_message_id(newest_id).is_none())
+            });
+        if needs_reload {
+            if let Some(chat) = self.chat() {
+                self.load_history_for_chat(&chat, imp.active_topic_id.get());
+                return;
+            }
+        }
+        self.set_sticky(true);
+        self.scroll_down();
+    }
+
+    fn scroll_to_mention(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let active_topic_id = self.imp().active_topic_id.get();
+        let message_topic = ui::message_topic_from_id(active_topic_id);
+        utils::spawn(clone!(
+            #[weak(rename_to = obj)]
+            self,
+            #[weak]
+            chat,
+            async move {
+                match chat.oldest_unread_mention(message_topic).await {
+                    Ok(Some(message_id)) => {
+                        if obj.chat().as_ref() == Some(&chat)
+                            && obj.imp().active_topic_id.get() == active_topic_id
+                        {
+                            obj.jump_to_message(message_id);
+                        }
+                    }
+                    Ok(None) => log::debug!("No unread mention in chat {}", chat.id()),
+                    Err(e) => log::warn!("Failed to find unread mentions: {e:?}"),
+                }
+            }
+        ));
     }
 
     fn scroll_down(&self) {
