@@ -14,7 +14,7 @@ use crate::utils;
 pub(crate) use crate::utils::{
     autoplay_animations, send_with_ctrl_enter, set_autoplay_animations, set_send_with_ctrl_enter,
     set_time_format_mode, subscribe_time_format_changed, time_format_mode, TIME_FORMAT_12H,
-    TIME_FORMAT_24H, TIME_FORMAT_SYSTEM,
+    TIME_FORMAT_24H,
 };
 
 mod imp {

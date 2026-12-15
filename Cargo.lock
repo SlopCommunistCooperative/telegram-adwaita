@@ -2485,6 +2485,8 @@ dependencies = [
  "serde_json",
  "tdlib-rs",
  "temp-dir 0.2.0",
+ "tg-foundation",
+ "tg-storage",
  "thiserror 2.0.21",
  "tlottie",
  "webkit6",
@@ -2501,6 +2503,24 @@ name = "temp-dir"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "016ef9739649996fcc983b9c588fe3d557cf216d4d98503ce1b057ab5a66d689"
+
+[[package]]
+name = "tg-foundation"
+version = "0.1.0"
+
+[[package]]
+name = "tg-storage"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tdlib-rs",
+ "temp-dir 0.2.0",
+ "tg-foundation",
+]
 
 [[package]]
 name = "thiserror"

@@ -150,12 +150,8 @@ impl Search {
         f: F,
     ) -> glib::SignalHandlerId {
         self.connect_local("chat-selected", true, move |values| {
-            let Some(obj) = values.first().and_then(|v| v.get::<Self>().ok()) else {
-                return None;
-            };
-            let Some(chat) = values.get(1).and_then(|v| v.get::<model::Chat>().ok()) else {
-                return None;
-            };
+            let obj = values.first().and_then(|v| v.get::<Self>().ok())?;
+            let chat = values.get(1).and_then(|v| v.get::<model::Chat>().ok())?;
             f(&obj, chat);
             None
         })

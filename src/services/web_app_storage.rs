@@ -7,9 +7,7 @@ use std::path::Path;
 pub(crate) use tg_storage::web_app_storage::sanitize_path_component;
 pub(crate) use tg_storage::web_app_storage::StorageError;
 pub(crate) use tg_storage::web_app_storage::StorageKind;
-pub(crate) use tg_storage::web_app_storage::MAX_DEVICE_TOTAL_BYTES;
-pub(crate) use tg_storage::web_app_storage::MAX_KEYS;
-pub(crate) use tg_storage::web_app_storage::MAX_KEY_BYTES;
+#[cfg(test)]
 pub(crate) use tg_storage::web_app_storage::MAX_SECURE_VALUE_BYTES;
 
 /// Handle to the storage file of one bot in one session.
