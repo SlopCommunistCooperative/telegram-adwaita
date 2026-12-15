@@ -49,7 +49,7 @@ impl ChatActionBar {
         // If chat changed while starting the recorder, discard cleanly.
         if self.chat().map(|c| c.id()) != Some(target_chat_id) {
             if let Ok(Ok(recorder)) = started {
-                recorder.cancel();
+                gio::spawn_blocking(move || recorder.cancel());
             }
             return;
         }
@@ -121,7 +121,11 @@ impl ChatActionBar {
     pub(super) fn cancel_voice_recording(&self) {
         let imp = self.imp();
         self.stop_recording_timer();
-        let had_recorder = imp.voice_recorder.take().map(|r| r.cancel()).is_some();
+        let recorder = imp.voice_recorder.take();
+        let had_recorder = recorder.is_some();
+        if let Some(recorder) = recorder {
+            gio::spawn_blocking(move || recorder.cancel());
+        }
         imp.recording_busy.set(false);
         if had_recorder {
             self.send_recording_chat_action(tdlib::enums::ChatAction::Cancel);
@@ -139,6 +143,16 @@ impl ChatActionBar {
             return;
         };
 
+        let Some(chat) = self.chat() else {
+            gio::spawn_blocking(move || recorder.cancel());
+            self.update_stack_page();
+            return;
+        };
+        let target_chat_id = chat.id();
+        let target_topic_id = imp.topic_id.borrow().clone();
+        let target_reply_to = self.current_reply_to();
+        let client_id = chat.session_().client_().id();
+
         self.stop_recording_timer();
         imp.recording_busy.set(true);
         imp.cancel_recording_button.set_sensitive(false);
@@ -152,36 +166,37 @@ impl ChatActionBar {
 
         match result {
             Ok(Ok(recorded)) => {
-                if let Some(chat) = self.chat() {
-                    let client_id = chat.session_().client_().id();
-                    let chat_id = chat.id();
-                    let topic_id = imp.topic_id.borrow().clone();
-                    let reply_to = self.current_reply_to();
+                let content = tdlib::enums::InputMessageContent::InputMessageVoiceNote(
+                    tdlib::types::InputMessageVoiceNote {
+                        voice_note: tdlib::enums::InputFile::Local(
+                            tdlib::types::InputFileLocal {
+                                path: recorded.path.to_string_lossy().into_owned(),
+                            },
+                        ),
+                        duration: recorded.duration_secs,
+                        waveform: recorded.waveform_base64,
+                        caption: None,
+                        self_destruct_type: None,
+                    },
+                );
 
-                    let content = tdlib::enums::InputMessageContent::InputMessageVoiceNote(
-                        tdlib::types::InputMessageVoiceNote {
-                            voice_note: tdlib::enums::InputFile::Local(
-                                tdlib::types::InputFileLocal {
-                                    path: recorded.path.to_string_lossy().into_owned(),
-                                },
-                            ),
-                            duration: recorded.duration_secs,
-                            waveform: recorded.waveform_base64,
-                            caption: None,
-                            self_destruct_type: None,
-                        },
-                    );
-
-                    if let Err(e) = tdlib::functions::send_message(
-                        chat_id, topic_id, reply_to, None, content, client_id,
-                    )
-                    .await
-                    {
-                        log::warn!("Error sending voice note: {e:?}");
-                        utils::show_toast(self, gettext("Failed to send voice message"));
-                    } else if matches!(imp.state.get(), ChatActionBarState::Replying(_)) {
-                        self.set_state(ChatActionBarState::Composing);
-                    }
+                if let Err(e) = tdlib::functions::send_message(
+                    target_chat_id,
+                    target_topic_id.clone(),
+                    target_reply_to,
+                    None,
+                    content,
+                    client_id,
+                )
+                .await
+                {
+                    log::warn!("Error sending voice note: {e:?}");
+                    utils::show_toast(self, gettext("Failed to send voice message"));
+                } else if self.chat().map(|c| c.id()) == Some(target_chat_id)
+                    && *imp.topic_id.borrow() == target_topic_id
+                    && matches!(imp.state.get(), ChatActionBarState::Replying(_))
+                {
+                    self.set_state(ChatActionBarState::Composing);
                 }
             }
             Ok(Err(e)) => {

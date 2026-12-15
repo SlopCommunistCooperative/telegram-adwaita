@@ -249,7 +249,10 @@ impl MessageEntry {
 
     pub(crate) async fn as_markdown(&self) -> Option<tdlib::types::FormattedText> {
         let text = self.imp().formatted_text.borrow().clone().map(|f| f.0)?;
-        let client_id = self.chat().unwrap().session_().client_().id();
+        let Some(chat) = self.chat() else {
+            return Some(text);
+        };
+        let client_id = chat.session_().client_().id();
 
         tdlib::functions::parse_markdown(text.clone(), client_id)
             .await

@@ -201,14 +201,9 @@ mod imp {
         }
 
         fn dispose(&self) {
-            self.obj().clear_media();
+            self.obj().unbind();
             if let Some(media) = self.media_file.take() {
                 media.unload();
-            }
-            if let (Some(message), Some(handler_id)) =
-                (self.message.upgrade(), self.handler_id.take())
-            {
-                message.disconnect(handler_id);
             }
         }
     }
@@ -280,6 +275,27 @@ impl ui::MessageBaseExt for MessageVideo {
 }
 
 impl MessageVideo {
+    /// Disconnects signal handlers, invalidates pending loads, releases active streams, and clears `WeakRef`s when pooled/unbound.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
+            old.disconnect(handler_id);
+        }
+        imp.message.set(None);
+        imp.media_generation
+            .set(imp.media_generation.get().wrapping_add(1));
+        imp.thumb_generation
+            .set(imp.thumb_generation.get().wrapping_add(1));
+        imp.is_downloading.set(false);
+        imp.displayed_file_id.set(0);
+        imp.local_path.replace(None);
+        imp.fallback_texture.replace(None);
+        self.clear_media();
+        imp.picture.set_paintable(gdk::Paintable::NONE);
+        imp.message_bubble.unbind();
+        self.update_overlay_controls();
+    }
+
     pub(crate) fn pause_media(&self) {
         if self.imp().is_animation.get() || !self.is_mapped() {
             self.teardown_media_and_restore_thumb();

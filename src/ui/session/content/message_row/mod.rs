@@ -423,15 +423,9 @@ impl Row {
                             if let Some(messages) = item.album_messages() {
                                 if let Some(first) = messages.first() {
                                     let chat = first.chat_();
-                                    let chat_id = chat.id();
-                                    let client_id = chat.session_().client_().id();
                                     let ids: Vec<i64> = messages.iter().map(|m| m.id()).collect();
                                     utils::spawn(async move {
-                                        if let Err(e) = tdlib::functions::delete_messages(
-                                            chat_id, ids, revoke, client_id,
-                                        )
-                                        .await
-                                        {
+                                        if let Err(e) = chat.delete_messages(ids, revoke).await {
                                             log::warn!(
                                                 "Error deleting album messages (revoke = {}): {:?}",
                                                 revoke,
@@ -814,7 +808,7 @@ fn primary_message_from_object(obj: &glib::Object) -> Option<model::Message> {
 
 fn unbind_content_widget(widget: &gtk::Widget) {
     if let Some(video) = widget.downcast_ref::<ui::MessageVideo>() {
-        video.pause_media();
+        video.unbind();
     } else if let Some(text) = widget.downcast_ref::<ui::MessageText>() {
         text.unbind();
     } else if let Some(photo) = widget.downcast_ref::<ui::MessagePhoto>() {

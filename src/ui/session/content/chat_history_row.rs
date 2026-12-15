@@ -59,6 +59,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().unbind();
             self.obj().set_child(gtk::Widget::NONE);
             self.message_row.replace(None);
             self.event_row.replace(None);
@@ -229,7 +230,7 @@ impl ChatHistoryRow {
     fn get_or_create_event_row(&self) -> ui::EventRow {
         let imp = self.imp();
         if let Some(row) = imp.message_row.borrow().as_ref() {
-            row.pause_media();
+            row.unbind();
         }
         let row = {
             let mut cached = imp.event_row.borrow_mut();

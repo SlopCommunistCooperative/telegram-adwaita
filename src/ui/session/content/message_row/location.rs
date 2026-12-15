@@ -84,6 +84,10 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            self.obj().unbind();
+        }
     }
 
     impl WidgetImpl for MessageLocation {}
@@ -93,6 +97,9 @@ mod imp {
     impl MessageLocation {
         #[template_callback]
         fn on_map_gesture_click_pressed(&self) {
+            let Some(message) = self.message.upgrade() else {
+                return;
+            };
             let obj = &*self.obj();
 
             let map_window =
@@ -101,7 +108,7 @@ mod imp {
 
             self.map_window.set(Some(&map_window));
 
-            obj.update_map_window(&self.message.upgrade().unwrap());
+            obj.update_map_window(&message);
             map_window.center_marker();
 
             map_window.present();
@@ -150,6 +157,9 @@ impl MessageLocation {
     /// Disconnects signal handlers and clears `WeakRef`s when pooled/unbound.
     pub(crate) fn unbind(&self) {
         let imp = self.imp();
+        if let Some(source_id) = imp.expire_source_id.take() {
+            source_id.remove();
+        }
         if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
             old.disconnect(handler_id);
         }

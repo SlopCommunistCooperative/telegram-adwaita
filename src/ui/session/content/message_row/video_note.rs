@@ -144,12 +144,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            self.obj().clear_media();
-            if let (Some(message), Some(handler_id)) =
-                (self.message.upgrade(), self.handler_id.take())
-            {
-                message.disconnect(handler_id);
-            }
+            self.obj().unbind();
             utils::unparent_children(&*self.obj());
         }
     }
@@ -214,6 +209,9 @@ impl MessageVideoNote {
             old.disconnect(handler_id);
         }
         imp.message.set(None);
+        if let Some(indicators) = imp.indicators.borrow().as_ref() {
+            indicators.unbind();
+        }
     }
 
     pub(crate) fn pause_media(&self) {

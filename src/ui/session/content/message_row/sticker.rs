@@ -77,6 +77,10 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            self.obj().unbind();
+        }
     }
 
     impl WidgetImpl for MessageSticker {}
@@ -110,6 +114,7 @@ impl MessageSticker {
         self.pause_media();
         let imp = self.imp();
         imp.message.set(None);
+        imp.indicators.unbind();
         if let Some(reply) = imp.reply_widget.borrow().as_ref() {
             reply.bind_message(None);
         }

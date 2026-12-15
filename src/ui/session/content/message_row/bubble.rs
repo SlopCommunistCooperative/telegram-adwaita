@@ -107,19 +107,7 @@ mod imp {
         }
 
         fn dispose(&self) {
-            if let (Some(msg), Some(hid)) =
-                (self.current_message.upgrade(), self.reactions_handler.take())
-            {
-                msg.interaction_info().disconnect(hid);
-            }
-            if let Some(bar) = self.reactions_bar.take() {
-                bar.set_message(None);
-            }
-            if let (Some(msg), Some(hid)) =
-                (self.keyboard_message.upgrade(), self.keyboard_handler.take())
-            {
-                msg.disconnect(hid);
-            }
+            self.obj().unbind();
             utils::unparent_children(&*self.obj());
         }
     }
@@ -435,6 +423,9 @@ impl MessageBubble {
     /// Disconnects per-message signal handlers and clears `WeakRef`s when unbound.
     pub(crate) fn unbind(&self) {
         let imp = self.imp();
+        if let Some(binding) = imp.sender_binding.take() {
+            binding.unwatch();
+        }
         if let (Some(old_msg), Some(hid)) = (
             imp.current_message.upgrade(),
             imp.reactions_handler.take(),
@@ -442,6 +433,7 @@ impl MessageBubble {
             old_msg.interaction_info().disconnect(hid);
         }
         imp.current_message.set(None);
+        imp.indicators.unbind();
         self.update_inline_keyboard(None);
 
         if let Some(reply) = imp.reply_widget.borrow().as_ref() {

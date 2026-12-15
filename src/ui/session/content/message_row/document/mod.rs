@@ -33,6 +33,8 @@ mod imp {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) status_handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
+        pub(super) active_file_id: Cell<i32>,
+        pub(super) download_generation: Cell<u64>,
         pub(super) thumb_generation: Cell<u64>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
@@ -90,6 +92,10 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            self.obj().unbind();
+        }
     }
 
     impl WidgetImpl for MessageDocument {}
@@ -116,6 +122,11 @@ impl ui::MessageBaseExt for MessageDocument {
         if let (Some(old), Some(handler_id)) = (old_message, imp.handler_id.take()) {
             old.disconnect(handler_id);
         }
+        if let Some(handler_id) = imp.status_handler_id.take() {
+            imp.click.disconnect(handler_id);
+        }
+        imp.download_generation
+            .set(imp.download_generation.get().wrapping_add(1));
 
         let mut bindings = imp.bindings.borrow_mut();
 
@@ -144,6 +155,14 @@ impl MessageDocument {
         if let (Some(old), Some(handler_id)) = (imp.message.upgrade(), imp.handler_id.take()) {
             old.disconnect(handler_id);
         }
+        if let Some(handler_id) = imp.status_handler_id.take() {
+            imp.click.disconnect(handler_id);
+        }
+        imp.download_generation
+            .set(imp.download_generation.get().wrapping_add(1));
+        imp.thumb_generation
+            .set(imp.thumb_generation.get().wrapping_add(1));
+        imp.active_file_id.set(0);
         let mut bindings = imp.bindings.borrow_mut();
         while let Some(binding) = bindings.pop() {
             binding.unwatch();
@@ -159,6 +178,12 @@ impl MessageDocument {
             imp.message_bubble.set_label(message.formatted_markup());
 
             imp.file_name_label.set_label(&data.document.file_name);
+
+            let file_id = data.document.document.id;
+            if imp.active_file_id.replace(file_id) != file_id {
+                imp.download_generation
+                    .set(imp.download_generation.get().wrapping_add(1));
+            }
 
             let session = message.chat_().session_();
 
@@ -192,21 +217,42 @@ impl MessageDocument {
         let click = &*imp.click;
         let file_id = file.id;
 
+        imp.status_indicator.set_visible(true);
         imp.status_indicator.set_status(status);
+        let gen = imp.download_generation.get();
         let handler_id = match status {
-            FileStatus::Downloading(_) | FileStatus::Uploading(_) => {
+            FileStatus::Uploading(_) => {
+                if let Some(handler_id) = imp.status_handler_id.take() {
+                    click.disconnect(handler_id);
+                }
                 return;
             }
+            FileStatus::Downloading(_) => click.connect_released(clone!(
+                #[weak]
+                session,
+                move |_, _, _, _| {
+                    session.cancel_download_file(file_id);
+                }
+            )),
             FileStatus::CanBeDownloaded => {
                 // Download file
                 click.connect_released(clone!(#[weak(rename_to = obj)] self, #[weak] session, move |click, _, _, _| {
+                    let imp = obj.imp();
+                    if imp.download_generation.get() != gen || imp.active_file_id.get() != file_id {
+                        return;
+                    }
                     // TODO: Fix bug mentioned here
                     // https://github.com/paper-plane-developers/paper-plane/pull/372#discussion_r968841370
                     session.download_file_with_updates(file_id, clone!(#[weak] obj, #[weak] session, move |file| {
+                        let imp = obj.imp();
+                        if imp.download_generation.get() != gen
+                            || imp.active_file_id.get() != file_id
+                            || file.id != file_id
+                        {
+                            return;
+                        }
                         obj.update_status(file, session);
                     }));
-
-                    let imp = obj.imp();
 
                     imp.status_indicator.set_status(FileStatus::Downloading(0.0));
                     let handler_id = click.connect_released(clone!(#[weak] session, move |_, _, _, _| {

@@ -89,6 +89,7 @@ mod imp {
         }
 
         fn dispose(&self) {
+            self.obj().unbind();
             let mut child = self.obj().first_child();
             while let Some(child_) = child {
                 child = child_.next_sibling();
@@ -224,6 +225,26 @@ impl MessageIndicators {
         self.notify_parent_label();
 
         self.notify("message");
+    }
+
+    /// Detaches signal groups and clears `WeakRef`s when pooled or disposed.
+    pub(crate) fn unbind(&self) {
+        let imp = self.imp();
+        if let Some(group) = imp.message_signal_group.get() {
+            group.set_target(None::<&glib::Object>);
+        }
+        if let Some(group) = imp.interaction_info_signal_group.get() {
+            group.set_target(None::<&glib::Object>);
+        }
+        if let Some(group) = imp.chat_signal_group.get() {
+            group.set_target(None::<&glib::Object>);
+        }
+        if imp.message.upgrade().is_some() {
+            imp.message.set(None);
+            self.notify("message");
+        } else {
+            imp.message.set(None);
+        }
     }
 
     fn notify_parent_label(&self) {

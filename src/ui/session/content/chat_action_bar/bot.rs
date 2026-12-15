@@ -124,12 +124,14 @@ impl ChatActionBar {
             return;
         };
 
+        let target_chat_id = chat.id();
+        let target_topic_id = imp.topic_id.borrow().clone();
         let parameter = imp.start_parameter.borrow().clone().unwrap_or_default();
         imp.start_bot_button.set_sensitive(false);
 
         let result = tdlib::functions::send_bot_start_message(
             user.id(),
-            chat.id(),
+            target_chat_id,
             parameter,
             chat.session_().client_().id(),
         )
@@ -139,9 +141,11 @@ impl ChatActionBar {
 
         match result {
             Ok(_) => {
-                imp.start_parameter.take();
-                imp.bot_started_chat.set(chat.id());
-                if self.chat().as_ref() == Some(&chat) {
+                imp.bot_started_chat.set(target_chat_id);
+                if self.chat().map(|c| c.id()) == Some(target_chat_id)
+                    && *imp.topic_id.borrow() == target_topic_id
+                {
+                    imp.start_parameter.take();
                     self.update_stack_page();
                     imp.message_entry.grab_focus();
                 }
@@ -270,7 +274,7 @@ impl ChatActionBar {
             .formatted_text()
             .is_some_and(|f| bot_commands::command_query(&f.0.text).is_some())
         {
-            self.imp().message_entry.set_formatted_text(None);
+            self.set_entry_text_silently(None);
         }
 
         utils::spawn(clone!(

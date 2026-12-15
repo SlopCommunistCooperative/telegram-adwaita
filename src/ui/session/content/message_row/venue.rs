@@ -74,6 +74,10 @@ mod imp {
                 _ => unimplemented!(),
             }
         }
+
+        fn dispose(&self) {
+            self.obj().unbind();
+        }
     }
 
     impl WidgetImpl for MessageVenue {}
@@ -83,6 +87,9 @@ mod imp {
     impl MessageVenue {
         #[template_callback]
         fn on_map_gesture_click_pressed(&self) {
+            let Some(message) = self.message.upgrade() else {
+                return;
+            };
             let obj = &*self.obj();
 
             let map_window =
@@ -91,7 +98,7 @@ mod imp {
 
             self.map_window.set(Some(&map_window));
 
-            obj.update_map_window(&self.message.upgrade().unwrap());
+            obj.update_map_window(&message);
             map_window.center_marker();
 
             map_window.present();

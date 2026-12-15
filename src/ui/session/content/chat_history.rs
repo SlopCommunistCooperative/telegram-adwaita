@@ -155,9 +155,12 @@ mod imp {
         pub(super) message_menu: OnceCell<gtk::PopoverMenu>,
         pub(super) is_auto_scrolling: Cell<bool>,
         pub(super) is_loading_messages: Cell<bool>,
+        pub(super) history_generation: Cell<u64>,
         pub(super) last_upper: Cell<f64>,
+        pub(super) prepend_anchor_upper: Cell<Option<f64>>,
         pub(super) sticky: Cell<bool>,
         pub(super) viewed_message_ids: RefCell<HashSet<i64>>,
+        pub(super) reported_viewed_message_ids: RefCell<HashSet<i64>>,
         pub(super) viewed_message_ids_changed: Cell<bool>,
         pub(super) view_messages_timer: RefCell<Option<glib::SourceId>>,
         pub(super) selection_mode: Cell<bool>,
@@ -226,10 +229,11 @@ mod imp {
                 "chat-history.reply",
                 Some(glib::VariantTy::INT64),
                 move |widget, _, variant| {
-                    let message_id = variant.and_then(|v| v.get()).unwrap();
-                    widget.imp().chat_action_bar.reply_to_message_id(message_id);
-                    if let Some(bar) = widget.imp().inline_results_bar.get() {
-                        bar.set_reply_to_message_id(Some(message_id));
+                    if let Some(message_id) = variant.and_then(|v| v.get::<i64>()) {
+                        widget.imp().chat_action_bar.reply_to_message_id(message_id);
+                        if let Some(bar) = widget.imp().inline_results_bar.get() {
+                            bar.set_reply_to_message_id(Some(message_id));
+                        }
                     }
                 },
             );
@@ -237,8 +241,9 @@ mod imp {
                 "chat-history.edit",
                 Some(glib::VariantTy::INT64),
                 move |widget, _, variant| {
-                    let message_id = variant.and_then(|v| v.get()).unwrap();
-                    widget.imp().chat_action_bar.edit_message_id(message_id);
+                    if let Some(message_id) = variant.and_then(|v| v.get::<i64>()) {
+                        widget.imp().chat_action_bar.edit_message_id(message_id);
+                    }
                 },
             );
             klass.install_action(
@@ -369,15 +374,32 @@ mod imp {
                     }
 
                     if let Some(model) = imp.model.borrow().as_ref().cloned() {
+                        let gen = imp.history_generation.get();
+                        let prev_items = model.n_items();
+                        imp.prepend_anchor_upper.set(Some(adj.upper()));
                         imp.is_loading_messages.set(true);
 
                         utils::spawn(clone!(#[weak] obj, #[weak] model, async move {
-                            if let Err(model::ChatHistoryError::Tdlib(e)) =
-                                model.load_older_messages(40).await
-                            {
-                                log::warn!("Couldn't load more chat messages: {:?}", e);
+                            let result = model.load_older_messages(40).await;
+                            let imp = obj.imp();
+                            if imp.history_generation.get() != gen {
+                                return;
                             }
-                            obj.imp().is_loading_messages.set(false);
+                            match result {
+                                Ok(true) => {
+                                    if model.n_items() <= prev_items {
+                                        imp.prepend_anchor_upper.set(None);
+                                    }
+                                }
+                                Ok(false) | Err(model::ChatHistoryError::AlreadyLoading) => {
+                                    imp.prepend_anchor_upper.set(None);
+                                }
+                                Err(model::ChatHistoryError::Tdlib(e)) => {
+                                    log::warn!("Couldn't load more chat messages: {:?}", e);
+                                    imp.prepend_anchor_upper.set(None);
+                                }
+                            }
+                            imp.is_loading_messages.set(false);
                         }));
                     }
                 }
@@ -389,19 +411,24 @@ mod imp {
                 let old_upper = imp.last_upper.replace(new_upper);
 
                 if obj.sticky() || imp.is_auto_scrolling.get() {
+                    imp.prepend_anchor_upper.set(None);
                     let target = (new_upper - adj.page_size()).max(0.0);
                     adj.set_value(target);
-                } else if old_upper > 0.0 && new_upper > old_upper && imp.is_loading_messages.get() {
-                    adj.set_value(adj.value() + (new_upper - old_upper));
+                } else if let Some(anchor_upper) = imp.prepend_anchor_upper.get() {
+                    if anchor_upper > 0.0 && new_upper > anchor_upper {
+                        imp.prepend_anchor_upper.set(None);
+                        let base_upper = old_upper.max(anchor_upper);
+                        let delta = new_upper - base_upper;
+                        if delta > 0.0 {
+                            adj.set_value(adj.value() + delta);
+                        }
+                    }
                 }
             }));
         }
 
         fn dispose(&self) {
             self.obj().flush_view_messages();
-            if let Some(chat) = self.obj().chat() {
-                chat.close_chat();
-            }
         }
     }
 
@@ -1134,6 +1161,10 @@ impl ChatHistory {
         if imp.active_topic_id.get() == topic_id {
             return;
         }
+        imp.history_generation
+            .set(imp.history_generation.get().wrapping_add(1));
+        imp.is_loading_messages.set(false);
+        imp.prepend_anchor_upper.set(None);
         self.clear_selection();
         imp.active_topic_id.set(topic_id);
         let message_topic = ui::message_topic_from_id(topic_id);
@@ -1162,6 +1193,7 @@ impl ChatHistory {
         let Some(model) = imp.model.borrow().as_ref().cloned() else {
             return;
         };
+        let gen = imp.history_generation.get();
 
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -1171,7 +1203,11 @@ impl ChatHistory {
             async move {
                 obj.imp().is_loading_messages.set(true);
                 for _ in 0..5 {
-                    match model.load_older_messages(50).await {
+                    let result = model.load_older_messages(50).await;
+                    if obj.imp().history_generation.get() != gen {
+                        return;
+                    }
+                    match result {
                         Ok(true) => {
                             if obj.try_scroll_to_message_id(message_id) {
                                 break;
@@ -1180,7 +1216,9 @@ impl ChatHistory {
                         _ => break,
                     }
                 }
-                obj.imp().is_loading_messages.set(false);
+                if obj.imp().history_generation.get() == gen {
+                    obj.imp().is_loading_messages.set(false);
+                }
             }
         ));
     }
@@ -1211,6 +1249,11 @@ impl ChatHistory {
 
     fn load_history_for_chat(&self, chat: &model::Chat, topic_id: Option<i32>) {
         let imp = self.imp();
+        let gen = imp.history_generation.get().wrapping_add(1);
+        imp.history_generation.set(gen);
+        imp.is_loading_messages.set(false);
+        imp.prepend_anchor_upper.set(None);
+
         let model = model::ChatHistoryModel::new_with_topic(chat, topic_id);
         model.connect_items_changed(clone!(
             #[weak(rename_to = obj)]
@@ -1253,7 +1296,11 @@ impl ChatHistory {
                 scrollbar.set_visible(false);
 
                 for _ in 0..3 {
-                    match model.load_older_messages(40).await {
+                    let result = model.load_older_messages(40).await;
+                    if imp.history_generation.get() != gen {
+                        return;
+                    }
+                    match result {
                         Ok(can_load_more) => {
                             if !can_load_more {
                                 break;
@@ -1280,7 +1327,7 @@ impl ChatHistory {
                     #[weak]
                     obj,
                     move || {
-                        if obj.sticky() {
+                        if obj.imp().history_generation.get() == gen && obj.sticky() {
                             obj.scroll_down();
                         }
                     }
@@ -1345,17 +1392,19 @@ impl ChatHistory {
 
     pub(crate) fn add_to_viewed_message_ids(&self, message_id: i64) {
         let imp = self.imp();
-        if imp.viewed_message_ids.borrow_mut().insert(message_id) {
+        if imp.viewed_message_ids.borrow_mut().insert(message_id)
+            && !imp.reported_viewed_message_ids.borrow().contains(&message_id)
+        {
             imp.viewed_message_ids_changed.set(true);
             self.schedule_view_messages();
         }
     }
 
     pub(crate) fn remove_from_viewed_message_ids(&self, message_id: i64) {
-        let imp = self.imp();
-        if imp.viewed_message_ids.borrow_mut().remove(&message_id) {
-            imp.viewed_message_ids_changed.set(true);
-        }
+        self.imp()
+            .viewed_message_ids
+            .borrow_mut()
+            .remove(&message_id);
     }
 
     pub(crate) fn message_menu(&self) -> &gtk::PopoverMenu {
@@ -1393,18 +1442,21 @@ impl ChatHistory {
         self.clear_selection();
         let imp = self.imp();
 
-        if let Some(chat) = old_chat {
+        if old_chat.is_some() {
             self.flush_view_messages();
-            chat.close_chat();
         }
 
         if let Some(source_id) = imp.view_messages_timer.take() {
             source_id.remove();
         }
         imp.viewed_message_ids.borrow_mut().clear();
+        imp.reported_viewed_message_ids.borrow_mut().clear();
         imp.viewed_message_ids_changed.set(false);
+        imp.history_generation
+            .set(imp.history_generation.get().wrapping_add(1));
+        imp.is_loading_messages.set(false);
+        imp.prepend_anchor_upper.set(None);
         imp.active_topic_id.set(None);
-        imp.chat_action_bar.set_topic_id(None);
 
         if let Some(bar) = imp.search_bar.get() {
             bar.set_topic_id(None);
@@ -1439,12 +1491,11 @@ impl ChatHistory {
             );
 
             self.load_history_for_chat(chat, None);
-
-            chat.open_chat();
         }
 
         imp.chat.set(chat);
         self.notify("chat");
+        imp.chat_action_bar.set_topic_id(None);
     }
 
     pub(crate) fn sticky(&self) -> bool {
@@ -1452,6 +1503,9 @@ impl ChatHistory {
     }
 
     fn set_sticky(&self, sticky: bool) {
+        if sticky {
+            self.imp().prepend_anchor_upper.set(None);
+        }
         if self.sticky() == sticky {
             return;
         }
@@ -1500,6 +1554,7 @@ impl ChatHistory {
             return;
         };
         let active_topic_id = self.imp().active_topic_id.get();
+        let gen = self.imp().history_generation.get();
         let message_topic = ui::message_topic_from_id(active_topic_id);
         utils::spawn(clone!(
             #[weak(rename_to = obj)]
@@ -1509,7 +1564,8 @@ impl ChatHistory {
             async move {
                 match chat.oldest_unread_mention(message_topic).await {
                     Ok(Some(message_id)) => {
-                        if obj.chat().as_ref() == Some(&chat)
+                        if obj.imp().history_generation.get() == gen
+                            && obj.chat().as_ref() == Some(&chat)
                             && obj.imp().active_topic_id.get() == active_topic_id
                         {
                             obj.jump_to_message(message_id);
@@ -1575,8 +1631,15 @@ impl ChatHistory {
             let Some(chat) = self.chat() else {
                 return;
             };
-            let viewed_message_ids: Vec<i64> =
-                imp.viewed_message_ids.borrow().iter().copied().collect();
+            let viewed_message_ids: Vec<i64> = {
+                let viewed = imp.viewed_message_ids.borrow();
+                let mut reported = imp.reported_viewed_message_ids.borrow_mut();
+                viewed
+                    .iter()
+                    .copied()
+                    .filter(|id| reported.insert(*id))
+                    .collect()
+            };
             if viewed_message_ids.is_empty() {
                 return;
             }
