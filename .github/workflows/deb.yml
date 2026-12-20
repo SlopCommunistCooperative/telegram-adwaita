@@ -1,0 +1,102 @@
+name: Debian packages
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: rust:1-slim-trixie
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_BUILD_JOBS: "3"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - name: Install Debian 13 build dependencies
+        run: |
+          test "$(dpkg --print-architecture)" = "${{ matrix.arch }}"
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git curl ca-certificates zstd unzip build-essential pkg-config gettext \
+            meson ninja-build blueprint-compiler desktop-file-utils patchelf \
+            libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libshumate-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libsqlite3-dev \
+            libvpx-dev libfontconfig-dev libc++1 libc++abi1 libunwind-19 \
+            libssl-dev libxml2-utils libclang-dev
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare TDLib and configure Meson
+        run: |
+          export LOCAL_TDLIB_PATH="$PWD/_tdlib"
+          echo "LOCAL_TDLIB_PATH=$LOCAL_TDLIB_PATH" >> "$GITHUB_ENV"
+          debian/tdlib.sh
+          meson setup _build --prefix=/usr --wrap-mode=nodownload -Dlocal_tdlib=true
+      - uses: actions/cache@v6
+        with:
+          path: _build/src/release
+          key: trixie-${{ matrix.arch }}-${{ hashFiles('Cargo.toml','Cargo.lock','debian/tdlib.sh') }}-${{ github.sha }}
+          restore-keys: |
+            trixie-${{ matrix.arch }}-${{ hashFiles('Cargo.toml','Cargo.lock','debian/tdlib.sh') }}-
+      - name: Build and test
+        run: |
+          export LD_LIBRARY_PATH="$LOCAL_TDLIB_PATH/lib"
+          meson compile -C _build
+          meson test -C _build --no-rebuild --print-errorlogs validate-desktop validate-gschema
+          cargo test --workspace --locked --release --target-dir _build/src --no-default-features --features local-tdlib,webapps
+      - name: Build and install the package
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$GITHUB_REF_NAME" = "v$(dpkg-parsechangelog -S Version)"
+          fi
+          debian/package.sh
+          dpkg-deb --info dist/*.deb
+          apt-get install -y --no-install-recommends ./dist/*.deb
+          cd /tmp
+          telegram-adwaita --version
+          gsettings list-keys io.github.mrcook1e.TelegramAdwaita
+          ldd /usr/bin/telegram-adwaita | grep '/usr/lib/telegram-adwaita/libtdjson'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: dist
+      - name: Publish both Debian packages
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          sha256sum "telegram-adwaita_${version}_amd64.deb" "telegram-adwaita_${version}_arm64.deb" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" ./*.deb SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Telegram Adwaita $version · Debian 13" \
+            --notes 'Unofficial Debian 13 builds for amd64 and arm64. Includes TDLib 1.8.61 and enables WebKitGTK Mini Apps. Install the matching deb with apt. See README for details.'

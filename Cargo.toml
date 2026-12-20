@@ -24,7 +24,7 @@ webapps = ["dep:webkit6"]
 showcase = []
 
 [dependencies]
-adw = { version = "0.9", package = "libadwaita", features = ["v1_8"] }
+adw = { version = "0.9", package = "libadwaita", features = ["v1_7"] }
 anyhow = "1"
 async-channel = "2"
 ellipse = "0.2"

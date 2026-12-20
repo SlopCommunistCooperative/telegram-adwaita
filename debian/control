@@ -1,0 +1,13 @@
+Source: telegram-adwaita
+Section: net
+Priority: optional
+Maintainer: SlopCommunistCooperative <SlopCommunistCooperative@users.noreply.github.com>
+Homepage: https://github.com/SlopCommunistCooperative/telegram-adwaita
+
+Package: telegram-adwaita
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, libgtk-4-1 (>= 4.18), libadwaita-1-0 (>= 1.7), ca-certificates, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
+Recommends: gstreamer1.0-libav, gstreamer1.0-pipewire
+Description: Telegram client for the GNOME desktop
+ Native GTK 4 client with TDLib, GStreamer media playback,
+ and WebKitGTK support for Telegram Mini Apps.
