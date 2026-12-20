@@ -34,7 +34,27 @@
   </picture>
 </p>
 
-**Telegram Adwaita** is an actively modernized fork of [Paper Plane](https://github.com/paper-plane-developers/paper-plane) targeting **GTK 4 (`0.11`)**, **Libadwaita (`0.9` / 1.8+)**, **WebKitGTK 6.0 (`webkit6`)**, and **TDLib `1.8.61` (Layer 222)** on Linux/Wayland.
+**Telegram Adwaita** is an actively modernized fork of [Paper Plane](https://github.com/paper-plane-developers/paper-plane) targeting **GTK 4 (`0.11`)**, **Libadwaita (`0.9` / 1.7+)**, **WebKitGTK 6.0 (`webkit6`)**, and **TDLib `1.8.61` (Layer 222)** on Linux/Wayland.
+
+### Debian 13 packages
+
+This fork provides [Debian 13 releases](https://github.com/SlopCommunistCooperative/telegram-adwaita/releases)
+for amd64 and arm64. Download the deb matching `dpkg --print-architecture`
+and `SHA256SUMS` into an empty directory. From that directory run
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS &&
+  sudo apt install ./telegram-adwaita_*_"$(dpkg --print-architecture)".deb
+```
+
+Launch **Telegram Adwaita** from the applications menu. The package includes
+TDLib 1.8.61 in a private directory and builds with WebKitGTK Mini Apps enabled.
+To use your own API credentials, see [Telegram API Credentials](#telegram-api-credentials).
+
+The **Debian packages** workflow builds on native runners for both architectures.
+Pushes to `main` and manual runs on `main` produce testable artifacts. To publish,
+update `debian/changelog` and push the corresponding tag (e.g. `v0.1.0-1`).
+Both packages must pass the tests and installation checks before publication.
 
 The goal is **90–120 FPS smooth native scrolling** with full **Telegram Desktop feature parity** — zero Electron, zero Qt bloat, pure Rust + GTK4.
 

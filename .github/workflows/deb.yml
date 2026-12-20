@@ -37,7 +37,8 @@ jobs:
             libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libshumate-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libsqlite3-dev \
             libvpx-dev libfontconfig-dev libc++1 libc++abi1 libunwind-19 \
-            libssl-dev libxml2-utils libclang-dev
+            libssl-dev libxml2-utils libclang-dev \
+            dbus-daemon xvfb xauth xdotool fonts-dejavu-core
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -71,6 +72,23 @@ jobs:
           telegram-adwaita --version
           gsettings list-keys io.github.mrcook1e.TelegramAdwaita
           ldd /usr/bin/telegram-adwaita | grep '/usr/lib/telegram-adwaita/libtdjson'
+      - name: Check that the installed app opens a window
+        env:
+          GTK_A11Y: none
+          GDK_BACKEND: x11
+          GSK_RENDERER: cairo
+          GSETTINGS_BACKEND: memory
+        run: |
+          cd /tmp
+          export HOME="$(mktemp -d)"
+          xvfb-run -a dbus-run-session -- sh -ec '
+            telegram-adwaita &
+            app=$!
+            trap "kill $app 2>/dev/null || true" EXIT
+            timeout 25 xdotool search --sync --onlyvisible --pid "$app"
+            sleep 3
+            xdotool search --onlyvisible --pid "$app"
+          '
       - uses: actions/upload-artifact@v7
         with:
           name: deb-${{ matrix.arch }}
